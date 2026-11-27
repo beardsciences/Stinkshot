@@ -31,7 +31,9 @@ chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 eframe.workspace = true
-egui.workspace = true
+# `bytemuck`: frozen-screen tiles are copied into `Color32` rows without a per-pixel map.
+egui = { workspace = true, features = ["bytemuck"] }
+bytemuck.workspace = true
 tray-icon.workspace = true
 global-hotkey.workspace = true
 clap.workspace = true

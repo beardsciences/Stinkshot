@@ -87,7 +87,7 @@ use stinkshot_platform::windows_enum::{self, WinInfo};
 use stinkshot_platform::{Hwnd, clipboard, monitors, window_util};
 
 use self::paint::ImgToPt;
-use self::render::{Renderer, TiledTexture};
+use self::render::{Renderer, TilePrep, TiledTexture};
 use self::selection::{Handle8, Mapping, Ratio};
 use self::shapes::{ShapeHandle, ShapeOptions, Tool, ToolParams};
 use self::textedit::Caret;
@@ -335,7 +335,8 @@ impl Keys {
 pub struct Overlay {
     kind: Kind,
     bounds: PxRect,
-    frozen_image: Rgba,
+    /// Shared with the tile preparation thread (`render::TilePrep`) while the window opens.
+    frozen_image: Arc<Rgba>,
     cursor_local: (i32, i32),
     windows: Vec<WinInfo>,
     /// Z-ordered occlusion stack (topmost first), see `OverlayRequest::layers`.
@@ -459,6 +460,10 @@ pub struct Overlay {
     // Rendering.
     renderer: Option<Renderer>,
     frozen_tex: Option<TiledTexture>,
+    /// Textures of the frozen screen and of the editor's picture, converted on worker
+    /// threads from `Overlay::new` until `init_once` uploads them.
+    frozen_prep: Option<TilePrep>,
+    base_prep: Option<TilePrep>,
     base_tex: Option<TiledTexture>,
     rendered_tex: Option<TiledTexture>,
     rendered_doc: Option<Doc>,
@@ -712,7 +717,17 @@ fn load_tool_styles(cfg: &stinkshot_core::config::Editor) -> HashMap<Tool, ([u8;
 
 impl Overlay {
     pub fn new(req: OverlayRequest, shared: &Shared) -> Self {
-        Self::with_config(req, &shared.config, shared.fonts.clone())
+        let mut o = Self::with_config(req, &shared.config, shared.fonts.clone());
+        // Convert the textures while the window is being created (about 80-100 ms before
+        // the first frame); doing it in `init_once` delayed the first paint by 17-19 ms on
+        // a 6400x2160 desktop.
+        o.frozen_prep = Some(TilePrep::start(o.frozen_image.clone(), true));
+        if matches!(o.kind, Kind::Annotate)
+            && let Some(b) = &o.orig
+        {
+            o.base_prep = Some(TilePrep::start(b.clone(), false));
+        }
+        o
     }
 
     fn with_config(
@@ -760,7 +775,7 @@ impl Overlay {
         let mut o = Overlay {
             kind: Kind::Capture,
             bounds,
-            frozen_image: frozen.image,
+            frozen_image: Arc::new(frozen.image),
             cursor_local,
             layers: if layers.is_empty() {
                 hover::layers_from_windows(&windows)
@@ -845,6 +860,8 @@ impl Overlay {
             last_screen: None,
             renderer: None,
             frozen_tex: None,
+            frozen_prep: None,
+            base_prep: None,
             base_tex: None,
             rendered_tex: None,
             rendered_doc: None,
@@ -1465,16 +1482,20 @@ impl Overlay {
             self.opened_at.elapsed().as_secs_f64() * 1000.0
         ));
         self.renderer = Some(Renderer::new(ctx));
-        self.frozen_tex = Some(TiledTexture::upload(
+        self.frozen_tex = Some(TiledTexture::upload_prepared(
             ctx,
             "ov-frozen",
+            self.frozen_prep.take(),
             &self.frozen_image,
             true,
         ));
+        let base_prep = self.base_prep.take();
         if matches!(self.kind, Kind::Annotate)
             && let Some(b) = &self.orig
         {
-            self.base_tex = Some(TiledTexture::upload(ctx, "ov-base", b, false));
+            self.base_tex = Some(TiledTexture::upload_prepared(
+                ctx, "ov-base", base_prep, b, false,
+            ));
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         crate::timing::point(format_args!("overlay: textures uploaded"));

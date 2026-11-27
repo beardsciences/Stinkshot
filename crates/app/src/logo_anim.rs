@@ -717,9 +717,29 @@ pub fn paint_spinner(painter: &egui::Painter, rect: Rect) -> bool {
 /// Seconds per turn of the logo spinner.
 const LOADER_TURN_S: f64 = 1.2;
 
-/// Windows "Show animations" is on (the countdown bounces only then).
+/// How long a read of the "Show animations" setting is reused. Several surfaces ask every
+/// frame; a change in Windows settings shows up within this.
+const ANIM_PREF_TTL: Duration = Duration::from_secs(2);
+
+/// Windows "Show animations" is on (the countdown bounces only then). Cached for
+/// `ANIM_PREF_TTL`, so calling it every frame costs no system call.
 pub fn animations_on() -> bool {
-    client_area_animation()
+    static CACHE: std::sync::Mutex<Option<(Instant, bool)>> = std::sync::Mutex::new(None);
+    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    if let Some(on) = cached_pref(*c, now, ANIM_PREF_TTL) {
+        return on;
+    }
+    let on = client_area_animation();
+    *c = Some((now, on));
+    on
+}
+
+/// The cached value when it was read less than `ttl` ago.
+fn cached_pref(cache: Option<(Instant, bool)>, now: Instant, ttl: Duration) -> Option<bool> {
+    cache
+        .filter(|(at, _)| now.saturating_duration_since(*at) < ttl)
+        .map(|(_, on)| on)
 }
 
 impl Anim {
@@ -1355,6 +1375,17 @@ fn client_area_animation() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn animation_pref_is_reused_until_stale() {
+        let t0 = Instant::now();
+        let ttl = Duration::from_secs(2);
+        assert_eq!(cached_pref(None, t0, ttl), None);
+        assert_eq!(cached_pref(Some((t0, false)), t0, ttl), Some(false));
+        let soon = t0 + Duration::from_millis(1999);
+        assert_eq!(cached_pref(Some((t0, true)), soon, ttl), Some(true));
+        assert_eq!(cached_pref(Some((t0, true)), t0 + ttl, ttl), None);
+    }
 
     #[test]
     fn crossfade_never_adds_up_alpha() {

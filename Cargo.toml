@@ -40,6 +40,8 @@ imagequant = "4"
 # `accesskit`: UI Automation for screen readers (root viewport; `a11y.rs` wires the rest).
 eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts", "accesskit"] }
 egui = "0.37"
+# Casts between pixel bytes and egui `Color32` (already in the tree via eframe).
+bytemuck = "1"
 # Same version eframe's accesskit_winit uses; `a11y.rs` adapts each surface window.
 accesskit_windows = "0.35"
 tray-icon = "0.26"
