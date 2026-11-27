@@ -1936,6 +1936,26 @@ mod sheet_tests {
     }
 
     #[test]
+    fn hint_bar_fades_when_things_come_near() {
+        use super::hint_should_fade as fade;
+        use egui::{Pos2, Rect, Vec2};
+        let bar = Rect::from_min_size(Pos2::new(500.0, 18.0), Vec2::new(600.0, 30.0));
+        let far = Pos2::new(800.0, 400.0);
+        let near = Pos2::new(800.0, 90.0); // 42 below the bar
+        assert!(!fade(bar, Some(far), None, false, false));
+        assert!(fade(bar, Some(near), None, false, false));
+        // With the mode strip, moving the pointer up to it keeps it solid; dragging fades.
+        assert!(!fade(bar, Some(near), None, false, true));
+        assert!(fade(bar, Some(near), None, true, true));
+        // A selection reaching within 48 pt fades it wherever the pointer is.
+        let sel = Rect::from_min_size(Pos2::new(700.0, 80.0), Vec2::new(200.0, 200.0));
+        assert!(fade(bar, Some(far), Some(sel), false, true));
+        let low = sel.translate(Vec2::new(0.0, 40.0));
+        assert!(!fade(bar, Some(far), Some(low), false, false));
+        assert!(!fade(bar, None, None, true, false));
+    }
+
+    #[test]
     fn editor_sheet_pairs_its_short_groups() {
         // Tools, Edit, Crop, Arrange, View, Finish in a window with room for four columns.
         let six = [g(13), g(12), g(4), g(4), g(7), g(4)];

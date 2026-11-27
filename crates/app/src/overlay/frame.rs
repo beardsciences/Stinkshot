@@ -1193,9 +1193,11 @@ impl Overlay {
         }
         // Fade the keys while the pointer or the selection comes near the bar.
         let dragging = !matches!(self.drag, Drag::None | Drag::Ignore);
-        let sel_pt = self
-            .preview_rect(inp.shift)
-            .or(self.sel)
+        // The editor's picture is the selection and never moves toward the bar: there only
+        // the pointer counts.
+        let sel_pt = (!matches!(self.kind, Kind::Annotate))
+            .then(|| self.preview_rect(inp.shift).or(self.sel))
+            .flatten()
             .map(|r| self.canvas_rect_screen(r))
             .map(|r| {
                 Rect::from_min_size(
