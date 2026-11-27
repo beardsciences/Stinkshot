@@ -239,6 +239,12 @@ pub fn tick_remaining(remaining: Duration, dt: Duration, hovered: bool) -> Durat
     }
 }
 
+/// When to come back for the dismiss timer: at the expiry instant, or never while hovered
+/// (leaving makes a frame) or once it has expired (that frame closes it).
+pub fn expiry_wake(remaining: Duration, hovered: bool) -> Option<Duration> {
+    (!hovered && !remaining.is_zero()).then_some(remaining)
+}
+
 pub struct Toast {
     kind: ToastKind,
     id: u64,
@@ -248,6 +254,8 @@ pub struct Toast {
     hwnd: Option<Hwnd>,
     remaining: Option<Duration>,
     last_tick: Instant,
+    /// Hover state of the last frame (the timer pauses while hovered).
+    was_hovered: bool,
     texture: Option<egui::TextureHandle>,
     /// When the window was created; drives the slide-in. `None` once it has settled.
     entering: Option<Instant>,
@@ -268,6 +276,7 @@ impl Toast {
             hwnd: None,
             remaining: None,
             last_tick: Instant::now(),
+            was_hovered: false,
             texture: None,
             entering: None,
             born: Instant::now(),
@@ -364,10 +373,20 @@ impl Surface for Toast {
         let hovered = ctx.input(|i| i.pointer.hover_pos().is_some());
         let total = lifetime(&self.kind, shared.config.general.toast_seconds);
         let remaining = self.remaining.get_or_insert(total);
-        *remaining = tick_remaining(*remaining, now.duration_since(self.last_tick), hovered);
+        // The pointer entering or leaving makes a frame, so the time since the last frame
+        // was spent in the hover state that frame saw.
+        *remaining = tick_remaining(
+            *remaining,
+            now.duration_since(self.last_tick),
+            self.was_hovered,
+        );
         self.last_tick = now;
+        self.was_hovered = hovered;
         let expired = remaining.is_zero();
-        ctx.request_repaint_after(Duration::from_millis(100));
+        // Wake up when it is due, not on a poll; hovering pauses it and leaving makes a frame.
+        if let Some(wait) = expiry_wake(*remaining, hovered) {
+            ctx.request_repaint_after(wait);
+        }
 
         // Slide up into the slot and fade the content in; never longer than ~180 ms.
         let mut fade = 1.0;
@@ -829,6 +848,16 @@ mod tests {
             tick_remaining(Duration::from_millis(100), Duration::from_secs(1), false),
             Duration::ZERO
         );
+    }
+
+    #[test]
+    fn wakes_at_expiry_not_on_a_poll() {
+        let r = Duration::from_millis(4200);
+        assert_eq!(expiry_wake(r, false), Some(r));
+        // Hovered: paused, leaving makes a frame.
+        assert_eq!(expiry_wake(r, true), None);
+        // Expired: this frame closes it.
+        assert_eq!(expiry_wake(Duration::ZERO, false), None);
     }
 
     #[test]
