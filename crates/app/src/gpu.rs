@@ -330,9 +330,10 @@ pub fn wait_for_predecessor() {
 
 /// Diagnostics only: `STINKSHOT_TEST_GPU_LOSS=N` destroys the device while the Nth overlay
 /// paints (the in-paint loss path), `idle:S` S seconds after start-up from a worker thread
-/// (the between-frames path). Returns the overlay number, if any.
+/// (the between-frames path). Returns the overlay number, if any. Test builds only
+/// (`stinkshot_core::devhooks`).
 pub fn test_loss_plan(device: &wgpu::Device) -> Option<u32> {
-    let v = std::env::var("STINKSHOT_TEST_GPU_LOSS").ok()?;
+    let v = stinkshot_core::devhooks::var("STINKSHOT_TEST_GPU_LOSS")?;
     if let Some(secs) = v.strip_prefix("idle:").and_then(|s| s.parse::<u64>().ok()) {
         let device = device.clone();
         let _ = std::thread::Builder::new()

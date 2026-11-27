@@ -8,7 +8,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
-use stinkshot_platform::input::{InputEvent, InputHook, MouseButton};
+use stinkshot_platform::input::{InputEvent, InputHook, MouseButton, PasswordFocus};
 use tiny_skia::Pixmap;
 
 use crate::audio::{self, Source};
@@ -692,11 +692,10 @@ impl Drop for KeepAwake {
     }
 }
 
-/// `DISK_RESERVE_BYTES`, or in a development profile (`STINKSHOT_PROFILE` set)
+/// `DISK_RESERVE_BYTES`, or in a test build (`stinkshot_core::devhooks`)
 /// `STINKSHOT_TEST_DISK_RESERVE_MB`, so a test can make a real volume count as nearly full.
 fn disk_reserve() -> u64 {
-    std::env::var_os("STINKSHOT_PROFILE")
-        .and_then(|_| std::env::var("STINKSHOT_TEST_DISK_RESERVE_MB").ok())
+    stinkshot_core::devhooks::var("STINKSHOT_TEST_DISK_RESERVE_MB")
         .and_then(|v| v.parse::<u64>().ok())
         .map_or(DISK_RESERVE_BYTES, |mb| mb << 20)
 }
@@ -748,6 +747,9 @@ fn video_loop(
     let (ev_tx, ev_rx) = mpsc::channel();
     let mut hook: Option<InputHook> = None;
     let mut hook_failed = false;
+    // Show Key Presses stays blank while a password field has focus.
+    let mut password_focus: Option<PasswordFocus> = None;
+    let mut password_focus_failed = false;
     let accent = opts.accent;
     let webcam_enabled = opts.webcam.clone();
     let mut start_wall = Instant::now();
@@ -791,6 +793,22 @@ fn video_loop(
             hook = None;
             overlay.clear();
         }
+        if keys && password_focus.is_none() && !password_focus_failed {
+            match std::panic::catch_unwind(PasswordFocus::start) {
+                Ok(Ok(w)) => password_focus = Some(w),
+                Ok(Err(e)) => {
+                    log::warn!("password focus watch unavailable: {e:#}");
+                    password_focus_failed = true;
+                }
+                Err(_) => {
+                    log::warn!("password focus watch unavailable (not implemented)");
+                    password_focus_failed = true;
+                }
+            }
+        } else if !keys {
+            password_focus = None;
+        }
+        let in_password = password_focus.as_ref().is_some_and(|w| w.is_password());
 
         let (elapsed, paused) = match shared.timeline.lock() {
             Ok(t) => (t.elapsed_at(now), t.is_paused()),
@@ -824,7 +842,9 @@ fn video_loop(
                     map_button(button),
                     at,
                 ),
-                InputEvent::KeyDown { label, vk } if keys => overlay.key_down(vk, &label, at),
+                InputEvent::KeyDown { label, vk } if keys && !in_password => {
+                    overlay.key_down(vk, &label, at)
+                }
                 InputEvent::KeyUp { vk } if keys => overlay.key_up(vk, at),
                 _ => {}
             }

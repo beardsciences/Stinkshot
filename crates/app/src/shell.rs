@@ -105,7 +105,8 @@ const TRAY_CLICK_QUIET: Duration = Duration::from_millis(700);
 /// How long the capture session keeps its shadow textures after the last capture.
 const SHADOW_IDLE: Duration = Duration::from_secs(30);
 /// Hand the working set back after this long with nothing open (`trim_when_idle`).
-/// `STINKSHOT_TRIM_IDLE_SECS` overrides it (0 turns trimming off), for measurements.
+/// `STINKSHOT_TRIM_IDLE_SECS` overrides it (0 turns trimming off) in test builds, for
+/// measurements (`stinkshot_core::devhooks`).
 const TRIM_IDLE: Duration = Duration::from_secs(60);
 /// How long a restart after a GPU device loss waits for jobs in flight (`wait_for_jobs`).
 const GPU_RESTART_GRACE: Duration = Duration::from_secs(15);
@@ -283,6 +284,8 @@ pub fn run() -> anyhow::Result<()> {
     timing::point(format_args!("single-instance mutex acquired"));
     // This process owns the profile from here on, and with it the log file's rotation.
     logger::allow_rotation();
+    // No crash or hang dumps (screen pixels) to Windows Error Reporting.
+    sysutil::exclude_from_error_reporting();
     // Answer forwarded commands from now on: a launch right after this one must not wait for
     // fonts, history, OCR and wgpu (about 1 s, more on a cold start) and give up after its 3 s
     // of retries. Commands queue in the channel until the shell's first frame drains them.
@@ -3600,8 +3603,7 @@ impl Shell {
         }
         static AFTER: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
         let after = *AFTER.get_or_init(|| {
-            std::env::var("STINKSHOT_TRIM_IDLE_SECS")
-                .ok()
+            stinkshot_core::devhooks::var("STINKSHOT_TRIM_IDLE_SECS")
                 .and_then(|v| v.trim().parse::<u64>().ok())
                 .map_or(TRIM_IDLE, Duration::from_secs)
         });

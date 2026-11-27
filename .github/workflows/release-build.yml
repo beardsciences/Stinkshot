@@ -63,8 +63,13 @@ jobs:
       - name: Rust toolchain
         shell: pwsh
         run: |
-          rustup toolchain install stable --profile minimal --no-self-update
-          rustup default stable
+          # The version in Cargo.toml (rust-version), as in ci.yml and on the dev box, so a
+          # release is never built by whatever "stable" is that day.
+          $m = [regex]::Match((Get-Content -Raw Cargo.toml), '(?m)^rust-version\s*=\s*"([^"]+)"')
+          if (-not $m.Success) { throw 'rust-version not found in Cargo.toml' }
+          $v = $m.Groups[1].Value
+          rustup toolchain install $v --profile minimal --no-self-update
+          rustup default $v
           rustup target add $env:TRIPLE
           rustc --version
 

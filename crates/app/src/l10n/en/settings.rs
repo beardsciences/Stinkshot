@@ -208,7 +208,9 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.recording.clicks" => "Show Mouse Clicks",
         "settings.recording.clicks.desc" => "Expanding ripples around clicks.",
         "settings.recording.keys" => "Show Key Presses",
-        "settings.recording.keys.desc" => "",
+        "settings.recording.keys.desc" => {
+            "Shortcuts only, never typed text. Hidden in password fields."
+        }
         "settings.recording.audio_webcam" => "Audio and Webcam",
         "settings.recording.system_audio" => "System Audio",
         "settings.recording.system_audio.desc" => "Record what your PC is playing.",

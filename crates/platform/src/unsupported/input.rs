@@ -6,7 +6,7 @@ use std::time::Instant;
 use stinkshot_core::PxPoint;
 
 use crate::portable::input::fixed_key_label;
-pub use crate::portable::input::{InputEvent, MouseButton};
+pub use crate::portable::input::{InputEvent, KeyRole, MouseButton, key_role};
 
 /// Not implemented on this OS yet.
 pub const SUPPORTED: bool = false;
@@ -43,5 +43,22 @@ impl InputHook {
     /// Not supported on this OS yet; always an error.
     pub fn install(_tx: Sender<(Instant, InputEvent)>) -> anyhow::Result<InputHook> {
         Err(crate::unsupported("the global input hook"))
+    }
+}
+
+/// Password-field focus watch stand-in. It cannot be started on this OS yet.
+pub struct PasswordFocus {
+    _never: std::convert::Infallible,
+}
+
+impl PasswordFocus {
+    /// Not supported on this OS yet; always an error.
+    pub fn start() -> anyhow::Result<PasswordFocus> {
+        Err(crate::unsupported("the password focus watch"))
+    }
+
+    /// Never called: no value exists.
+    pub fn is_password(&self) -> bool {
+        match self._never {}
     }
 }

@@ -88,6 +88,11 @@ pub fn send_to_running_instance(_args: &[String]) -> bool {
     false
 }
 
+/// Always None on this OS yet (no running instance is found).
+pub fn running_instance_pid() -> Option<u32> {
+    None
+}
+
 /// Not supported on this OS yet; always an error.
 pub fn start_ipc_listener(_tx: Sender<Vec<String>>) -> anyhow::Result<()> {
     Err(unsupported("the instance IPC listener"))

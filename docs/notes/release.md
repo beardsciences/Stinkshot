@@ -102,12 +102,16 @@ Now (`update.rs`):
    project's own domain, so the code host can move without breaking installed copies (changed
    Nov 8 from the Forgejo releases API). Size caps 64 KB / 4 KB.
 2. `minisign_verify` (0.3.0, pure Rust, no dependencies) checks the signature against
-   `assets/release-key.pub` (compiled in with `include_str!`). Only prehashed Ed25519 (`ED`,
+   `assets/release-key.pub` (compiled in with `include_str!`), or any other key in
+   `RELEASE_PUBLIC_KEYS` (the next key during a rotation, docs/RELEASING.md). Only prehashed Ed25519 (`ED`,
    minisign 0.10+ default) is accepted; legacy `Ed` is rejected. The trusted comment is covered
    by the global signature as minisign defines it.
 3. The verified manifest must have `schema` 1, `product` "stinkshot" and a version equal to its
    tag. Its `page` is used for the tray link only if it starts with `https://stinkshot.com/`,
    otherwise `https://stinkshot.com/download`.
+4. If the manifest has `expires` (`yyyy-mm-dd`, written a year out by `release.ps1` from
+   0.1.7 on), a date in the past is refused (`check_fresh`). Clients up to 0.1.6 ignore the
+   field: `Manifest` has no `deny_unknown_fields`, so serde skips it.
 
 Nothing else is sent: two plain GETs at most, same User-Agent as before, no cookies, no query
 strings. No binary is downloaded. A signature failure is an error that starts with

@@ -157,6 +157,7 @@ mod shape {
         let _: fn() -> Option<[u8; 4]> = system_accent;
         let _: fn() -> Option<InstanceGuard> = acquire_single_instance;
         let _: fn(&[String]) -> bool = send_to_running_instance;
+        let _: fn() -> Option<u32> = running_instance_pid;
         let _: fn(Sender<Vec<String>>) -> anyhow::Result<()> = start_ipc_listener;
         // Generic: checked by compiling a call that never runs.
         let _ = || set_end_session_handler("", |_: EndSessionPhase| true);
@@ -441,6 +442,7 @@ mod stand_ins {
             // Not enforced: every launch runs, and nothing answers.
             assert!(acquire_single_instance().is_some());
             assert!(!send_to_running_instance(&["quit".to_string()]));
+            assert!(running_instance_pid().is_none());
             let (tx, _rx) = channel();
             assert_unsupported("start_ipc_listener", start_ipc_listener(tx));
         }

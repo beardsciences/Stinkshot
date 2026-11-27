@@ -363,7 +363,9 @@ impl History {
     /// True when `path` is a file directly in this history folder. The index stores
     /// absolute paths, so an index copied or moved from elsewhere (or a damaged one) can
     /// name files in another folder; those rows are never handed out, deleted or opened.
-    /// A name with a wildcard is refused too: the shell would expand it when recycling.
+    /// A name with a wildcard is refused too: the shell would expand it when recycling. So is
+    /// any file that is not an image, video or GIF by its extension: Open hands the path to
+    /// the shell, which would run an `.exe`, `.lnk` or script a damaged index named.
     fn owns(&self, path: &Path) -> bool {
         let same = |a: &Path, b: &Path| {
             let key = |p: &Path| -> Vec<String> {
@@ -376,6 +378,7 @@ impl History {
         let name = file_name_of(path);
         !name.is_empty()
             && !name.contains(['*', '?'])
+            && kind_for_path(path).is_some()
             && path.parent().is_some_and(|dir| same(dir, &self.folder))
     }
 
@@ -1883,6 +1886,35 @@ mod tests {
         assert_eq!(h.rescan().unwrap(), (0, 1));
         assert!(h.get(id).unwrap().is_some());
         assert_eq!(h.stats().unwrap().count, 1);
+    }
+
+    #[test]
+    fn a_row_naming_a_program_is_never_handed_out() {
+        let t = Tmp::new();
+        let h = History::open(&t.0).unwrap();
+        // A damaged or crafted row pointing at a file Open would run.
+        let mut ids = Vec::new();
+        for name in ["setup.exe", "run.lnk", "x.bat", "a.png.cmd", "noext"] {
+            std::fs::write(t.0.join(name), b"x").unwrap();
+            h.lock()
+                .execute(
+                    "INSERT INTO items (path, name, kind, created) VALUES (?1, ?2, 0, 1000)",
+                    params![t.0.join(name).to_string_lossy().as_ref(), name],
+                )
+                .unwrap();
+            ids.push((name, h.lock().last_insert_rowid()));
+        }
+        for (name, id) in ids {
+            assert!(!h.owns(&t.0.join(name)), "{name}");
+            assert!(h.get(id).unwrap().is_none(), "{name}");
+            assert!(h.find_by_path(&t.0.join(name)).unwrap().is_none());
+            h.delete(id).unwrap();
+            assert!(t.0.join(name).exists(), "{name} must not be deleted");
+        }
+        assert!(all(&h).is_empty());
+        for ok in ["a.PNG", "b.jpeg", "c.webp", "d.mp4", "e.gif", "f.jpg"] {
+            assert!(h.owns(&t.0.join(ok)), "{ok}");
+        }
     }
 
     #[test]

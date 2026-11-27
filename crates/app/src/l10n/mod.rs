@@ -62,14 +62,15 @@ pub fn lang() -> Lang {
 }
 
 /// Applies the `general.language` config value ("system", "en", "pseudo", ...).
-/// `STINKSHOT_PSEUDO=1` forces pseudo-localization regardless of the setting.
+/// In test builds `STINKSHOT_PSEUDO=1` forces pseudo-localization regardless of the setting
+/// (`stinkshot_core::devhooks`).
 pub fn apply(setting: &str) {
     let l = resolve(setting, pseudo_env(), system_locale);
     LANG.store(l as u8, Ordering::Relaxed);
 }
 
 fn pseudo_env() -> bool {
-    std::env::var("STINKSHOT_PSEUDO").is_ok_and(|v| v == "1")
+    stinkshot_core::devhooks::var("STINKSHOT_PSEUDO").is_some_and(|v| v == "1")
 }
 
 fn resolve(setting: &str, pseudo_env: bool, locale: impl FnOnce() -> String) -> Lang {

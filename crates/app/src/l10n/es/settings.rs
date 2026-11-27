@@ -216,6 +216,9 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.recording.clicks" => "Mostrar clics del mouse",
         "settings.recording.clicks.desc" => "Ondas que se expanden alrededor de los clics.",
         "settings.recording.keys" => "Mostrar teclas presionadas",
+        "settings.recording.keys.desc" => {
+            "Solo atajos, nunca texto escrito. Se oculta en campos de contraseña."
+        }
         "settings.recording.audio_webcam" => "Audio y cámara web",
         "settings.recording.system_audio" => "Audio del sistema",
         "settings.recording.system_audio.desc" => "Graba lo que reproduce tu PC.",

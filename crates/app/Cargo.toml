@@ -14,8 +14,9 @@ path = "src/main.rs"
 
 [features]
 # Hidden `stinkshot soak ...` IPC commands for the soak and leak test
-# (C:\dev\stinkshot-bench\soak). Never enabled in release builds.
-soak = []
+# (C:\dev\stinkshot-bench\soak). Never enabled in release builds. Also turns on the
+# environment-variable test hooks (`stinkshot_core::devhooks`) the event tests use.
+soak = ["stinkshot-core/devhooks"]
 
 [dependencies]
 stinkshot-core.workspace = true
@@ -54,6 +55,7 @@ features = [
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
     "Win32_System_Console",
+    "Win32_System_ErrorReporting",
     "Win32_System_LibraryLoader",
     "Win32_System_ProcessStatus",
     "Win32_System_Registry",

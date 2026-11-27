@@ -13,10 +13,10 @@ use stinkshot_core::PxRect;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, SAFEARRAY};
 use windows::Win32::System::Ole::{
-    SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound,
-    SafeArrayUnaccessData,
+    SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetDim, SafeArrayGetElemsize,
+    SafeArrayGetLBound, SafeArrayGetUBound, SafeArrayGetVartype, SafeArrayUnaccessData,
 };
-use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::System::Variant::{VARIANT, VT_R8};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationElement, IUIAutomationTextPattern,
     IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start,
@@ -227,9 +227,17 @@ unsafe fn line_rects(r: &IUIAutomationTextRange) -> Vec<PxRect> {
     }
 }
 
+/// The doubles in a one-dimensional `VT_R8` SAFEARRAY; None for any other shape or type,
+/// so a provider that answers with something else is never read as doubles.
 unsafe fn read_doubles(sa: *mut SAFEARRAY) -> Option<Vec<f64>> {
     // SAFETY: see `line_rects`.
     unsafe {
+        if SafeArrayGetDim(sa) != 1
+            || SafeArrayGetVartype(sa).ok()? != VT_R8
+            || SafeArrayGetElemsize(sa) as usize != std::mem::size_of::<f64>()
+        {
+            return None;
+        }
         let lo = SafeArrayGetLBound(sa, 1).ok()?;
         let hi = SafeArrayGetUBound(sa, 1).ok()?;
         let n = usize::try_from(hi - lo + 1).ok()?.min(MAX_RECTS * 4);
@@ -258,6 +266,28 @@ mod tests {
                 CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
             let e = automation.ElementFromHandle(HWND(hwnd as *mut _)).ok()?;
             selection_of(&e, paragraph)
+        }
+    }
+
+    #[test]
+    fn read_doubles_checks_the_element_type() {
+        use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayPutElement};
+        use windows::Win32::System::Variant::{VT_I4, VT_I8};
+        // SAFETY: arrays made here, filled within bounds and destroyed once.
+        unsafe {
+            let sa = SafeArrayCreateVector(VT_R8, 0, 4);
+            assert!(!sa.is_null());
+            for (i, v) in [1.0f64, 2.5, 3.0, 4.0].iter().enumerate() {
+                SafeArrayPutElement(sa, &(i as i32), v as *const f64 as *const _).unwrap();
+            }
+            assert_eq!(read_doubles(sa), Some(vec![1.0, 2.5, 3.0, 4.0]));
+            let _ = SafeArrayDestroy(sa);
+            for vt in [VT_I4, VT_I8] {
+                let sa = SafeArrayCreateVector(vt, 0, 4);
+                assert!(!sa.is_null());
+                assert_eq!(read_doubles(sa), None, "{vt:?}");
+                let _ = SafeArrayDestroy(sa);
+            }
         }
     }
 

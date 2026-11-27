@@ -198,26 +198,34 @@ impl Drop for ProcessWaiter {
 /// The process behind the running instance's IPC window (`StinkShot.IPC<profile>`, a
 /// message-only window), so `stinkshot quit` can wait for the process itself to end: it lets go
 /// of the single-instance mutex before it has unloaded, and an installer needs the exe free.
+/// Only a process running this same exe counts (`running_instance_pid`).
 pub fn running_instance() -> Option<ProcessWaiter> {
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowExW, GetWindowThreadProcessId, HWND_MESSAGE,
-    };
-    let title = format!("StinkShot.IPC{}", stinkshot_core::config::profile_suffix());
-    let t: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
-    // SAFETY: `t` is NUL-terminated and outlives the call.
-    let hwnd =
-        unsafe { FindWindowExW(Some(HWND_MESSAGE), None, PCWSTR::null(), PCWSTR(t.as_ptr())) }
-            .ok()?;
-    let mut pid = 0u32;
-    // SAFETY: the out pointer is a live local.
-    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-    if pid == 0 {
-        return None;
-    }
+    let pid = stinkshot_platform::system::running_instance_pid()?;
     // SAFETY: plain open for waiting; the handle is owned by the returned guard.
     let h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }.ok()?;
     Some(ProcessWaiter(h))
+}
+
+/// Opt this exe out of Windows Error Reporting for the current user (no admin needed), so
+/// Windows does not collect crash or hang dumps of it and offer them to Microsoft: a dump of
+/// Stinkshot's memory can hold screen pixels. One registry value under HKCU (`ExcludedApplications`,
+/// keyed by the exe's file name); setting it again is harmless. Crashes still reach
+/// Stinkshot's own log.
+pub fn exclude_from_error_reporting() {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::System::ErrorReporting::WerAddExcludedApplication;
+    let Some(name) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_owned()))
+    else {
+        return;
+    };
+    let w: Vec<u16> = name.encode_wide().chain(std::iter::once(0)).collect();
+    // SAFETY: `w` is NUL-terminated and outlives the call.
+    if let Err(e) = unsafe { WerAddExcludedApplication(PCWSTR(w.as_ptr()), false) } {
+        log::debug!("WerAddExcludedApplication: {e}");
+    }
 }
 
 /// Show a window that was created hidden (and activate it).

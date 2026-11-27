@@ -18,12 +18,12 @@ use windows::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockR
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Shell::{SHOpenFolderAndSelectItems, SHParseDisplayName, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW,
-    GetMessageW, HWND_MESSAGE, MSG, MSGFLT_ALLOW, PBT_APMRESUMEAUTOMATIC, PostMessageW,
-    RegisterClassW, SMTO_ABORTIFHUNG, SW_SHOWNORMAL, SendMessageTimeoutW, TranslateMessage,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_COPYDATA, WM_DISPLAYCHANGE, WM_ENDSESSION,
-    WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_POPUP, WTS_CONSOLE_CONNECT, WTS_SESSION_UNLOCK,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW, GetMessageW, HWND_MESSAGE,
+    MSG, PBT_APMRESUMEAUTOMATIC, PostMessageW, RegisterClassW, SMTO_ABORTIFHUNG, SW_SHOWNORMAL,
+    SendMessageTimeoutW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_COPYDATA,
+    WM_DISPLAYCHANGE, WM_ENDSESSION, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_WTSSESSION_CHANGE,
+    WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WTS_CONSOLE_CONNECT,
+    WTS_SESSION_UNLOCK,
 };
 use windows::core::{PCWSTR, w};
 
@@ -247,7 +247,7 @@ pub fn reveal_in_explorer(path: &Path) -> anyhow::Result<()> {
             log::warn!(
                 "SHOpenFolderAndSelectItems failed ({e}); falling back to explorer.exe /select"
             );
-            std::process::Command::new("explorer.exe")
+            std::process::Command::new(explorer_exe())
                 .arg(format!("/select,{}", abs.display()))
                 .spawn()
                 .map(|_| ())
@@ -256,6 +256,22 @@ pub fn reveal_in_explorer(path: &Path) -> anyhow::Result<()> {
         // Explorer is slow to answer; the window will still appear.
         Err(_) => Ok(()),
     }
+}
+
+/// `%SystemRoot%\explorer.exe` by full path, so an `explorer.exe` in the working directory
+/// or on PATH is never the one started.
+fn explorer_exe() -> std::path::PathBuf {
+    let mut buf = [0u16; 260];
+    // SAFETY: the buffer is a live local; the call writes at most its length.
+    let n =
+        unsafe { windows::Win32::System::SystemInformation::GetWindowsDirectoryW(Some(&mut buf)) }
+            as usize;
+    let root = if n > 0 && n < buf.len() {
+        std::path::PathBuf::from(String::from_utf16_lossy(&buf[..n]))
+    } else {
+        std::path::PathBuf::from(r"C:\Windows")
+    };
+    root.join("explorer.exe")
 }
 
 fn reveal_blocking(path: &Path) -> anyhow::Result<()> {
@@ -363,16 +379,87 @@ pub fn acquire_single_instance() -> Option<InstanceGuard> {
     }
 }
 
-/// Forward CLI args to the running instance via WM_COPYDATA to the hidden window titled
-/// "StinkShot.IPC". Returns false if no instance window was found.
-pub fn send_to_running_instance(args: &[String]) -> bool {
-    let title = wide(&ipc_title());
-    // SAFETY: strings are NUL-terminated; the payload buffer outlives the synchronous send.
+/// The full image path of process `pid`, if it can be queried.
+fn process_image(pid: u32) -> Option<std::path::PathBuf> {
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+    // SAFETY: the handle is closed below; the buffer and length are live locals.
     unsafe {
-        let Ok(target) = FindWindowExW(Some(HWND_MESSAGE), None, None, PCWSTR(title.as_ptr()))
-        else {
-            return false;
-        };
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = vec![0u16; 32 * 1024];
+        let mut len = buf.len() as u32;
+        let r = QueryFullProcessImageNameW(
+            h,
+            PROCESS_NAME_WIN32,
+            windows::core::PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        );
+        let _ = CloseHandle(h);
+        r.ok()?;
+        Some(std::path::PathBuf::from(String::from_utf16_lossy(
+            &buf[..len as usize],
+        )))
+    }
+}
+
+/// The IPC window of this profile's running instance and its process id, only when that
+/// process runs this same exe. Another program can create a mutex and window with these
+/// names; it must not receive forwarded command lines or be waited on as Stinkshot.
+fn find_ipc_window() -> Option<(HWND, u32)> {
+    let title = wide(&ipc_title());
+    // SAFETY: the title is NUL-terminated and outlives the call; the pid out pointer is a
+    // live local.
+    let (hwnd, pid) = unsafe {
+        let hwnd = FindWindowExW(Some(HWND_MESSAGE), None, None, PCWSTR(title.as_ptr())).ok()?;
+        let mut pid = 0u32;
+        windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        (hwnd, pid)
+    };
+    if pid == 0 {
+        return None;
+    }
+    if pid == std::process::id() {
+        return Some((hwnd, pid));
+    }
+    let ours = std::env::current_exe().ok();
+    let theirs = process_image(pid);
+    match (&ours, &theirs) {
+        (Some(a), Some(b)) if crate::portable::system::same_exe_path(a, b) => Some((hwnd, pid)),
+        _ => {
+            static WARNED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !WARNED.swap(true, Ordering::Relaxed) {
+                log::error!(
+                    "the IPC window belongs to process {pid} ({}), not this exe ({}); not forwarding",
+                    theirs
+                        .as_deref()
+                        .map_or("unknown".into(), |p| p.display().to_string()),
+                    ours.as_deref()
+                        .map_or("unknown".into(), |p| p.display().to_string()),
+                );
+            }
+            None
+        }
+    }
+}
+
+/// Process id of this profile's running instance (its IPC window's owner), only when it
+/// runs this same exe.
+pub fn running_instance_pid() -> Option<u32> {
+    find_ipc_window().map(|(_, pid)| pid)
+}
+
+/// Forward CLI args to the running instance via WM_COPYDATA to the hidden window titled
+/// "StinkShot.IPC". Returns false if no instance window was found, or the window belongs
+/// to a process that does not run this exe.
+pub fn send_to_running_instance(args: &[String]) -> bool {
+    let Some((target, _)) = find_ipc_window() else {
+        return false;
+    };
+    // SAFETY: the payload buffer outlives the synchronous send.
+    unsafe {
         let payload = encode_args(args);
         let cds = COPYDATASTRUCT {
             dwData: IPC_MAGIC,
@@ -466,14 +553,9 @@ pub fn start_ipc_listener(tx: Sender<Vec<String>>) -> anyhow::Result<()> {
                     None,
                 );
                 match hwnd {
-                    Ok(hwnd) => {
-                        // UIPI drops WM_COPYDATA from a lower integrity level, so a normal
-                        // launch could not reach an instance running as administrator.
-                        if let Err(e) =
-                            ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, None)
-                        {
-                            log::debug!("IPC window message filter: {e}");
-                        }
+                    Ok(_) => {
+                        // The default UIPI filter stays: the app runs asInvoker, and lifting
+                        // it would let any lower-integrity process send commands.
                         let _ = ready_tx.send(Ok(()));
                     }
                     Err(e) => {

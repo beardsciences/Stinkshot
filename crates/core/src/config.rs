@@ -338,7 +338,8 @@ impl Default for Recording {
             webcam_device: String::new(),
             webcam_diameter: 180,
             show_clicks: true,
-            show_keys: true,
+            // Off until asked for: it puts keys on screen in every recording.
+            show_keys: false,
             countdown_seconds: 3,
             gif_fps: 15,
             gif_max_width: 960,

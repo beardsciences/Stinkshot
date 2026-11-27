@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::portable::input::fixed_key_label;
-pub use crate::portable::input::{InputEvent, MouseButton};
+pub use crate::portable::input::{InputEvent, KeyRole, MouseButton, key_role};
 
 /// Implemented on this OS (the stand-ins say false).
 pub const SUPPORTED: bool = true;
@@ -312,5 +312,108 @@ impl Drop for InputHook {
                 log::warn!("input hook thread could not be told to quit");
             }
         }
+    }
+}
+
+/// Whether keyboard focus is on a password field (UI Automation `IsPassword`), kept current
+/// by focus-change events on a worker thread, so the recording key overlay can stay blank
+/// there without asking UI Automation on every key. It reads as a password field until the
+/// first answer arrives; if UI Automation cannot be set up, it reads false from then on (the
+/// overlay still shows shortcuts only, never typed text). Dropping it removes the handler.
+pub struct PasswordFocus {
+    flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    _stop: Sender<()>,
+}
+
+#[windows::core::implement(
+    windows::Win32::UI::Accessibility::IUIAutomationFocusChangedEventHandler
+)]
+struct FocusHandler(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl windows::Win32::UI::Accessibility::IUIAutomationFocusChangedEventHandler_Impl
+    for FocusHandler_Impl
+{
+    fn HandleFocusChangedEvent(
+        &self,
+        sender: windows::core::Ref<windows::Win32::UI::Accessibility::IUIAutomationElement>,
+    ) -> windows::core::Result<()> {
+        // The property comes with the event (cache request), so this makes no extra call
+        // into the focused app.
+        // SAFETY: plain property read on the element UI Automation handed over.
+        let password = sender
+            .ok()
+            .ok()
+            .and_then(|e| unsafe { e.CachedIsPassword() }.ok())
+            .is_some_and(|b| b.as_bool());
+        self.0.store(password, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+impl PasswordFocus {
+    /// Starts the watch without waiting for UI Automation (that can take a while when an
+    /// app is busy); the recording carries on meanwhile.
+    pub fn start() -> anyhow::Result<PasswordFocus> {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let f = flag.clone();
+        // Detached: on drop the thread sees the closed channel, removes its handler and ends.
+        std::thread::Builder::new()
+            .name("stinkshot-password-focus".into())
+            .spawn(move || password_focus_thread(f, stop_rx))
+            .map_err(|e| anyhow::anyhow!("spawn password focus thread: {e}"))?;
+        Ok(PasswordFocus {
+            flag,
+            _stop: stop_tx,
+        })
+    }
+
+    /// True while the focused element is a password field (or before the first answer).
+    pub fn is_password(&self) -> bool {
+        self.flag.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+fn password_focus_thread(
+    flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    stop: std::sync::mpsc::Receiver<()>,
+) {
+    use std::sync::atomic::Ordering;
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationFocusChangedEventHandler,
+        UIA_IsPasswordPropertyId,
+    };
+    crate::util::ensure_com();
+    type Watch = (IUIAutomation, IUIAutomationFocusChangedEventHandler);
+    // SAFETY: plain UI Automation calls on this MTA thread; the handler is removed before the
+    // automation object is released.
+    unsafe {
+        let setup = || -> windows::core::Result<Watch> {
+            let automation: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+            let cache = automation.CreateCacheRequest()?;
+            cache.AddProperty(UIA_IsPasswordPropertyId)?;
+            let handler: IUIAutomationFocusChangedEventHandler = FocusHandler(flag.clone()).into();
+            automation.AddFocusChangedEventHandler(&cache, &handler)?;
+            // After subscribing, so a focus change in between is not lost.
+            let pw = automation
+                .GetFocusedElementBuildCache(&cache)
+                .and_then(|e| e.CachedIsPassword())
+                .is_ok_and(|b| b.as_bool());
+            flag.store(pw, Ordering::Relaxed);
+            Ok((automation, handler))
+        };
+        let (automation, handler) = match setup() {
+            Ok(v) => v,
+            Err(e) => {
+                log::warn!("password focus watch unavailable: {e}");
+                flag.store(false, Ordering::Relaxed);
+                return;
+            }
+        };
+        // Event handlers run on UI Automation's own threads; this one only waits for the drop.
+        let _ = stop.recv();
+        let _ = automation.RemoveFocusChangedEventHandler(&handler);
     }
 }

@@ -8,7 +8,8 @@
 //! `cold` deletes the disk cache entry for this display scale first. `prewarm` calls
 //! `logo_anim::prewarm` during that second (as the Settings window does), for 2 s instead.
 //! `top` keeps the window on top, so it is never covered while measuring.
-//! `STINKSHOT_LOGO_CACHE=off` runs without the cache at all.
+//! `STINKSHOT_LOGO_CACHE=off` runs without the cache at all (debug builds, or
+//! `--features soak` with `--release`: `stinkshot_core::devhooks`).
 //!
 //! Prints, from the header's first frame: the first orb image, the first movement and every
 //! frame at full quality, whether the loop came from the cache, then the frame interval
