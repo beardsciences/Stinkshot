@@ -1020,6 +1020,8 @@ struct Shell {
     /// working set was trimmed in this quiet spell.
     quiet_since: Instant,
     trimmed: bool,
+    /// Counts root frames while nothing is open and logs runaway repaints.
+    idle_watch: crate::idle_watch::IdleWatch,
     /// When to render the About logo's loop into its disk cache if it has no copy (once,
     /// a while after startup, so the first visit to the About page is instant).
     logo_prewarm_at: Option<Instant>,
@@ -1237,6 +1239,7 @@ impl Shell {
             last_housekeeping: Instant::now(),
             quiet_since: Instant::now(),
             trimmed: false,
+            idle_watch: crate::idle_watch::IdleWatch::new(Instant::now()),
             logo_prewarm_at: Some(Instant::now() + LOGO_PREWARM_DELAY),
             root_setup_tries: 0,
             first_frame_seen: false,
@@ -3578,22 +3581,7 @@ impl Shell {
     /// the pages back in (measured cost in docs/notes/app-shell.md, "Idle memory"). Private
     /// bytes do not change. Returns how long until the next check is due.
     fn trim_when_idle(&mut self) -> Duration {
-        let busy = self.overlay.is_some()
-            || self.history_win.is_some()
-            || self.settings.is_some()
-            || self.tour.is_some()
-            || self.countdown.is_some()
-            || self.delay.is_some()
-            || self.delay_fire_at.is_some()
-            || self.record_frame.is_some()
-            || self.record_hud.is_some()
-            || self.trim.is_some()
-            || self.scroll_hud.is_some()
-            || !self.toasts.is_empty()
-            || !self.editors.is_empty()
-            || !matches!(self.rec, Rec::Idle)
-            || workers::jobs_in_flight() > 0;
-        if busy {
+        if self.busy() {
             self.quiet_since = Instant::now();
             self.trimmed = false;
             return Duration::from_secs(60);
@@ -3619,6 +3607,48 @@ impl Shell {
             quiet.as_secs()
         ));
         Duration::from_secs(60)
+    }
+
+    /// Feed `IdleWatch` one root frame; it logs when idle frames run far above the
+    /// housekeeping rate.
+    fn watch_idle_frames(&mut self, ctx: &egui::Context) {
+        // Pins are not "busy" for the trim (they stay open for hours) but repaint while
+        // dragged.
+        let busy = self.busy()
+            || !self.pins.is_empty()
+            || !self.pending.is_empty()
+            || self.quick_overlay.is_some()
+            || self.quitting;
+        let causes = if busy {
+            Vec::new()
+        } else {
+            ctx.repaint_causes()
+                .into_iter()
+                .map(|c| format!("{}:{} {}", c.file, c.line, c.reason))
+                .collect()
+        };
+        if let Some(report) = self.idle_watch.frame(Instant::now(), busy, causes) {
+            log::info!("{report}");
+        }
+    }
+
+    /// A window, recording or background job is active.
+    fn busy(&self) -> bool {
+        self.overlay.is_some()
+            || self.history_win.is_some()
+            || self.settings.is_some()
+            || self.tour.is_some()
+            || self.countdown.is_some()
+            || self.delay.is_some()
+            || self.delay_fire_at.is_some()
+            || self.record_frame.is_some()
+            || self.record_hud.is_some()
+            || self.trim.is_some()
+            || self.scroll_hud.is_some()
+            || !self.toasts.is_empty()
+            || !self.editors.is_empty()
+            || !matches!(self.rec, Rec::Idle)
+            || workers::jobs_in_flight() > 0
     }
 
     fn show_all(&mut self, ctx: &egui::Context) {
@@ -3751,6 +3781,7 @@ impl eframe::App for Shell {
         self.apply_config();
         self.housekeeping();
         self.settle_quick_overlay();
+        self.watch_idle_frames(ctx);
         #[cfg(feature = "soak")]
         self.soak_write_state();
     }
