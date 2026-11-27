@@ -22,11 +22,12 @@ pub enum Action {
     PickColor,
     RecordMp4,
     RecordGif,
+    OpenHistory,
 }
 
 impl Action {
     /// Menu / Settings order.
-    pub const ALL: [Action; 12] = [
+    pub const ALL: [Action; 13] = [
         Action::Region,
         Action::Window,
         Action::Fullscreen,
@@ -39,6 +40,7 @@ impl Action {
         Action::PickColor,
         Action::RecordMp4,
         Action::RecordGif,
+        Action::OpenHistory,
     ];
 
     /// The one display name, used by Settings rows, tray items, hotkey errors and hints.
@@ -56,6 +58,7 @@ impl Action {
             Action::PickColor => tr!("shell.action.pick_color"),
             Action::RecordMp4 => tr!("shell.action.record_mp4"),
             Action::RecordGif => tr!("shell.action.record_gif"),
+            Action::OpenHistory => tr!("shell.action.open_history"),
         }
     }
 
@@ -74,6 +77,7 @@ impl Action {
             Action::PickColor => tr!("shell.action.pick_color.desc"),
             Action::RecordMp4 => tr!("shell.action.record_mp4.desc"),
             Action::RecordGif => tr!("shell.action.record_gif.desc"),
+            Action::OpenHistory => tr!("shell.action.open_history.desc"),
         }
     }
 
@@ -92,6 +96,7 @@ impl Action {
             Action::PickColor => "pick_color",
             Action::RecordMp4 => "rec_mp4",
             Action::RecordGif => "rec_gif",
+            Action::OpenHistory => "open_history",
         }
     }
 
@@ -109,6 +114,12 @@ impl Action {
                 | Action::SelectedParagraph
                 | Action::PickColor
         )
+    }
+
+    /// Not a capture mode: the tray has its own Open History item, so it is left out of the
+    /// capture list there.
+    pub fn is_capture(self) -> bool {
+        self != Action::OpenHistory
     }
 
     pub fn is_recording(self) -> bool {
@@ -129,6 +140,7 @@ impl Action {
             Action::PickColor => Command::PickColor,
             Action::RecordMp4 => Command::RecordMp4,
             Action::RecordGif => Command::RecordGif,
+            Action::OpenHistory => Command::OpenHistory,
         }
     }
 
@@ -146,6 +158,7 @@ impl Action {
             Action::PickColor => &h.pick_color,
             Action::RecordMp4 => &h.record_mp4,
             Action::RecordGif => &h.record_gif,
+            Action::OpenHistory => &h.open_history,
         }
     }
 
@@ -163,6 +176,7 @@ impl Action {
             Action::PickColor => &mut h.pick_color,
             Action::RecordMp4 => &mut h.record_mp4,
             Action::RecordGif => &mut h.record_gif,
+            Action::OpenHistory => &mut h.open_history,
         }
     }
 }

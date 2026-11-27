@@ -16,6 +16,7 @@ use egui::{Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui, V
 use stinkshot_core::{PxRect, Rgba};
 use stinkshot_platform::Hwnd;
 
+use crate::l10n::Lang;
 use crate::state::Shared;
 use crate::theme::{self, Palette};
 
@@ -314,13 +315,18 @@ pub fn fmt_tenths(d: Duration) -> String {
     format!("{:02}:{:02}.{}", s / 60, s % 60, tenths % 10)
 }
 
+/// "5.0 MB" ("5,0 MB" in Spanish), "512 B".
 pub fn fmt_bytes(b: u64) -> String {
+    fmt_bytes_in(b, crate::l10n::lang())
+}
+
+fn fmt_bytes_in(b: u64, lang: Lang) -> String {
     const KB: f64 = 1024.0;
     let f = b as f64;
     if f >= KB * KB * KB {
-        format!("{:.1} GB", f / (KB * KB * KB))
+        format!("{} GB", fmt_one_decimal(f / (KB * KB * KB), lang))
     } else if f >= KB * KB {
-        format!("{:.1} MB", f / (KB * KB))
+        format!("{} MB", fmt_one_decimal(f / (KB * KB), lang))
     } else if f >= KB {
         format!("{:.0} KB", f / KB)
     } else {
@@ -328,26 +334,100 @@ pub fn fmt_bytes(b: u64) -> String {
     }
 }
 
-/// 6912 -> "6,912".
+/// `v` with one decimal, in the language's decimal separator ("2.5", "2,5").
+pub fn fmt_one_decimal(v: f64, lang: Lang) -> String {
+    let s = format!("{v:.1}");
+    match number_marks(lang).1 {
+        '.' => s,
+        sep => s.replace('.', &sep.to_string()),
+    }
+}
+
+/// (group separator, decimal separator, smallest number that gets grouped) per language.
+/// Spanish groups from five digits ("6912", "12.345"), as CLDR and the RAE have it.
+fn number_marks(lang: Lang) -> (char, char, u64) {
+    match lang {
+        Lang::Es => ('.', ',', 10_000),
+        Lang::En | Lang::Pseudo => (',', '.', 1_000),
+    }
+}
+
+/// A count with the language's digit grouping: "6,912" in English, "6912" / "12.345" in
+/// Spanish. Not for pixel sizes (`fmt_dims`).
 pub fn fmt_thousands(n: u64) -> String {
+    fmt_thousands_in(n, crate::l10n::lang())
+}
+
+fn fmt_thousands_in(n: u64, lang: Lang) -> String {
+    let (sep, _, from) = number_marks(lang);
     let s = n.to_string();
+    if n < from {
+        return s;
+    }
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, ch) in s.chars().enumerate() {
         if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
+            out.push(sep);
         }
         out.push(ch);
     }
     out
 }
 
-/// "1280 × 720".
+/// "1600 × 1000": pixel sizes are never grouped, in any language.
 pub fn fmt_dims(w: u32, h: u32) -> String {
-    format!(
-        "{} \u{d7} {}",
-        fmt_thousands(w as u64),
-        fmt_thousands(h as u64)
-    )
+    format!("{w} \u{d7} {h}")
+}
+
+/// "9:14 PM" (12-hour) or "21:14", with the language's AM/PM marks.
+pub fn fmt_time(hour: u32, minute: u32, hour12: bool) -> String {
+    if !hour12 {
+        return format!("{hour}:{minute:02}");
+    }
+    let mark = if hour < 12 {
+        crate::l10n::tr!("history.time.am")
+    } else {
+        crate::l10n::tr!("history.time.pm")
+    };
+    let h = match hour % 12 {
+        0 => 12,
+        h => h,
+    };
+    format!("{h}:{minute:02} {mark}")
+}
+
+/// Abbreviated month name, 1-based ("Nov", "nov").
+pub fn month_abbr(month: u32) -> &'static str {
+    use crate::l10n::tr;
+    match month {
+        1 => tr!("history.month.1"),
+        2 => tr!("history.month.2"),
+        3 => tr!("history.month.3"),
+        4 => tr!("history.month.4"),
+        5 => tr!("history.month.5"),
+        6 => tr!("history.month.6"),
+        7 => tr!("history.month.7"),
+        8 => tr!("history.month.8"),
+        9 => tr!("history.month.9"),
+        10 => tr!("history.month.10"),
+        11 => tr!("history.month.11"),
+        _ => tr!("history.month.12"),
+    }
+}
+
+/// "Nov 20" / "20 nov", with the year when `year` is set ("Nov 20 2025", "20 nov 2025").
+pub fn fmt_day_month(day: u32, month: u32, year: Option<i32>) -> String {
+    use crate::l10n::tr;
+    let m = month_abbr(month);
+    match year {
+        None => tr!("history.date.month_day", month = m, day = day),
+        Some(y) => tr!(
+            "history.date.month_day_year",
+            month = m,
+            day = day,
+            year = y
+        ),
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -972,10 +1052,34 @@ mod tests {
         assert_eq!(fmt_bytes(2048), "2 KB");
         assert_eq!(fmt_bytes(5 * 1024 * 1024), "5.0 MB");
         assert_eq!(fmt_bytes(2_254_857_831), "2.1 GB");
-        assert_eq!(fmt_thousands(6912), "6,912");
-        assert_eq!(fmt_thousands(12), "12");
-        assert_eq!(fmt_thousands(1_000_000), "1,000,000");
-        assert_eq!(fmt_dims(1280, 6912), "1,280 \u{d7} 6,912");
+        assert_eq!(fmt_thousands_in(6912, Lang::En), "6,912");
+        assert_eq!(fmt_thousands_in(12, Lang::En), "12");
+        assert_eq!(fmt_thousands_in(1_000_000, Lang::En), "1,000,000");
+        assert_eq!(fmt_dims(1280, 6912), "1280 \u{d7} 6912");
+        assert_eq!(fmt_dims(1600, 1000), "1600 \u{d7} 1000");
+    }
+
+    #[test]
+    fn spanish_numbers() {
+        assert_eq!(fmt_thousands_in(6912, Lang::Es), "6912");
+        assert_eq!(fmt_thousands_in(12_345, Lang::Es), "12.345");
+        assert_eq!(fmt_thousands_in(1_000_000, Lang::Es), "1.000.000");
+        assert_eq!(fmt_bytes_in(5 * 1024 * 1024, Lang::Es), "5,0 MB");
+        assert_eq!(fmt_bytes_in(2_254_857_831, Lang::Es), "2,1 GB");
+        assert_eq!(fmt_bytes_in(5 * 1024 * 1024, Lang::En), "5.0 MB");
+        assert_eq!(fmt_one_decimal(2.5, Lang::Es), "2,5");
+    }
+
+    #[test]
+    fn times_and_dates() {
+        assert_eq!(fmt_time(9, 14, false), "9:14");
+        assert_eq!(fmt_time(21, 4, false), "21:04");
+        assert_eq!(fmt_time(9, 14, true), "9:14 AM");
+        assert_eq!(fmt_time(21, 4, true), "9:04 PM");
+        assert_eq!(fmt_time(0, 30, true), "12:30 AM");
+        assert_eq!(fmt_time(12, 0, true), "12:00 PM");
+        assert_eq!(fmt_day_month(20, 11, None), "Nov 20");
+        assert_eq!(fmt_day_month(3, 1, Some(2025)), "Jan 3 2025");
     }
 
     #[test]

@@ -134,7 +134,7 @@ fn conflicts_with(h: &Hotkeys, me: HotkeyField) -> Vec<HotkeyField> {
 
 /// Registration error the shell reported for this hotkey string, if any. Matches either the
 /// raw string or its friendly form as the whole first word of the message ("Ctrl+Q (Window)
-/// ..."), so "Alt+P" does not match an error about "Alt+PrtSc".
+/// ..."), so "Alt+P" does not match an error about "Alt+Print Screen".
 fn error_for<'a>(errors: &'a [String], hotkey: &str) -> Option<&'a str> {
     let t = hotkey.trim();
     if t.is_empty() {
@@ -1157,6 +1157,68 @@ fn slider_text(v: f64) -> String {
     s.strip_suffix(".0").map(str::to_string).unwrap_or(s)
 }
 
+/// The capture rows of General's After a Capture group (they live in `config.capture`).
+fn after_capture_rows(ui: &mut Ui, c: &mut stinkshot_core::config::Capture) {
+    use stinkshot_core::config::AfterRegion;
+    combo_row(
+        ui,
+        "after_region",
+        tr!("settings.capture.after_region"),
+        tr!("settings.capture.after_region.desc"),
+        &mut c.after_region,
+        &[
+            (
+                AfterRegion::Annotate,
+                tr!("settings.capture.after_region.annotate"),
+            ),
+            (
+                AfterRegion::Window,
+                tr!("settings.capture.after_region.window"),
+            ),
+            (
+                AfterRegion::Instant,
+                tr!("settings.capture.after_region.instant"),
+            ),
+        ],
+    );
+    toggle_row(
+        ui,
+        tr!("settings.capture.open_editor"),
+        tr!("settings.capture.open_editor.desc"),
+        &mut c.open_editor_after_capture,
+    );
+}
+
+/// A small "?" beside the File Name Pattern field: hovering lists the tokens, so the row's
+/// description stays one line.
+fn tokens_info(ui: &mut Ui) {
+    let (rect, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+    let (dark, _) = theme::current(ui.ctx());
+    let p = theme::palette(dark);
+    let col = if resp.hovered() {
+        p.text
+    } else {
+        p.text_secondary
+    };
+    ui.painter()
+        .circle_stroke(rect.center(), 8.5, Stroke::new(1.2, col));
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        "?",
+        theme::semibold(11.0),
+        col,
+    );
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Label,
+            true,
+            tr!("settings.capture.pattern.tokens_name"),
+        )
+    });
+    resp.on_hover_text(tr!("settings.capture.pattern.tokens"));
+}
+
 fn group_title(ui: &mut Ui, p: &theme::Palette, text: &str) {
     if search::searching() {
         return;
@@ -1408,12 +1470,7 @@ impl SettingsWindow {
             tr!("settings.general.sound.desc"),
             &mut g.play_sound,
         );
-        toggle_row(
-            ui,
-            tr!("settings.general.hide_capture"),
-            tr!("settings.general.hide_capture.desc"),
-            &mut g.hide_from_captures,
-        );
+        after_capture_rows(ui, &mut shared.config.capture);
         group_title(ui, p, tr!("settings.general.pins"));
         let pins = &mut shared.config.pins;
         toggle_row(
@@ -1734,36 +1791,13 @@ impl SettingsWindow {
             tr!("settings.capture.loupe.desc"),
             &mut c.show_loupe,
         );
-        {
-            use stinkshot_core::config::AfterRegion;
-            combo_row(
-                ui,
-                "after_region",
-                tr!("settings.capture.after_region"),
-                tr!("settings.capture.after_region.desc"),
-                &mut c.after_region,
-                &[
-                    (
-                        AfterRegion::Annotate,
-                        tr!("settings.capture.after_region.annotate"),
-                    ),
-                    (
-                        AfterRegion::Window,
-                        tr!("settings.capture.after_region.window"),
-                    ),
-                    (
-                        AfterRegion::Instant,
-                        tr!("settings.capture.after_region.instant"),
-                    ),
-                ],
-            );
-        }
         toggle_row(
             ui,
-            tr!("settings.capture.open_editor"),
-            tr!("settings.capture.open_editor.desc"),
-            &mut c.open_editor_after_capture,
+            tr!("settings.general.hide_capture"),
+            tr!("settings.general.hide_capture.desc"),
+            &mut shared.config.general.hide_from_captures,
         );
+        let c = &mut shared.config.capture;
 
         group_title(ui, p, tr!("settings.capture.window"));
         toggle_row(
@@ -1869,6 +1903,8 @@ impl SettingsWindow {
                         t
                     };
                 }
+                // Right to left: this sits just before the field.
+                tokens_info(ui);
             },
         );
 
@@ -2786,7 +2822,7 @@ mod tests {
     fn shell_errors_match_raw_or_friendly_prefix() {
         let errors = vec![
             "Control+Shift+KeyS: already in use".to_string(),
-            "Alt+PrtSc: invalid".to_string(),
+            "Alt+Print Screen: invalid".to_string(),
         ];
         assert_eq!(
             error_for(&errors, "Control+Shift+KeyS"),
@@ -2794,12 +2830,13 @@ mod tests {
         );
         assert_eq!(
             error_for(&errors, "Alt+PrintScreen"),
-            Some("Alt+PrtSc: invalid")
+            Some("Alt+Print Screen: invalid")
         );
         assert_eq!(error_for(&errors, "Control+KeyT"), None);
         assert_eq!(error_for(&errors, ""), None);
         // A shorter key is not a prefix match of a longer one.
-        let errors = vec!["Alt+PrtSc (Window) is already used by another program.".to_string()];
+        let errors =
+            vec!["Alt+Print Screen (Window) is already used by another program.".to_string()];
         assert_eq!(error_for(&errors, "Alt+P"), None);
         assert!(error_for(&errors, "Alt+PrintScreen").is_some());
     }
@@ -2978,7 +3015,7 @@ mod tests {
         for f in HOTKEY_FIELDS {
             f.hotkey_mut(&mut h).clear();
         }
-        assert!(snip_prtsc_note(&h).is_some_and(|n| n.contains("No hotkey uses PrtSc")));
+        assert!(snip_prtsc_note(&h).is_some_and(|n| n.contains("No hotkey uses Print Screen")));
         h.replace_snipping_tool = false;
         assert_eq!(snip_prtsc_note(&h), None);
         assert_eq!(

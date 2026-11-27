@@ -34,6 +34,8 @@ mod settings_search;
 mod settings_ui;
 mod shell;
 mod state;
+#[cfg(test)]
+mod surface_shots;
 // Win32 helpers; other systems get a stand-in with the same API.
 #[cfg_attr(not(windows), path = "unsupported/sysutil.rs")]
 mod sysutil;

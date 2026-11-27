@@ -1,0 +1,448 @@
+//! Offscreen renders of the window surfaces outside the capture overlay (trim window, tour,
+//! toast, History search, Settings pages, recording bar), in English and Spanish, for
+//! checking layout and clipping without opening a window or touching the real screen. Each
+//! surface runs its own `show` against scripted egui input in a headless context and the
+//! last frame is saved as a PNG. Uses a scratch History folder and default settings; the real
+//! config is never read or written.
+//!
+//! Ignored by default (needs a GPU):
+//! `STINKSHOT_SHOTS_DIR=<dir> cargo test -p stinkshot surface_shots -- --ignored --nocapture`
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use eframe::egui_wgpu::{self, wgpu};
+use egui::{Color32, Context, Event, Key, Modifiers, Pos2, Rect, Vec2, ViewportId, ViewportInfo};
+use stinkshot_core::PxRect;
+use stinkshot_core::config::Config;
+use stinkshot_core::fonts::Fonts;
+
+use crate::state::{Shared, Surface};
+use crate::theme;
+
+const PPP: f32 = 1.5;
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+struct Gpu {
+    dev: wgpu::Device,
+    queue: wgpu::Queue,
+}
+
+/// Input for one frame: optional key presses and a pointer position.
+#[derive(Default, Clone)]
+struct Frame {
+    keys: Vec<(Key, Modifiers)>,
+    pointer: Option<Pos2>,
+}
+
+fn raw_input(size: Vec2, t: f64, f: &Frame) -> egui::RawInput {
+    let mut events = Vec::new();
+    if let Some(p) = f.pointer {
+        events.push(Event::PointerMoved(p));
+    }
+    for (k, m) in &f.keys {
+        for pressed in [true, false] {
+            events.push(Event::Key {
+                key: *k,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: *m,
+            });
+        }
+    }
+    let mut raw = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+        time: Some(t),
+        predicted_dt: 1.0 / 30.0,
+        events,
+        focused: true,
+        ..Default::default()
+    };
+    raw.viewports.insert(
+        ViewportId::ROOT,
+        ViewportInfo {
+            native_pixels_per_point: Some(PPP),
+            focused: Some(true),
+            inner_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            ..Default::default()
+        },
+    );
+    raw
+}
+
+/// Runs `surface` for `secs` of real time (so worker threads and the logo cache catch up),
+/// feeding `script` (frame index -> input), and saves the last frame to `out`.
+fn shoot(
+    gpu: &Gpu,
+    shared: &mut Shared,
+    size: Vec2,
+    secs: f32,
+    script: &dyn Fn(usize) -> Frame,
+    surface: &mut dyn Surface,
+    out: &Path,
+) {
+    let ctx = Context::default();
+    let a = shared.accent;
+    theme::install(
+        &ctx,
+        &shared.fonts,
+        shared.dark,
+        Color32::from_rgb(a[0], a[1], a[2]),
+    );
+    let (w, h) = ((size.x * PPP) as u32, (size.y * PPP) as u32);
+    let mut renderer = egui_wgpu::Renderer::new(&gpu.dev, FORMAT, Default::default());
+    let t0 = Instant::now();
+    let mut i = 0;
+    let mut last = None;
+    while t0.elapsed().as_secs_f32() < secs || last.is_none() {
+        let raw = raw_input(size, t0.elapsed().as_secs_f64(), &script(i));
+        let mut out = ctx.run_ui(raw, |ui| {
+            let _ = surface.show(ui.ctx(), shared);
+        });
+        shared.outbox.clear();
+        for (id, deltas) in &out.textures_delta.set {
+            for delta in deltas {
+                renderer.update_texture(&gpu.dev, &gpu.queue, *id, delta);
+            }
+        }
+        for id in &out.textures_delta.free {
+            renderer.free_texture(id);
+        }
+        out.textures_delta.clear();
+        last = Some(ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point));
+        i += 1;
+        std::thread::sleep(Duration::from_millis(33));
+    }
+    let jobs = last.unwrap();
+    let tex = gpu.dev.create_texture(&wgpu::TextureDescriptor {
+        label: Some("surface shot"),
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = tex.create_view(&Default::default());
+    let screen = egui_wgpu::ScreenDescriptor {
+        size_in_pixels: [w, h],
+        pixels_per_point: PPP,
+    };
+    let mut enc = gpu.dev.create_command_encoder(&Default::default());
+    let mut cmds = renderer.update_buffers(&gpu.dev, &gpu.queue, &mut enc, &jobs, &screen);
+    {
+        let mut pass = enc
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("surface shot"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.11,
+                            g: 0.11,
+                            b: 0.12,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            })
+            .forget_lifetime();
+        renderer.render(&mut pass, &jobs, &screen);
+    }
+    let row = (w * 4).div_ceil(256) * 256;
+    let buf = gpu.dev.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("surface shot readback"),
+        size: u64::from(row * h),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    enc.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: &tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buf,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: None,
+            },
+        },
+        wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+    );
+    cmds.push(enc.finish());
+    gpu.queue.submit(cmds);
+    let slice = buf.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+    gpu.dev
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
+    let data = slice.get_mapped_range().expect("mapped");
+    let mut img = image::RgbaImage::new(w, h);
+    for y in 0..h {
+        let src = &data[(y * row) as usize..(y * row + w * 4) as usize];
+        img.as_mut()[(y * w * 4) as usize..((y + 1) * w * 4) as usize].copy_from_slice(src);
+    }
+    img.save(out).expect("save shot");
+}
+
+/// A scratch History with a few captures and their recognized text.
+fn demo_history(dir: &Path) -> Arc<stinkshot_history::History> {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).unwrap();
+    let h = stinkshot_history::History::open(dir).expect("history");
+    let items = [
+        (
+            "invoice.png",
+            [70u8, 110, 160],
+            "firefox",
+            "Billing - Acme",
+            "Order summary\nInvoice number: 4471\nTotal due $12.00",
+        ),
+        (
+            "shader.png",
+            [150, 90, 60],
+            "code",
+            "main.wgsl",
+            "fn fragment shader output color sample texture",
+        ),
+        (
+            "notes.png",
+            [80, 140, 90],
+            "notepad",
+            "Invoice ideas.txt",
+            "Groceries milk eggs bread",
+        ),
+    ];
+    for (name, rgb, app, title, ocr) in items {
+        let path = dir.join(name);
+        image::RgbaImage::from_pixel(640, 400, image::Rgba([rgb[0], rgb[1], rgb[2], 255]))
+            .save(&path)
+            .unwrap();
+        let id = h
+            .add(stinkshot_history::NewItem {
+                path,
+                kind: None,
+                width: 640,
+                height: 400,
+                app: app.into(),
+                window_title: title.into(),
+                mode: "region".into(),
+            })
+            .unwrap();
+        h.set_ocr_text(id, ocr).unwrap();
+    }
+    Arc::new(h)
+}
+
+fn shared(history: Arc<stinkshot_history::History>, fonts: Arc<Fonts>, dark: bool) -> Shared {
+    Shared {
+        config: Config::default(),
+        config_dirty: false,
+        history,
+        fonts,
+        ocr: None,
+        outbox: Vec::new(),
+        dark,
+        accent: [0x7f, 0xd3, 0x6a, 0xff],
+        update: Default::default(),
+        update_check_failed: false,
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU; switches the global language; see the module docs"]
+fn surface_shots() {
+    let dir = std::path::PathBuf::from(
+        std::env::var("STINKSHOT_SHOTS_DIR").unwrap_or_else(|_| "surface-shots".into()),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    let setup = crate::gpu::start()
+        .and_then(|h| h.join().ok().flatten())
+        .expect("no wgpu device");
+    let gpu = Gpu {
+        dev: setup.device.clone(),
+        queue: setup.queue.clone(),
+    };
+    let fonts = Arc::new(Fonts::load_system().unwrap());
+    let history = demo_history(&dir.join("history"));
+    let none = |_: usize| Frame::default();
+    for lang in ["en", "es"] {
+        crate::l10n::apply(lang);
+        let shot = |name: &str| dir.join(format!("{name}-{lang}.png"));
+        let mut sh = shared(history.clone(), fonts.clone(), true);
+
+        // Trim window: no real recording, so the preview and filmstrip stay on their
+        // loaders. Tab twice puts the focus ring on the playhead.
+        let info = stinkshot_record::MediaInfo {
+            duration: Duration::from_secs(42),
+            width: 1280,
+            height: 720,
+            fps: 30.0,
+            has_audio: false,
+        };
+        let mut trim = crate::record_ui::TrimWindow::new(dir.join("missing.mp4"), info, false);
+        shoot(
+            &gpu,
+            &mut sh,
+            Vec2::new(560.0, 600.0),
+            8.0,
+            &none,
+            &mut trim,
+            &shot("trim"),
+        );
+        let tab = |i: usize| Frame {
+            keys: match i {
+                10 | 12 => vec![(Key::Tab, Modifiers::NONE)],
+                14 => vec![(Key::I, Modifiers::NONE)],
+                _ => Vec::new(),
+            },
+            pointer: None,
+        };
+        let info = stinkshot_record::MediaInfo {
+            duration: Duration::from_secs(42),
+            width: 1280,
+            height: 720,
+            fps: 30.0,
+            has_audio: false,
+        };
+        let mut trim = crate::record_ui::TrimWindow::new(dir.join("missing.mp4"), info, false);
+        shoot(
+            &gpu,
+            &mut sh,
+            Vec2::new(560.0, 600.0),
+            1.5,
+            &tab,
+            &mut trim,
+            &shot("trim-tab"),
+        );
+
+        // Tour, every step.
+        for step in 0..3 {
+            let mut tour = crate::tour::TourWindow::at_step(step);
+            shoot(
+                &gpu,
+                &mut sh,
+                Vec2::new(560.0, 450.0),
+                1.5,
+                &none,
+                &mut tour,
+                &shot(&format!("tour-{step}")),
+            );
+        }
+
+        // Capture toast, pointer over it so the actions show.
+        let kind = crate::toast::ToastKind::Capture {
+            thumb: stinkshot_core::Rgba {
+                width: 96,
+                height: 60,
+                data: [90u8, 120, 170, 255].repeat(96 * 60),
+            },
+            title: crate::l10n::tr!("shell.saved.copied").into(),
+            body: "1600 \u{d7} 1000".into(),
+            item: Some(1),
+            can_edit: true,
+        };
+        let size = crate::toast::logical_size(&kind);
+        let mut toast = crate::toast::Toast::new(kind, 7, 0);
+        let over = move |_: usize| Frame {
+            keys: Vec::new(),
+            pointer: Some(Pos2::new(size.x / 2.0, 20.0)),
+        };
+        shoot(&gpu, &mut sh, size, 1.5, &over, &mut toast, &shot("toast"));
+
+        // History searching "invoice 44": a text match with a snippet, a title match without.
+        let mut hw = crate::history_ui::HistoryWindow::new(&sh);
+        hw.soak_search("invoice 44");
+        shoot(
+            &gpu,
+            &mut sh,
+            Vec2::new(1280.0, 800.0),
+            3.0,
+            &none,
+            &mut hw,
+            &shot("history-search"),
+        );
+        let mut hw = crate::history_ui::HistoryWindow::new(&sh);
+        hw.soak_search("invoice");
+        shoot(
+            &gpu,
+            &mut sh,
+            Vec2::new(1280.0, 800.0),
+            3.0,
+            &none,
+            &mut hw,
+            &shot("history-search2"),
+        );
+
+        // Settings pages this work changed.
+        use crate::settings_ui::Section as S;
+        for (page, section) in [
+            ("general", S::General),
+            ("capture", S::Capture),
+            ("hotkeys", S::Hotkeys),
+            ("history", S::History),
+            ("privacy", S::Privacy),
+            ("about", S::About),
+        ] {
+            let mut sw = crate::settings_ui::SettingsWindow::new(&sh);
+            sw.show_section(section);
+            shoot(
+                &gpu,
+                &mut sh,
+                Vec2::new(1040.0, 1400.0),
+                1.5,
+                &none,
+                &mut sw,
+                &shot(&format!("settings-{page}")),
+            );
+        }
+
+        // Recording bar with a summary too long for its line.
+        let mut hud = crate::record_ui::RecordHud::new(
+            PxRect::new(0, 0, 1280, 720),
+            format!(
+                "{} \u{b7} 1920 \u{d7} 1080 \u{b7} D:\\Grabaciones\\una carpeta muy larga",
+                crate::l10n::tr!(
+                    "shell.hud.mp4",
+                    fps = 60,
+                    audio = crate::l10n::tr!("shell.hud.mic_system")
+                )
+            ),
+            crate::record_ui::HudToggles {
+                mic: true,
+                system: true,
+                webcam: false,
+                overlays: true,
+            },
+        );
+        shoot(
+            &gpu,
+            &mut sh,
+            Vec2::new(528.0, 108.0),
+            1.0,
+            &none,
+            &mut hud,
+            &shot("hud"),
+        );
+    }
+    crate::l10n::apply("en");
+}

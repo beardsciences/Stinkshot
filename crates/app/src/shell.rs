@@ -1062,13 +1062,16 @@ fn accent_color(a: [u8; 4]) -> Color32 {
     Color32::from_rgb(a[0], a[1], a[2])
 }
 
-fn fmt_duration(d: Duration) -> String {
-    let s = d.as_secs();
-    if s >= 3600 {
-        format!("{}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
-    } else {
-        format!("{}:{:02}", s / 60, s % 60)
-    }
+/// Body of the toast for a saved recording: "00:42 · 1600 × 1000 · 5.0 MB", in the same
+/// formats as the recording bar and History.
+fn recording_body(duration: Duration, width: u32, height: u32, bytes: u64) -> String {
+    use crate::toast::ui_common as uc;
+    format!(
+        "{} \u{b7} {} \u{b7} {}",
+        uc::fmt_clock(duration),
+        uc::fmt_dims(width, height),
+        uc::fmt_bytes(bytes)
+    )
 }
 
 /// HUD summary line. A GIF has no audio and is written at the GIF frame rate, so it must not
@@ -1117,15 +1120,6 @@ fn capture_title(s: &workers::CaptureSaved) -> Option<String> {
     } else {
         return None;
     })
-}
-
-fn fmt_bytes(b: u64) -> String {
-    const MB: f64 = 1024.0 * 1024.0;
-    if b as f64 >= MB {
-        format!("{:.1} MB", b as f64 / MB)
-    } else {
-        format!("{} KB", (b / 1024).max(1))
-    }
 }
 
 impl Shell {
@@ -2215,8 +2209,11 @@ impl Shell {
     }
 
     fn open_tour(&mut self) {
-        if self.tour.is_some() {
-            Self::focus_window(crate::tour::TourWindow::TITLE);
+        if let Some(t) = &self.tour {
+            // By its window handle: the title is translated.
+            if let Some((h, _)) = t.st.icon {
+                window_util::force_foreground(h);
+            }
             return;
         }
         self.tour = Some(Slot::new(crate::tour::TourWindow::new()));
@@ -3037,13 +3034,7 @@ impl Shell {
         } else {
             tr!("shell.saved.recording").to_string()
         };
-        let body = format!(
-            "{} \u{b7} {} \u{d7} {} \u{b7} {}",
-            fmt_duration(x.duration),
-            x.width,
-            x.height,
-            fmt_bytes(x.bytes)
-        );
+        let body = recording_body(x.duration, x.width, x.height, x.bytes);
         let _ = (path, kind);
         self.push_toast(ToastKind::Recording {
             thumb: x.thumb.map(|t| t.thumbnail(360, 220)),
@@ -3794,12 +3785,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn duration_and_bytes_format() {
-        assert_eq!(fmt_duration(Duration::from_secs(5)), "0:05");
-        assert_eq!(fmt_duration(Duration::from_secs(125)), "2:05");
-        assert_eq!(fmt_duration(Duration::from_secs(3725)), "1:02:05");
-        assert_eq!(fmt_bytes(512), "1 KB");
-        assert_eq!(fmt_bytes(5 * 1024 * 1024), "5.0 MB");
+    fn recording_toast_body() {
+        assert_eq!(
+            recording_body(Duration::from_secs(42), 1600, 1000, 5 * 1024 * 1024),
+            "00:42 \u{b7} 1600 \u{d7} 1000 \u{b7} 5.0 MB"
+        );
     }
 
     #[test]
@@ -3857,7 +3847,7 @@ mod tests {
 
     #[test]
     fn welcome_names_the_region_hotkey() {
-        assert!(welcome_body("PrintScreen").contains("Press PrtSc"));
+        assert!(welcome_body("PrintScreen").contains("Press Print Screen"));
         let none = welcome_body("");
         assert!(!none.contains("Press"));
         assert!(none.contains("tray icon"));

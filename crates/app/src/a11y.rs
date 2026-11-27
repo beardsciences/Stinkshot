@@ -160,7 +160,7 @@ pub fn item_name(m: &stinkshot_history::ItemMeta) -> String {
         source = source,
         w = m.width,
         h = m.height,
-        date = m.created.format("%b %-d %H:%M")
+        date = crate::history_ui::friendly_date(m.created, chrono::Local::now())
     )
 }
 

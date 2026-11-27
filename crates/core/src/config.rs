@@ -71,6 +71,8 @@ pub struct Hotkeys {
     pub selected_text: String,
     /// Same, grown to whole paragraphs. Empty = no hotkey.
     pub selected_paragraph: String,
+    /// Open the History window. Empty = no hotkey (the default).
+    pub open_history: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -269,6 +271,7 @@ impl Default for Hotkeys {
             delayed_region: String::new(),
             selected_text: String::new(),
             selected_paragraph: String::new(),
+            open_history: String::new(),
         }
     }
 }
@@ -801,6 +804,7 @@ mod tests {
         cfg.hotkeys.pick_color = "Control+Alt+KeyC".into();
         cfg.hotkeys.selected_text = "Control+Alt+KeyP".into();
         cfg.hotkeys.selected_paragraph = "Control+Alt+Shift+KeyP".into();
+        cfg.hotkeys.open_history = "Control+Alt+KeyH".into();
         cfg.history.max_gb = 2.5;
         cfg.privacy.check_for_updates = true;
         cfg.privacy.last_update_check = Some(chrono::Utc::now());
@@ -840,6 +844,7 @@ mod tests {
         // Pin options added later: both on for old files.
         assert!(cfg.pins.show_in_task_view && cfg.pins.always_show_toolbar);
         assert!(cfg.hotkeys.selected_text.is_empty() && cfg.hotkeys.selected_paragraph.is_empty());
+        assert!(cfg.hotkeys.open_history.is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 

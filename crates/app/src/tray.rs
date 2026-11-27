@@ -41,6 +41,8 @@ struct Entry {
 fn entry_label(action: Action, recording: bool) -> &'static str {
     if recording && action.is_recording() {
         tr!("shell.tray.stop_recording")
+    } else if action == Action::OpenHistory {
+        tr!("shell.tray.history")
     } else {
         action.label()
     }
@@ -119,7 +121,7 @@ impl Tray {
         // them would be, so the top level stays short.
         let more = Submenu::new(tr!("shell.tray.more"), true);
         let mut more_added = false;
-        for action in Action::ALL {
+        for action in Action::ALL.into_iter().filter(|a| a.is_capture()) {
             if action.is_recording() && !prev_recording {
                 menu.append(&PredefinedMenuItem::separator())
                     .context("tray menu")?;
@@ -149,8 +151,21 @@ impl Tray {
         }
         menu.append(&PredefinedMenuItem::separator())
             .context("tray menu")?;
+        // History shows its optional hotkey like the capture entries above.
+        let hotkey = config.hotkeys.open_history.clone();
+        let item = MenuItem::with_id(
+            ID_HISTORY,
+            entry_text(entry_label(Action::OpenHistory, false), &hotkey),
+            true,
+            None,
+        );
+        menu.append(&item).context("tray menu")?;
+        entries.push(Entry {
+            action: Action::OpenHistory,
+            item,
+            hotkey,
+        });
         for (id, key) in [
-            (ID_HISTORY, "shell.tray.history"),
             (ID_SETTINGS, "shell.tray.settings"),
             (ID_HELP, "shell.tray.help"),
             (ID_QUIT, "shell.tray.quit"),
@@ -382,7 +397,7 @@ mod tests {
 
     #[test]
     fn entry_text_has_tab_separated_hotkey() {
-        assert_eq!(entry_text("Region", "PrintScreen"), "Region\tPrtSc");
+        assert_eq!(entry_text("Region", "PrintScreen"), "Region\tPrint Screen");
         assert_eq!(
             entry_text("Scrolling", "Control+Shift+KeyS"),
             "Scrolling\tCtrl+Shift+S"
@@ -392,7 +407,8 @@ mod tests {
 
     #[test]
     fn record_entries_say_stop_while_recording() {
-        for a in Action::ALL {
+        assert_eq!(entry_label(Action::OpenHistory, false), "History");
+        for a in Action::ALL.into_iter().filter(|a| a.is_capture()) {
             assert_eq!(entry_label(a, false), a.label());
             if a.is_recording() {
                 assert_eq!(entry_label(a, true), "Stop Recording");
@@ -417,7 +433,10 @@ mod tests {
 
     #[test]
     fn more_submenu_holds_the_less_used_modes() {
-        let top: Vec<_> = Action::ALL.iter().filter(|a| !a.in_more_menu()).collect();
+        let top: Vec<_> = Action::ALL
+            .iter()
+            .filter(|a| a.is_capture() && !a.in_more_menu())
+            .collect();
         // Five capture modes and the two recordings stay at the top level.
         assert_eq!(top.len(), 7, "{top:?}");
         assert!(!Action::Region.in_more_menu());

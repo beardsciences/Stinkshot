@@ -24,7 +24,7 @@ Capture
 - Full web pages: start a scrolling capture and click the page. Stinkshot snaps to the page
   without the browser's tabs and toolbar. No extension needed.
 - Copy Text (OCR) with Windows.Media.Ocr: select a region, get the text on the clipboard.
-- Optional Snipping Tool replacement: Win+Shift+S, Win+Shift+R and PrtSc open Stinkshot.
+- Optional Snipping Tool replacement: Win+Shift+S, Win+Shift+R and Print Screen open Stinkshot.
 
 Editor
 
@@ -97,23 +97,23 @@ These are the defaults. All can be changed in Settings.
 
 | Action | Default |
 | --- | --- |
-| Region | PrintScreen |
-| Window | Alt+PrintScreen |
-| Full Screen | Ctrl+PrintScreen |
-| Repeat Last Region | Shift+PrintScreen |
+| Region | Print Screen |
+| Window | Alt+Print Screen |
+| Full Screen | Ctrl+Print Screen |
+| Repeat Last Region | Shift+Print Screen |
 | Scrolling | Ctrl+Alt+S |
 | Copy Text (OCR) | Ctrl+Alt+T |
 | Record MP4 | Ctrl+Alt+R |
 | Record GIF | Ctrl+Alt+G |
 
-Take Over PrintScreen is a setting. Turning it off gives the key back to Windows.
+Take Over Print Screen is a setting. Turning it off gives the key back to Windows.
 
 ### Replace Snipping Tool
 
 Off by default, in Settings > Hotkeys. Win+Shift+S opens region capture, Win+Shift+R starts
-Record MP4 and PrtSc opens Stinkshot. Only those key presses are intercepted. Turning it off or
+Record MP4 and Print Screen opens Stinkshot. Only those key presses are intercepted. Turning it off or
 quitting Stinkshot gives the shortcuts back to Snipping Tool and restores the Take Over
-PrintScreen setting. The Snip tile in Quick Settings, the pen button and `ms-screenclip:` links
+Print Screen setting. The Snip tile in Quick Settings, the pen button and `ms-screenclip:` links
 still open Snipping Tool. Windows has no supported way to redirect them.
 
 ## CLI

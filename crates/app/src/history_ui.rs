@@ -15,7 +15,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Datelike, Local, TimeZone};
+use chrono::{DateTime, Datelike, Local, TimeZone, Timelike};
 use egui::{
     Align2, Color32, CornerRadius, Key, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind,
     UiBuilder, pos2, vec2,
@@ -30,6 +30,9 @@ use crate::theme::{self, Icon, widgets};
 use crate::toast::ui_common::{self as uc, Debounce, Lru};
 
 const SIDEBAR_W: f32 = 240.0;
+/// Sidebar rows (the filters and the Source App list share one pitch).
+const SIDEBAR_ROW_H: f32 = 34.0;
+const SIDEBAR_ROW_GAP: f32 = 2.0;
 const THUMB_H: f32 = 150.0;
 const CARD_INFO_H: f32 = 54.0;
 const CARD_H: f32 = THUMB_H + CARD_INFO_H;
@@ -202,18 +205,25 @@ fn empty_hint(region_hotkey_display: &str) -> String {
     }
 }
 
-/// "Today 9:14", "Yesterday 16:02", "Nov 3", "Nov 3 2025".
+/// "Today 9:14 PM", "Yesterday 16:02", "Nov 3" ("3 nov" in Spanish), "Nov 3 2025". The clock
+/// follows the Windows time format.
 pub fn friendly_date(created: DateTime<Local>, now: DateTime<Local>) -> String {
+    friendly_date_with(created, now, crate::l10n::hour12())
+}
+
+fn friendly_date_with(created: DateTime<Local>, now: DateTime<Local>, hour12: bool) -> String {
     let days = now
         .date_naive()
         .signed_duration_since(created.date_naive())
         .num_days();
-    let time = created.format("%-H:%M");
+    let time = uc::fmt_time(created.hour(), created.minute(), hour12);
     match days {
         0 => tr!("history.date.today_at", time = time),
         1 => tr!("history.date.yesterday_at", time = time),
-        _ if created.year() == now.year() => created.format("%b %-d").to_string(),
-        _ => created.format("%b %-d %Y").to_string(),
+        _ if created.year() == now.year() => {
+            uc::fmt_day_month(created.day(), created.month(), None)
+        }
+        _ => uc::fmt_day_month(created.day(), created.month(), Some(created.year())),
     }
 }
 
@@ -245,7 +255,7 @@ fn fmt_gb(gb: f32) -> String {
     if (gb - gb.round()).abs() < 0.05 {
         format!("{} GB", gb.round() as i64)
     } else {
-        format!("{gb:.1} GB")
+        format!("{} GB", uc::fmt_one_decimal(gb as f64, crate::l10n::lang()))
     }
 }
 
@@ -278,6 +288,90 @@ pub fn retention_summary(keep_days: u32, max_gb: f32, used_bytes: u64) -> String
         ),
         (false, false) => tr!("history.retention.everything", used = used),
     }
+}
+
+/// A search hit in a capture's recognized text: a short excerpt with the matched words.
+#[derive(Debug, PartialEq)]
+pub struct Snippet {
+    pub text: String,
+    /// Byte ranges of `text` to emphasize.
+    pub marks: Vec<Range<usize>>,
+}
+
+/// Why a capture matched `query`: the first place its OCR text has a query word, with a few
+/// words before it and the rest of the line after, whitespace collapsed. Words match like
+/// the search does (whole words, the last one as a prefix, any case). None when the text has
+/// no query word (the capture matched on its title or app instead).
+pub fn ocr_snippet(ocr: &str, query: &str) -> Option<Snippet> {
+    const BEFORE: usize = 3;
+    const MAX_CHARS: usize = 140;
+    let terms: Vec<String> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let last = terms.len().checked_sub(1)?;
+    let mut words: Vec<Range<usize>> = Vec::new();
+    let mut start = None;
+    for (i, c) in ocr.char_indices() {
+        match (c.is_alphanumeric(), start) {
+            (true, None) => start = Some(i),
+            (false, Some(s)) => {
+                words.push(s..i);
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        words.push(s..ocr.len());
+    }
+    let hit = |w: &str| {
+        let w = w.to_lowercase();
+        terms
+            .iter()
+            .enumerate()
+            .any(|(i, t)| w == *t || (i == last && w.starts_with(t.as_str())))
+    };
+    let first = words.iter().position(|r| hit(&ocr[r.clone()]))?;
+    let from = first.saturating_sub(BEFORE);
+    let mut text = String::new();
+    if from > 0 {
+        text.push('\u{2026}');
+    }
+    let mut marks = Vec::new();
+    let mut prev_end = None;
+    for r in words.iter().skip(from) {
+        if text.chars().count() >= MAX_CHARS {
+            text.push('\u{2026}');
+            break;
+        }
+        if let Some(pe) = prev_end {
+            // What sits between two words, with any run of whitespace as one space.
+            let mut space = false;
+            for c in ocr[pe..r.start].chars() {
+                if c.is_whitespace() {
+                    space = true;
+                } else {
+                    if space {
+                        text.push(' ');
+                        space = false;
+                    }
+                    text.push(c);
+                }
+            }
+            if space {
+                text.push(' ');
+            }
+        }
+        let at = text.len();
+        text.push_str(&ocr[r.clone()]);
+        if hit(&ocr[r.clone()]) {
+            marks.push(at..text.len());
+        }
+        prev_end = Some(r.end);
+    }
+    Some(Snippet { text, marks })
 }
 
 /// Results line above the grid.
@@ -594,8 +688,9 @@ impl HistoryWindow {
         w
     }
 
-    /// Soak test: search for `text` as if it had been typed and the debounce had passed.
-    #[cfg(feature = "soak")]
+    /// Soak test and offscreen renders: search for `text` as if it had been typed and the
+    /// debounce had passed.
+    #[cfg(any(feature = "soak", test))]
     pub fn soak_search(&mut self, text: &str) {
         self.search = text.to_string();
         self.applied_search = text.to_string();
@@ -1024,7 +1119,7 @@ impl Surface for HistoryWindow {
              -> bool {
                 let r =
                     Rect::from_min_size(pos2(sidebar.left() + 12.0, *y), vec2(SIDEBAR_W - 24.0, h));
-                *y += h + 2.0;
+                *y += h + SIDEBAR_ROW_GAP;
                 let resp = ui.interact(r, ui.scope_id().with(("hist_nav", id)), Sense::click());
                 crate::a11y::describe(&resp, egui::accesskit::Role::Tab, label, Some(active));
                 if active {
@@ -1071,7 +1166,7 @@ impl Surface for HistoryWindow {
             if nav_row(
                 ui,
                 &mut y,
-                36.0,
+                SIDEBAR_ROW_H,
                 tr!("history.nav.all"),
                 Some(stats.count),
                 filter == Filter::All,
@@ -1082,7 +1177,7 @@ impl Surface for HistoryWindow {
             if nav_row(
                 ui,
                 &mut y,
-                36.0,
+                SIDEBAR_ROW_H,
                 tr!("history.nav.starred"),
                 Some(stats.starred),
                 filter == Filter::Starred,
@@ -1093,7 +1188,7 @@ impl Surface for HistoryWindow {
             if nav_row(
                 ui,
                 &mut y,
-                36.0,
+                SIDEBAR_ROW_H,
                 tr!("history.nav.recordings"),
                 Some(stats.recordings),
                 filter == Filter::Recordings,
@@ -1181,13 +1276,13 @@ impl Surface for HistoryWindow {
                     .id_salt("hist_apps")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        let mut ly = ui.cursor().top();
-                        let _ = &mut ly;
+                        // The same pitch as the rows above: no item spacing on top of the gap.
+                        ui.spacing_mut().item_spacing.y = 0.0;
                         for (name, count) in apps.iter() {
                             let active = matches!(&filter, Filter::App(a) if a == name);
                             let r = Rect::from_min_size(
                                 pos2(sidebar.left() + 12.0, ui.cursor().top()),
-                                vec2(SIDEBAR_W - 24.0 - 6.0, 34.0),
+                                vec2(SIDEBAR_W - 24.0 - 6.0, SIDEBAR_ROW_H),
                             );
                             ui.allocate_rect(r, Sense::hover());
                             let resp = ui.interact(
@@ -1242,7 +1337,7 @@ impl Surface for HistoryWindow {
                             if resp.clicked() {
                                 new_filter = Some(Filter::App(name.clone()));
                             }
-                            ui.add_space(2.0);
+                            ui.add_space(SIDEBAR_ROW_GAP);
                         }
                     });
             });
@@ -1666,6 +1761,7 @@ impl Surface for HistoryWindow {
                                     hovered,
                                     now_local,
                                     failed.contains(&key),
+                                    &applied,
                                 );
                                 // Star button.
                                 let star_r = Rect::from_center_size(
@@ -2016,6 +2112,22 @@ impl Surface for HistoryWindow {
     }
 }
 
+/// A snippet as one line of text: matched words in the main text color and semibold, the
+/// rest in the tertiary grey.
+fn snippet_job(s: &Snippet, p: &theme::Palette) -> egui::text::LayoutJob {
+    let plain = egui::TextFormat::simple(uc::font(12.0), p.text_tertiary);
+    let mark = egui::TextFormat::simple(theme::semibold(12.0), p.text);
+    let mut job = egui::text::LayoutJob::default();
+    let mut at = 0;
+    for r in &s.marks {
+        job.append(&s.text[at..r.start], 0.0, plain.clone());
+        job.append(&s.text[r.clone()], 0.0, mark.clone());
+        at = r.end;
+    }
+    job.append(&s.text[at..], 0.0, plain);
+    job
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_card(
     ui: &mut egui::Ui,
@@ -2028,6 +2140,7 @@ fn paint_card(
     hovered: bool,
     now: DateTime<Local>,
     failed: bool,
+    search: &str,
 ) {
     let painter = ui.painter().clone();
     painter.rect_filled(r, CornerRadius::same(8), p.card);
@@ -2136,10 +2249,18 @@ fn paint_card(
     };
     let g = painter.layout_job(job);
     painter.galley(pos2(r.left() + 12.0, thumb.bottom() + 10.0), g, p.text);
-    let mut job = egui::text::LayoutJob::single_section(
-        item_meta_line(m, now),
-        egui::TextFormat::simple(uc::font(12.0), p.text_tertiary),
-    );
+    // While searching, the second line shows why the capture matched (its text, with the
+    // matched words emphasized) instead of the date and size.
+    let snippet = (!search.trim().is_empty())
+        .then(|| m.ocr_text.as_deref().and_then(|t| ocr_snippet(t, search)))
+        .flatten();
+    let mut job = match snippet {
+        Some(s) => snippet_job(&s, p),
+        None => egui::text::LayoutJob::single_section(
+            item_meta_line(m, now),
+            egui::TextFormat::simple(uc::font(12.0), p.text_tertiary),
+        ),
+    };
     job.wrap = egui::text::TextWrapping {
         max_width: text_w,
         max_rows: 1,
@@ -2251,8 +2372,8 @@ mod tests {
 
     #[test]
     fn titles_and_apps_are_prettified() {
-        assert_eq!(empty_hint("PrtSc"), {
-            "Press PrtSc to capture a region. Captures are saved here, searchable by their text."
+        assert_eq!(empty_hint("Print Screen"), {
+            "Press Print Screen to capture a region. Captures are saved here, searchable by their text."
         });
         assert!(!empty_hint("Not Set").contains("Press"));
         assert!(!empty_hint("").contains("Press"));
@@ -2270,14 +2391,45 @@ mod tests {
     }
 
     #[test]
+    fn snippet_shows_why_a_capture_matched() {
+        let ocr = "Order summary\n\nInvoice number:   4471\nTotal due $12.00";
+        let s = ocr_snippet(ocr, "invoice 44").unwrap();
+        assert_eq!(
+            s.text,
+            "Order summary Invoice number: 4471 Total due $12.00"
+        );
+        let marked: Vec<&str> = s.marks.iter().map(|r| &s.text[r.clone()]).collect();
+        // Whole words, the last one as a prefix, any case.
+        assert_eq!(marked, ["Invoice", "4471"]);
+        // A few words of lead-in, cut with an ellipsis.
+        let s = ocr_snippet("one two three four five six seven", "six").unwrap();
+        assert_eq!(s.text, "\u{2026}three four five six seven");
+        assert_eq!(&s.text[s.marks[0].clone()], "six");
+        // Not a prefix of an earlier word, and nothing when the text has no query word.
+        assert!(ocr_snippet("invoices", "invoice total").is_none());
+        assert!(ocr_snippet("matched on the title", "firefox").is_none());
+        assert!(ocr_snippet("anything", "  ").is_none());
+    }
+
+    #[test]
+    fn long_snippets_are_cut() {
+        let ocr = format!("needle {}", "word ".repeat(100));
+        let s = ocr_snippet(&ocr, "needle").unwrap();
+        assert!(s.text.chars().count() < 160, "{}", s.text);
+        assert!(s.text.ends_with('\u{2026}'));
+    }
+
+    #[test]
     fn dates_read_naturally() {
         let now = Local.with_ymd_and_hms(2026, 11, 6, 12, 0, 0).unwrap();
         let at = |m, d, h, mi| Local.with_ymd_and_hms(2026, m, d, h, mi, 0).unwrap();
-        assert_eq!(friendly_date(at(11, 6, 9, 14), now), "Today 9:14");
-        assert_eq!(friendly_date(at(11, 5, 16, 2), now), "Yesterday 16:02");
-        assert_eq!(friendly_date(at(11, 3, 8, 0), now), "Nov 3");
+        let f = |c, h12| friendly_date_with(c, now, h12);
+        assert_eq!(f(at(11, 6, 9, 14), false), "Today 9:14");
+        assert_eq!(f(at(11, 6, 21, 14), true), "Today 9:14 PM");
+        assert_eq!(f(at(11, 5, 16, 2), false), "Yesterday 16:02");
+        assert_eq!(f(at(11, 3, 8, 0), false), "Nov 3");
         assert_eq!(
-            friendly_date(Local.with_ymd_and_hms(2025, 10, 29, 8, 0, 0).unwrap(), now),
+            f(Local.with_ymd_and_hms(2025, 10, 29, 8, 0, 0).unwrap(), true),
             "Oct 29 2025"
         );
     }
@@ -2292,7 +2444,7 @@ mod tests {
         let line = item_meta_line(&m, now);
         assert!(line.starts_with("Today "));
         assert!(
-            line.ends_with("Scrolling \u{b7} 1,280 \u{d7} 4,210"),
+            line.ends_with("Scrolling \u{b7} 1280 \u{d7} 4210"),
             "{line}"
         );
         m.mode = "region".into();

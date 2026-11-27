@@ -739,7 +739,7 @@ impl Surface for RecordHud {
 
             // Summary / error line.
             let line_y = row.bottom() + 8.0;
-            let (text, col) = match &error {
+            let (text, col): (String, Color32) = match &error {
                 // The shell logs the details and explains them in a toast as it stops.
                 Some(_) => (tr!("shell.hud.problem").to_string(), p.danger),
                 None if dropped > 0 => (
@@ -748,6 +748,7 @@ impl Surface for RecordHud {
                 ),
                 None => (summary, p.text_secondary),
             };
+            let full_line = text.clone();
             let mut job = egui::text::LayoutJob::single_section(
                 text,
                 egui::TextFormat::simple(uc::font(12.0), col),
@@ -759,7 +760,13 @@ impl Surface for RecordHud {
                 overflow_character: Some('\u{2026}'),
             };
             let g = ui.painter().layout_job(job);
-            ui.painter().galley(pos2(row.left() + 6.0, line_y), g, col);
+            let line = Rect::from_min_size(pos2(row.left() + 6.0, line_y), g.size());
+            let elided = g.elided;
+            ui.painter().galley(line.min, g, col);
+            if elided {
+                ui.interact(line, ui.scope_id().with("hud_line"), Sense::hover())
+                    .on_hover_text(full_line);
+            }
         });
 
         if toggles != self.toggles {
@@ -776,7 +783,7 @@ impl Surface for RecordHud {
 // ---------------------------------------------------------------------------------------
 
 const TRIM_W: f32 = 560.0;
-const TRIM_H: f32 = 580.0;
+const TRIM_H: f32 = 600.0;
 const TRIM_MARGIN: f32 = 20.0;
 const STRIP_H: f32 = 56.0;
 const HANDLE_W: f32 = 8.0;
@@ -862,6 +869,60 @@ pub struct TrimWindow {
     scale: f32,
     /// Previewing the kept part: when play started and the playhead then.
     playing: Option<(Instant, f64)>,
+    /// Focus ids of In, Playhead (the strip) and Out from the last frame, for Tab.
+    focus_ids: Option<[egui::Id; 3]>,
+}
+
+/// Where Tab moves focus among In (0), Playhead (1) and Out (2). `at` is the focused one,
+/// `any_focus` whether anything else has focus. None leaves it to egui: Tab past Out goes on
+/// to the buttons, Shift+Tab before In back to the play button.
+pub fn trim_tab_target(at: Option<usize>, any_focus: bool, back: bool) -> Option<usize> {
+    match (at, back) {
+        (None, false) if !any_focus => Some(0),
+        (Some(i), false) if i < 2 => Some(i + 1),
+        (Some(i), true) if i > 0 => Some(i - 1),
+        _ => None,
+    }
+}
+
+/// I / O: the In or Out point jumps to the playhead (keeping the minimum span).
+pub fn mark_at_playhead(
+    handle: Handle,
+    playhead: f64,
+    start: f64,
+    end: f64,
+    dur: f64,
+) -> (f64, f64) {
+    drag_handle(handle, playhead, start, end, dur)
+}
+
+/// The key hint under the filmstrip: (key, what it does).
+fn trim_hint() -> [(&'static str, &'static str); 5] {
+    [
+        ("I", tr!("shell.trim.hint.in")),
+        ("O", tr!("shell.trim.hint.out")),
+        (tr!("shell.trim.hint.arrows"), tr!("shell.trim.hint.move")),
+        ("Shift", tr!("shell.trim.hint.second")),
+        (tr!("shell.trim.hint.space"), tr!("shell.trim.hint.play")),
+    ]
+}
+
+/// A centered "label" with the logo spinner in front, for the trim window's waits.
+fn wait_label(painter: &egui::Painter, center: egui::Pos2, text: &str, col: Color32) {
+    let g = painter.layout_no_wrap(text.to_string(), uc::font(12.0), col);
+    let (spin, gap) = (16.0, 8.0);
+    let w = spin + gap + g.size().x;
+    let left = center.x - w / 2.0;
+    let spun = crate::logo_anim::paint_spinner(
+        painter,
+        Rect::from_center_size(pos2(left + spin / 2.0, center.y), vec2(spin, spin)),
+    );
+    let x = if spun {
+        left + spin + gap
+    } else {
+        center.x - g.size().x / 2.0
+    };
+    painter.galley(pos2(x, center.y - g.size().y / 2.0), g, col);
 }
 
 /// Playhead while previewing: `from` plus the time since play started, looping inside
@@ -905,6 +966,7 @@ impl TrimWindow {
             rect,
             scale: area.scale,
             playing: None,
+            focus_ids: None,
         }
     }
 
@@ -1065,7 +1127,7 @@ impl Surface for TrimWindow {
         egui::ViewportBuilder::default()
             .with_title(self.title())
             .with_inner_size(vec2(TRIM_W, TRIM_H))
-            .with_min_inner_size(vec2(460.0, 470.0))
+            .with_min_inner_size(vec2(460.0, 490.0))
             .with_position(pos2(
                 uc::pts(self.rect.x, self.scale),
                 uc::pts(self.rect.y, self.scale),
@@ -1097,9 +1159,33 @@ impl Surface for TrimWindow {
             }
         }
 
+        // Tab walks In, Playhead and Out (Shift+Tab back) with a focus ring on each.
+        if self.prompt.is_none()
+            && let Some(ids) = self.focus_ids
+        {
+            let (tab, back, arrows) = ctx.input(|i| {
+                (
+                    i.key_pressed(Key::Tab),
+                    i.modifiers.shift,
+                    i.key_pressed(Key::ArrowLeft) || i.key_pressed(Key::ArrowRight),
+                )
+            });
+            let focused = ctx.memory(|m| m.focused());
+            let at = focused.and_then(|f| ids.iter().position(|i| *i == f));
+            if tab && let Some(t) = trim_tab_target(at, focused.is_some(), back) {
+                ctx.memory_mut(|m| {
+                    m.move_focus(egui::FocusDirection::None);
+                    m.request_focus(ids[t]);
+                });
+            } else if arrows && focused.is_none() {
+                // The arrows move the active handle; they must not move focus as well.
+                ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+            }
+        }
+
         // Keyboard.
         if self.prompt.is_none() && !ctx.egui_wants_keyboard_input() {
-            let (esc, enter, left, right, shift, space) = ctx.input(|i| {
+            let (esc, enter, left, right, shift, space, key_in, key_out) = ctx.input(|i| {
                 (
                     i.key_pressed(Key::Escape),
                     i.key_pressed(Key::Enter),
@@ -1107,10 +1193,19 @@ impl Surface for TrimWindow {
                     i.key_pressed(Key::ArrowRight),
                     i.modifiers.shift,
                     i.key_pressed(Key::Space),
+                    i.key_pressed(Key::I),
+                    i.key_pressed(Key::O),
                 )
             });
             if space {
                 self.toggle_play();
+            }
+            if (key_in || key_out) && !self.submitted {
+                self.playing = None;
+                let h = if key_in { Handle::In } else { Handle::Out };
+                (self.start, self.end) =
+                    mark_at_playhead(h, self.playhead, self.start, self.end, self.dur);
+                self.playhead = self.playhead.clamp(self.start, self.end);
             }
             if esc && !self.submitted {
                 self.prompt = Some(TrimPrompt::Close);
@@ -1186,6 +1281,7 @@ impl Surface for TrimWindow {
         if busy {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
+        let mut focus_ids = self.focus_ids;
 
         uc::root_ui(ctx, p.bg, |ui, rect| {
             let inner = rect.shrink(TRIM_MARGIN);
@@ -1216,8 +1312,12 @@ impl Surface for TrimWindow {
                 pos2(inner.left(), buttons.top() - 10.0 - 18.0),
                 vec2(inner.width(), 18.0),
             );
-            let labels = Rect::from_min_size(
+            let hint_row = Rect::from_min_size(
                 pos2(inner.left(), status_row.top() - 6.0 - 16.0),
+                vec2(inner.width(), 16.0),
+            );
+            let labels = Rect::from_min_size(
+                pos2(inner.left(), hint_row.top() - 4.0 - 16.0),
                 vec2(inner.width(), 16.0),
             );
             let strip = Rect::from_min_size(
@@ -1244,11 +1344,10 @@ impl Surface for TrimWindow {
                     Color32::WHITE,
                 );
             } else {
-                painter.text(
+                wait_label(
+                    &painter,
                     preview_area.center(),
-                    Align2::CENTER_CENTER,
                     tr!("shell.trim.loading"),
-                    uc::font(12.0),
                     // The preview well is always near-black, so use the dark theme's grey
                     // (the light theme's grey would fall below 4.5:1 here).
                     theme::DARK.text_tertiary,
@@ -1329,12 +1428,12 @@ impl Surface for TrimWindow {
                     );
                 }
             } else {
-                painter.text(
+                // The strip is always dark grey: the dark theme's grey reads on it.
+                wait_label(
+                    &painter,
                     strip.center(),
-                    Align2::CENTER_CENTER,
                     tr!("shell.trim.reading"),
-                    uc::font(12.0),
-                    p.text_tertiary,
+                    theme::DARK.text_tertiary,
                 );
             }
             let xs = secs_to_x(start, strip.left(), strip.width(), dur);
@@ -1382,6 +1481,32 @@ impl Surface for TrimWindow {
                 playhead = x_to_secs(pos.x, strip.left(), strip.width(), dur).clamp(start, end);
                 active = Handle::Playhead;
             }
+            // Keyboard focus on the strip is the playhead's: the arrows move it, and the ring
+            // goes around the playhead rather than the whole strip.
+            scrub.widget_info(|| egui::WidgetInfo::slider(true, playhead, ""));
+            if scrub.has_focus() {
+                active = Handle::Playhead;
+                ui.memory_mut(|m| {
+                    m.set_focus_lock_filter(
+                        scrub.id,
+                        egui::EventFilter {
+                            horizontal_arrows: true,
+                            ..Default::default()
+                        },
+                    )
+                });
+                let (dark, _) = theme::current(ui.ctx());
+                painter.rect_stroke(
+                    Rect::from_center_size(
+                        pos2(px, strip.center().y),
+                        vec2(10.0, strip.height() + 10.0),
+                    ),
+                    CornerRadius::same(4),
+                    Stroke::new(2.0, theme::palette(dark).text),
+                    StrokeKind::Outside,
+                );
+            }
+            let mut ids = [scrub.id; 3];
             for (handle, x) in [(Handle::In, xs), (Handle::Out, xe)] {
                 let hr = Rect::from_center_size(
                     pos2(x, strip.center().y),
@@ -1393,6 +1518,7 @@ impl Surface for TrimWindow {
                     ui.scope_id().with(("trim_handle", handle as u8)),
                     Sense::drag(),
                 );
+                ids[if handle == Handle::In { 0 } else { 2 }] = resp.id;
                 // Keyboard: Tab focuses a handle and the arrows then move it (the arrow keys
                 // act on `self.active`), instead of moving focus on.
                 if resp.has_focus() {
@@ -1445,6 +1571,45 @@ impl Surface for TrimWindow {
                 if resp.drag_stopped() {
                     dragging = None;
                 }
+            }
+
+            focus_ids = Some(ids);
+
+            // Key hint: keys in the secondary grey, what they do in the tertiary one.
+            {
+                let mut job = egui::text::LayoutJob::default();
+                for (i, (k, what)) in trim_hint().iter().enumerate() {
+                    if i > 0 {
+                        job.append(
+                            "  \u{b7}  ",
+                            0.0,
+                            egui::TextFormat::simple(uc::font(11.0), p.text_tertiary),
+                        );
+                    }
+                    job.append(
+                        k,
+                        0.0,
+                        egui::TextFormat::simple(theme::semibold(11.0), p.text_secondary),
+                    );
+                    job.append(
+                        what,
+                        4.0,
+                        egui::TextFormat::simple(uc::font(11.0), p.text_tertiary),
+                    );
+                }
+                job.wrap = egui::text::TextWrapping {
+                    max_width: hint_row.width(),
+                    max_rows: 1,
+                    break_anywhere: true,
+                    overflow_character: Some('\u{2026}'),
+                };
+                let g = painter.layout_job(job);
+                let x = hint_row.center().x - g.size().x / 2.0;
+                painter.galley(
+                    pos2(x, hint_row.center().y - g.size().y / 2.0),
+                    g,
+                    p.text_tertiary,
+                );
             }
 
             // Time labels.
@@ -1606,6 +1771,7 @@ impl Surface for TrimWindow {
         }
         self.active = active;
         self.dragging = dragging;
+        self.focus_ids = focus_ids;
         self.wanted = secs(preview_time(
             self.active,
             self.start,
@@ -1881,6 +2047,44 @@ mod tests {
         assert!(hud_toggle_tip("Microphone", false, false).contains("Settings > Recording"));
     }
     use super::*;
+
+    #[test]
+    fn trim_tab_walks_in_playhead_out() {
+        // Nothing focused: Tab starts at In.
+        assert_eq!(trim_tab_target(None, false, false), Some(0));
+        assert_eq!(trim_tab_target(Some(0), true, false), Some(1));
+        assert_eq!(trim_tab_target(Some(1), true, false), Some(2));
+        // Past Out, egui moves on to the buttons.
+        assert_eq!(trim_tab_target(Some(2), true, false), None);
+        assert_eq!(trim_tab_target(Some(2), true, true), Some(1));
+        assert_eq!(trim_tab_target(Some(1), true, true), Some(0));
+        assert_eq!(trim_tab_target(Some(0), true, true), None);
+        // A button has focus: plain egui order.
+        assert_eq!(trim_tab_target(None, true, false), None);
+    }
+
+    #[test]
+    fn i_and_o_mark_the_playhead() {
+        assert_eq!(
+            mark_at_playhead(Handle::In, 2.0, 0.0, 10.0, 10.0),
+            (2.0, 10.0)
+        );
+        assert_eq!(
+            mark_at_playhead(Handle::Out, 7.5, 2.0, 10.0, 10.0),
+            (2.0, 7.5)
+        );
+        // Never closer than the minimum span.
+        let (s, e) = mark_at_playhead(Handle::Out, 2.0, 2.0, 10.0, 10.0);
+        assert_eq!(s, 2.0);
+        assert!((e - (2.0 + min_keep(10.0))).abs() < 1e-9);
+    }
+
+    #[test]
+    fn trim_hint_names_every_key() {
+        let keys: Vec<&str> = trim_hint().iter().map(|(k, _)| *k).collect();
+        assert_eq!(keys, ["I", "O", "Arrows", "Shift", "Space"]);
+        assert_eq!(trim_hint()[3].1, "1 s");
+    }
 
     #[test]
     fn countdown_digits() {

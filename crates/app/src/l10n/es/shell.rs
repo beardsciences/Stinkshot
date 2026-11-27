@@ -1,5 +1,5 @@
 //! Spanish strings for the shell group. Missing keys fall back to English. Key names (Ctrl,
-//! Shift, PrtSc, Esc) stay in English, as the app shows them everywhere else.
+//! Shift, Print Screen, Esc) stay in English, as the app shows them everywhere else.
 
 pub fn get(key: &str) -> Option<&'static str> {
     Some(match key {
@@ -19,6 +19,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.action.pick_color" => "Tomar color",
         "shell.action.record_mp4" => "Grabar MP4",
         "shell.action.record_gif" => "Grabar GIF",
+        "shell.action.open_history" => "Abrir el historial",
         "shell.action.region.desc" => "Congela la pantalla y arrastra una región.",
         "shell.action.window.desc" => "Captura la ventana activa con sus esquinas redondeadas.",
         "shell.action.fullscreen.desc" => "Captura el monitor que está bajo el puntero.",
@@ -45,6 +46,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.action.record_gif.desc" => {
             "Selecciona una región y graba un GIF de tamaño optimizado."
         }
+        "shell.action.open_history.desc" => "Abre la ventana del historial.",
         "shell.error.disk_full" => "El disco está lleno. Libera espacio y vuelve a intentarlo.",
         "shell.error.access_denied" => {
             "Windows bloqueó el acceso al archivo o la carpeta. Revisa sus permisos o elige otra carpeta."
@@ -275,6 +277,13 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.trim.play" => "Reproducir (Espacio)",
         "shell.trim.pause" => "Pausar (Espacio)",
         "shell.trim.reading" => "Leyendo fotogramas",
+        "shell.trim.hint.in" => "Entrada",
+        "shell.trim.hint.out" => "Salida",
+        "shell.trim.hint.arrows" => "Flechas",
+        "shell.trim.hint.move" => "Mover",
+        "shell.trim.hint.second" => "1 s",
+        "shell.trim.hint.space" => "Espacio",
+        "shell.trim.hint.play" => "Reproducir",
         "shell.trim.gif_warning" => "Los clips largos generan GIF muy grandes. MP4 ocupa menos.",
         "shell.trim.discard" => "Descartar",
         "shell.trim.keep_editing" => "Seguir editando",
@@ -400,7 +409,7 @@ pub fn get(key: &str) -> Option<&'static str> {
             "Los atajos globales no están disponibles. Usa el icono de la bandeja o reinicia Stinkshot."
         }
         "shell.hotkey.prtsc_failed" => {
-            "No se pudo usar PrtSc. Puede que siga abriendo la Herramienta Recortes. Desactiva Usar la tecla PrtSc o vuelve a intentarlo."
+            "No se pudo usar Print Screen. Puede que siga abriendo la Herramienta Recortes. Desactiva Usar la tecla Print Screen o vuelve a intentarlo."
         }
         "shell.hotkey.snip_thread_failed" => {
             "Stinkshot no pudo iniciar su detector de atajos. Reinicia Stinkshot y vuelve a intentarlo."
@@ -441,29 +450,31 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.tour.next" => "Siguiente",
         "shell.tour.done" => "Listo",
         "shell.tour.open_help" => "Abrir la ayuda",
+        "shell.tour.window_title" => "Bienvenido a Stinkshot",
+        "shell.tour.tray.dbl" => "Doble clic en la bandeja",
+        "shell.tour.tray.right" => "Clic derecho en la bandeja",
+        "shell.tour.try.title" => "Cosas que probar",
+        "shell.tour.try.body" => "Cada una lleva unos segundos.",
+        "shell.tour.try.wheel" => "Rueda",
+        "shell.tour.try.pick" => "Elige un botón o panel con la rueda",
+        "shell.tour.try.scroll" => "Captura con desplazamiento",
+        "shell.tour.try.sensitive" => "Buscar información sensible",
+        "shell.tour.try.history" => "Edita cualquier captura desde el historial",
+        "shell.tour.try_capture" => "Probar una captura",
         "shell.tour.hotkeys.title" => "Captura con un atajo",
-        "shell.tour.hotkeys.body" => {
-            "Presiona {key} para capturar una región. Luego dibuja, copia o guarda."
-        }
+        "shell.tour.hotkeys.body" => "Presiona {key} para capturar una región o usa la bandeja.",
         "shell.tour.hotkeys.body_unset" => {
             "Asigna un atajo de región en Configuración > Atajos de teclado o usa el icono de la bandeja."
         }
-        "shell.tour.tray.title" => "Vive en la bandeja",
-        "shell.tour.tray.body" => "Stinkshot funciona en segundo plano, junto al reloj.",
         "shell.tour.privacy.title" => "Tus capturas nunca salen de tu PC",
         "shell.tour.privacy.body" => "Stinkshot funciona sin conexión a internet.",
         "shell.tour.privacy.captures" => "Capturas",
-        "shell.tour.privacy.captures.what" => "Se quedan en este PC",
         "shell.tour.privacy.ocr" => "Reconocimiento de texto",
         "shell.tour.privacy.ocr.what" => "Funciona sin conexión en Windows",
         "shell.tour.privacy.accounts" => "Cuentas y telemetría",
         "shell.tour.privacy.accounts.what" => "Ninguna",
         "shell.tour.privacy.updates" => "Búsqueda de actualizaciones",
         "shell.tour.privacy.updates.what" => "Desactivada hasta que la actives",
-        "shell.tour.files.title" => "Dónde van las capturas",
-        "shell.tour.files.body" => {
-            "Se guardan aquí y aparecen en el historial. Cámbialo en Configuración > Historial."
-        }
         "shell.a11y.item" => "{source}, {w} por {h}, {date}",
         _ => return None,
     })
