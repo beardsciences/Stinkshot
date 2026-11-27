@@ -908,6 +908,13 @@ impl TrimWindow {
         }
     }
 
+    /// The filmstrip and the first preview frame have loaded (the demo harness waits for
+    /// them before it records the window).
+    #[cfg(test)]
+    pub fn loaded(&self) -> bool {
+        !self.thumbs.is_empty() && self.preview.is_some()
+    }
+
     /// Shell reports export progress (0..1) while a TrimDone job runs; None = idle.
     pub fn set_progress(&mut self, p: Option<f32>) {
         if self.progress.is_some() && p.is_none() {

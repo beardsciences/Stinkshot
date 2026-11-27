@@ -832,7 +832,7 @@ fn record_clip(setup: &Gpu, dir: &Path, desktop: &Rgba, mut shared: Shared) {
     steps.extend(click(stop, 0.7));
     // Trim: the filmstrip loads, the in and out points move, a preview, then Save MP4.
     steps.extend([
-        Step::Wait(2.4),
+        Step::Wait(0.8),
         Step::Move(t_in.0, t_in.1, 0.7),
         Step::Drag(t_in.0 + 150.0, t_in.1, 0.7),
         Step::Wait(0.2),
@@ -865,7 +865,7 @@ fn record_clip(setup: &Gpu, dir: &Path, desktop: &Rgba, mut shared: Shared) {
     let (mut rec_frames, mut paused) = (0u64, false);
     let mut saving: Option<f32> = None;
     let stills = dir.join("stills");
-    let t0 = Instant::now();
+    let mut t0 = Instant::now();
     let tick = Duration::from_secs_f32(1.0 / FPS);
     for (i, f) in tl.frames.iter().enumerate() {
         let due = t0 + tick * i as u32;
@@ -1021,7 +1021,27 @@ fn record_clip(setup: &Gpu, dir: &Path, desktop: &Rgba, mut shared: Shared) {
                         "ffmpeg failed for the recording"
                     );
                     let info = stinkshot_record::probe(&source).expect("probe the recording");
-                    trim = Some(TrimWindow::new(source.clone(), info, false));
+                    let mut tw = TrimWindow::new(source.clone(), info, false);
+                    // The filmstrip and preview decode on workers and can take seconds on
+                    // a busy PC: the clip waits for them (frames not recorded, pacing
+                    // shifted), so the in and out drags happen on a loaded filmstrip.
+                    let wait = Instant::now();
+                    let idle = Frame {
+                        events: Vec::new(),
+                        pos: f.pos,
+                        modifiers: f.modifiers,
+                        snap: None,
+                    };
+                    while !tw.loaded() && wait.elapsed() < Duration::from_secs(30) {
+                        trim_win.run(t, &idle, icon, |ctx| {
+                            let _ = tw.show(ctx, &mut shared);
+                        });
+                        shared.outbox.clear();
+                        std::thread::sleep(tick);
+                    }
+                    assert!(tw.loaded(), "the Trim window did not load the recording");
+                    t0 += wait.elapsed();
+                    trim = Some(tw);
                 }
                 _ => {}
             }
