@@ -1,6 +1,6 @@
 //! Hotkey capture for the settings window: turns egui key events into `global-hotkey`
 //! format strings ("Control+Shift+KeyS", "Alt+PrintScreen") and back into friendly labels
-//! ("Ctrl+Shift+S", "Alt+PrtSc"). Pure logic, unit tested; every generated string is also
+//! ("Ctrl+Shift+S", "Alt+Print Screen"). Pure logic, unit tested; every generated string is also
 //! checked against the real `global_hotkey` parser in the tests.
 //!
 //! Mounted from `settings_ui.rs` with `#[path]`.
@@ -251,7 +251,7 @@ fn friendly_part(part: &str) -> String {
     match part {
         "Control" | "Ctrl" => "Ctrl".into(),
         "Super" | "Meta" | "Cmd" | "Command" => "Win".into(),
-        "PrintScreen" => "PrtSc".into(),
+        "PrintScreen" => "Print Screen".into(),
         "ArrowUp" => "Up".into(),
         "ArrowDown" => "Down".into(),
         "ArrowLeft" => "Left".into(),
@@ -551,9 +551,9 @@ mod tests {
     #[test]
     fn display_is_friendly() {
         assert_eq!(display("Control+Shift+KeyS"), "Ctrl+Shift+S");
-        assert_eq!(display("PrintScreen"), "PrtSc");
-        assert_eq!(display("Alt+PrintScreen"), "Alt+PrtSc");
-        assert_eq!(display("Shift+PrintScreen"), "Shift+PrtSc");
+        assert_eq!(display("PrintScreen"), "Print Screen");
+        assert_eq!(display("Alt+PrintScreen"), "Alt+Print Screen");
+        assert_eq!(display("Shift+PrintScreen"), "Shift+Print Screen");
         assert_eq!(display("Control+Alt+Digit5"), "Ctrl+Alt+5");
         assert_eq!(display("Super+ArrowUp"), "Win+Up");
         assert_eq!(display("F12"), "F12");

@@ -110,6 +110,48 @@ fn system_locale() -> String {
     std::env::var("LANG").unwrap_or_default()
 }
 
+/// Times show on a 12-hour clock ("9:14 PM"): follows the Windows short time format
+/// (Settings > Time & Language > Region), read once.
+pub fn hour12() -> bool {
+    static H12: OnceLock<bool> = OnceLock::new();
+    *H12.get_or_init(|| match system_short_time() {
+        Some(f) => is_12_hour_pattern(&f),
+        None => lang() == Lang::En,
+    })
+}
+
+/// True when a Windows time pattern ("h:mm tt", "HH:mm", "HH 'h' mm") uses 12-hour hours.
+fn is_12_hour_pattern(pattern: &str) -> bool {
+    // Quoted text is literal: "HH 'h' mm" is a 24-hour pattern.
+    let mut quoted = false;
+    let mut h12 = false;
+    for c in pattern.chars() {
+        match c {
+            '\'' => quoted = !quoted,
+            'H' if !quoted => return false,
+            'h' if !quoted => h12 = true,
+            _ => {}
+        }
+    }
+    h12
+}
+
+/// The user's short time pattern, e.g. "h:mm tt". None when unknown.
+#[cfg(windows)]
+fn system_short_time() -> Option<String> {
+    use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_SSHORTTIME};
+    use windows::core::PCWSTR;
+    let mut buf = [0u16; 80];
+    // SAFETY: a null name is LOCALE_NAME_USER_DEFAULT; the buffer is valid for its length.
+    let n = unsafe { GetLocaleInfoEx(PCWSTR::null(), LOCALE_SSHORTTIME, Some(&mut buf)) };
+    (n > 1).then(|| String::from_utf16_lossy(&buf[..(n as usize - 1)]))
+}
+
+#[cfg(not(windows))]
+fn system_short_time() -> Option<String> {
+    None
+}
+
 /// English base string for `key`, dispatched by group prefix.
 fn english(key: &str) -> Option<&'static str> {
     let (group, _) = key.split_once('.')?;
@@ -325,6 +367,35 @@ mod tests {
         ];
         missing.retain(|k| !SAME.contains(k));
         assert!(missing.is_empty(), "untranslated: {missing:?}");
+    }
+
+    #[test]
+    fn clock_follows_the_windows_pattern() {
+        assert!(is_12_hour_pattern("h:mm tt"));
+        assert!(is_12_hour_pattern("hh:mm tt"));
+        assert!(!is_12_hour_pattern("HH:mm"));
+        assert!(!is_12_hour_pattern("H:mm"));
+        assert!(!is_12_hour_pattern("HH 'h' mm"));
+    }
+
+    /// Spanish puts the day first: "20 nov", "3 ene 2025".
+    #[test]
+    fn spanish_dates_put_the_day_first() {
+        let es = |k| spanish(k).unwrap();
+        let md = fill(
+            es("history.date.month_day"),
+            &[("month", &es("history.month.11")), ("day", &20)],
+        );
+        assert_eq!(md, "20 nov");
+        let mdy = fill(
+            es("history.date.month_day_year"),
+            &[
+                ("month", &es("history.month.1")),
+                ("day", &3),
+                ("year", &2025),
+            ],
+        );
+        assert_eq!(mdy, "3 ene 2025");
     }
 
     #[test]

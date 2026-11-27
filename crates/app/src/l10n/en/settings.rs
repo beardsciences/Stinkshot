@@ -35,7 +35,9 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.hotkeys.snip_turning_off" => "Turning off\u{2026}",
         "settings.hotkeys.snip_turning_on" => "Turning on\u{2026}",
         "settings.hotkeys.snip_active" => "Active",
-        "settings.hotkeys.prtsc_unbound" => "No hotkey uses PrtSc, so Snipping Tool keeps it.",
+        "settings.hotkeys.prtsc_unbound" => {
+            "No hotkey uses Print Screen, so Snipping Tool keeps it."
+        }
         "settings.hotkeys.chord_snip" => "Snipping Tool Snip",
         "settings.hotkeys.chord_record" => "Snipping Tool Recording",
         "settings.hotkeys.snipping_tool" => "Snipping Tool",
@@ -48,8 +50,10 @@ pub fn get(key: &str) -> Option<&'static str> {
             "{n} hotkeys are used by another program. Close it or pick other keys."
         }
         "settings.capture.example_title" => "Example Page",
-        "settings.capture.pattern.desc" => {
-            "Tokens: {yyyy} {MM} {dd} {HH} {mm} {ss} {fff} {app} {title} {w} {h}. Example: {preview}"
+        "settings.capture.pattern.desc" => "Example: {preview}",
+        "settings.capture.pattern.tokens_name" => "File Name Tokens",
+        "settings.capture.pattern.tokens" => {
+            "{yyyy} {MM} {dd}  Date\n{HH} {mm} {ss} {fff}  Time\n{app} {title}  Source app and window\n{w} {h}  Size in pixels"
         }
         "settings.recording.device_missing" => "{name} (Not Found)",
         "settings.history.forever" => "Forever",
@@ -108,11 +112,11 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.hotkeys.integration" => "Windows Integration",
         "settings.hotkeys.replace_snip" => "Replace Snipping Tool",
         "settings.hotkeys.replace_snip.desc" => {
-            "Win+Shift+S, Win+Shift+R and PrtSc open Stinkshot."
+            "Win+Shift+S, Win+Shift+R and Print Screen open Stinkshot."
         }
-        "settings.hotkeys.printscreen" => "Take Over PrintScreen",
+        "settings.hotkeys.printscreen" => "Take Over Print Screen",
         "settings.hotkeys.printscreen.locked" => "Set by Replace Snipping Tool.",
-        "settings.hotkeys.printscreen.desc" => "PrtSc opens Stinkshot.",
+        "settings.hotkeys.printscreen.desc" => "Print Screen opens Stinkshot.",
         "settings.hotkeys.shortcuts" => "Actions",
         "settings.hotkeys.clear" => "Clear",
         "settings.hotkeys.chord_fixed" => "Fixed by Windows.",
@@ -126,9 +130,9 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.capture.cursor_object.desc" => "Move or delete the cursor in the editor.",
         "settings.capture.snap" => "Snap to Windows and Elements",
         "settings.capture.snap.desc" => "Click a highlighted window or element to capture it.",
-        "settings.capture.loupe" => "Magnifier",
+        "settings.capture.loupe" => "Loupe",
         "settings.capture.loupe.desc" => "Coordinates and color under the cursor while selecting.",
-        "settings.capture.open_editor" => "Edit Window and Full Screen Captures",
+        "settings.capture.open_editor" => "Open Window and Full Screen Captures in Editor",
         "settings.capture.open_editor.desc" => {
             "Off: they save right away. Use Edit on the toast to annotate."
         }
@@ -250,7 +254,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         }
         "settings.history.limit" => "Storage Limit",
         "settings.history.limit.desc" => {
-            "Over the limit, the oldest captures are permanently deleted. Starred ones are kept."
+            "Past this size, the oldest are permanently deleted. Starred ones stay."
         }
         "settings.history.pending" => {
             "Applying this permanently deletes {n} captures ({size}) now."
@@ -265,19 +269,15 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.history.cancel" => "Cancel",
         "settings.history.originals" => "Keep Editable Originals",
         "settings.history.originals.desc" => {
-            "Keep annotations editable later. Anything under a blur, pixelate or redact box is never stored."
+            "Keep annotations editable. Redacted pixels are never stored."
         }
         "settings.privacy.card" => "Your Captures Never Leave Your PC",
         "settings.privacy.card.body_store" => {
-            "No uploads, accounts or telemetry. Text recognition runs offline in Windows. Stinkshot makes no network requests. The Microsoft Store handles updates."
+            "No uploads, accounts or telemetry. The Microsoft Store handles updates."
         }
-        "settings.privacy.card.body" => {
-            "No uploads, accounts or telemetry. Text recognition runs offline in Windows. The only network request is the update check below, off until you turn it on."
-        }
+        "settings.privacy.card.body" => "No uploads, accounts or telemetry. Updates are opt-in.",
         "settings.privacy.updates" => "Check for Updates",
-        "settings.privacy.updates.desc" => {
-            "Fetches signed release info from stinkshot.com once a day. Sends nothing else. Update Now downloads only when you click it."
-        }
+        "settings.privacy.updates.desc" => "Checks stinkshot.com daily. Sends nothing else.",
         "settings.privacy.clipboard_history" => "Add Copies to Clipboard History",
         "settings.privacy.clipboard_history.desc" => {
             "Lets Win+V keep what Stinkshot copies. Off keeps captures out of it."
@@ -289,7 +289,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.privacy.history.open" => "History Settings",
         "settings.privacy.update_ready" => "Stinkshot {tag} Is Available",
         "settings.privacy.update_ready.desc" => {
-            "Downloads the installer and checks it against the signed release info. Then restarts on the new version."
+            "Checks the installer against the signed release, then restarts."
         }
         "settings.privacy.update_page.desc" => {
             "Not installed by the setup. Get it from the download page."
@@ -323,11 +323,9 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.about.report.open" => "Open Issues",
         "settings.about.privacy" => "Privacy",
         "settings.about.privacy.desc_store" => {
-            "No uploads, accounts or telemetry. Stinkshot makes no network requests. The Microsoft Store handles updates."
+            "No uploads, accounts, telemetry or network requests. The Microsoft Store handles updates."
         }
-        "settings.about.privacy.desc" => {
-            "No uploads, accounts or telemetry. The only network request is the optional update check."
-        }
+        "settings.about.privacy.desc" => "No uploads, accounts or telemetry. Updates are opt-in.",
         "settings.about.offline" => "Offline by Default",
         "settings.nav.help" => "Help",
         "settings.about.tour" => "Tour",
@@ -428,6 +426,8 @@ pub const KEYS: &[&str] = &[
     "settings.hotkeys.in_use_many",
     "settings.capture.example_title",
     "settings.capture.pattern.desc",
+    "settings.capture.pattern.tokens_name",
+    "settings.capture.pattern.tokens",
     "settings.recording.device_missing",
     "settings.history.forever",
     "settings.history.no_limit",

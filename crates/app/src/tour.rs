@@ -1,4 +1,5 @@
-//! First-run tour: four short, skippable steps (hotkeys, tray, privacy, where captures go).
+//! First-run tour: three short, skippable steps (hotkeys and the tray, privacy and where
+//! captures go, things to try).
 //! The shell opens it once, on a plain launch while `general.tour_seen` is false; closing it
 //! any way (Done, Skip, Esc, the close box) sets the flag. Settings > About > Show Tour opens it
 //! again.
@@ -15,10 +16,6 @@ use crate::state::{Command, Shared, Surface, SurfaceStatus};
 use crate::theme::{self, Icon, widgets};
 use crate::toast::ui_common as uc;
 
-/// The window title stays English: the shell finds an open tour by it (like History and
-/// Settings).
-const WINDOW_TITLE: &str = "Welcome to Stinkshot";
-
 /// Which global hotkeys the first step lists (the rest are in Help).
 const STEP_ACTIONS: [Action; 4] = [
     Action::Region,
@@ -30,29 +27,36 @@ const STEP_ACTIONS: [Action; 4] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     Hotkeys,
-    Tray,
     Privacy,
-    Files,
+    Try,
 }
 
-const STEPS: [Step; 4] = [Step::Hotkeys, Step::Tray, Step::Privacy, Step::Files];
+const STEPS: [Step; 3] = [Step::Hotkeys, Step::Privacy, Step::Try];
 
 impl Step {
     fn icon(self) -> Icon {
         match self {
             Step::Hotkeys => Icon::Rect,
-            Step::Tray => Icon::Clicks,
             Step::Privacy => Icon::Shield,
-            Step::Files => Icon::Folder,
+            Step::Try => Icon::Clicks,
         }
     }
     fn title(self) -> &'static str {
         match self {
             Step::Hotkeys => tr!("shell.tour.hotkeys.title"),
-            Step::Tray => tr!("shell.tour.tray.title"),
             Step::Privacy => tr!("shell.tour.privacy.title"),
-            Step::Files => tr!("shell.tour.files.title"),
+            Step::Try => tr!("shell.tour.try.title"),
         }
+    }
+}
+
+/// A hotkey for display, or "Not Set".
+fn key_or_unset(binding: &str) -> String {
+    let k = crate::hotkeys::display(binding);
+    if k.is_empty() {
+        tr!("shell.hotkey.not_set").to_string()
+    } else {
+        k
     }
 }
 
@@ -67,54 +71,61 @@ fn body(step: Step, cfg: &Config) -> String {
                 tr!("shell.tour.hotkeys.body", key = key)
             }
         }
-        Step::Tray => tr!("shell.tour.tray.body").into(),
         Step::Privacy => tr!("shell.tour.privacy.body").into(),
-        Step::Files => tr!("shell.tour.files.body").into(),
+        Step::Try => tr!("shell.tour.try.body").into(),
     }
 }
 
-/// Extra (key, label) rows under the body: the main hotkeys, or the captures folder.
+/// Extra (key, label) rows under the body: the main hotkeys and tray clicks, the privacy
+/// facts with the captures folder, or things to try with their keys.
 fn detail_rows(step: Step, cfg: &Config) -> Vec<(String, String)> {
+    let pair = |k: &'static str, v: &'static str| (lookup(k).to_string(), lookup(v).to_string());
     match step {
         Step::Hotkeys => STEP_ACTIONS
             .iter()
-            .map(|a| {
-                let k = crate::hotkeys::display(a.hotkey(&cfg.hotkeys));
-                let k = if k.is_empty() {
-                    tr!("shell.hotkey.not_set").to_string()
-                } else {
-                    k
-                };
-                (k, a.label().to_string())
-            })
+            .map(|a| (key_or_unset(a.hotkey(&cfg.hotkeys)), a.label().to_string()))
+            .chain([
+                pair("shell.tour.tray.dbl", "settings.help.tray.dbl.what"),
+                pair("shell.tour.tray.right", "settings.help.tray.right.what"),
+            ])
             .collect(),
-        Step::Files => vec![(cfg.history_folder().display().to_string(), String::new())],
-        Step::Tray => [
-            ("settings.help.tray.click", "settings.help.tray.click.what"),
-            ("settings.help.tray.dbl", "settings.help.tray.dbl.what"),
-            ("settings.help.tray.right", "settings.help.tray.right.what"),
-        ]
-        .iter()
-        .map(|(k, v)| (lookup(k).to_string(), lookup(v).to_string()))
-        .collect(),
-        Step::Privacy => [
+        Step::Privacy => vec![
             (
-                "shell.tour.privacy.captures",
-                "shell.tour.privacy.captures.what",
+                tr!("shell.tour.privacy.captures").to_string(),
+                cfg.history_folder().display().to_string(),
             ),
-            ("shell.tour.privacy.ocr", "shell.tour.privacy.ocr.what"),
-            (
+            pair("shell.tour.privacy.ocr", "shell.tour.privacy.ocr.what"),
+            pair(
                 "shell.tour.privacy.accounts",
                 "shell.tour.privacy.accounts.what",
             ),
-            (
+            pair(
                 "shell.tour.privacy.updates",
                 "shell.tour.privacy.updates.what",
             ),
-        ]
-        .iter()
-        .map(|(k, v)| (lookup(k).to_string(), lookup(v).to_string()))
-        .collect(),
+        ],
+        Step::Try => {
+            let history_key = if cfg.hotkeys.open_history.is_empty() {
+                tr!("shell.tour.tray.dbl").to_string()
+            } else {
+                key_or_unset(&cfg.hotkeys.open_history)
+            };
+            vec![
+                (
+                    tr!("shell.tour.try.wheel").to_string(),
+                    tr!("shell.tour.try.pick").to_string(),
+                ),
+                (
+                    key_or_unset(&cfg.hotkeys.scrolling),
+                    tr!("shell.tour.try.scroll").to_string(),
+                ),
+                (
+                    crate::overlay::keys::FIND_SENSITIVE.label.to_string(),
+                    tr!("shell.tour.try.sensitive").to_string(),
+                ),
+                (history_key, tr!("shell.tour.try.history").to_string()),
+            ]
+        }
     }
 }
 
@@ -168,20 +179,17 @@ impl TourWindow {
             shown: None,
         }
     }
-
-    /// The window title (the shell focuses an open tour by it).
-    pub const TITLE: &'static str = WINDOW_TITLE;
 }
 
 impl Surface for TourWindow {
     fn title(&self) -> String {
-        Self::TITLE.into()
+        tr!("shell.tour.window_title").into()
     }
 
     fn viewport_builder(&self, _shared: &Shared) -> egui::ViewportBuilder {
         egui::ViewportBuilder::default()
             .with_title(self.title())
-            .with_inner_size(vec2(560.0, 400.0))
+            .with_inner_size(vec2(560.0, 450.0))
             .with_resizable(false)
             .with_maximize_button(false)
             .with_minimize_button(false)
@@ -199,7 +207,7 @@ impl Surface for TourWindow {
         let last = self.step + 1 >= STEPS.len();
         let mut close = ctx.input(|i| i.viewport().close_requested())
             || ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        let (mut next, mut back, mut help) = (false, false, false);
+        let (mut next, mut back, mut help, mut try_capture) = (false, false, false, false);
         if ctx.input(|i| i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::Enter)) {
             next = true;
         }
@@ -289,18 +297,31 @@ impl Surface for TourWindow {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.spacing_mut().item_spacing.y = 4.0;
+                            // The key column fits the widest key (translations run longer),
+                            // at least 150 so the names line up across steps.
+                            let key_w = rows
+                                .iter()
+                                .map(|(k, _)| {
+                                    ui.fonts_mut(|f| {
+                                        f.layout_no_wrap(k.clone(), theme::semibold(13.0), p.text)
+                                            .size()
+                                            .x
+                                    })
+                                })
+                                .fold(150.0_f32, f32::max)
+                                .min(240.0)
+                                + 12.0;
                             for (k, v) in &rows {
                                 ui.horizontal(|ui| {
                                     if v.is_empty() {
                                         ui.label(RichText::new(k).size(13.0).color(p.text));
                                     } else {
-                                        // A real label (screen readers read the key), at
-                                        // least 150 wide so the names line up.
+                                        // A real label (screen readers read the key).
                                         ui.allocate_ui_with_layout(
-                                            vec2(150.0, 20.0),
+                                            vec2(key_w, 20.0),
                                             egui::Layout::left_to_right(egui::Align::Center),
                                             |ui| {
-                                                ui.set_min_width(150.0);
+                                                ui.set_min_width(key_w);
                                                 ui.label(
                                                     RichText::new(k)
                                                         .font(theme::semibold(13.0))
@@ -308,8 +329,12 @@ impl Surface for TourWindow {
                                                 );
                                             },
                                         );
-                                        ui.label(
-                                            RichText::new(v).size(13.0).color(p.text_secondary),
+                                        // Wraps inside the card (a long folder path).
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(v).size(13.0).color(p.text_secondary),
+                                            )
+                                            .wrap(),
                                         );
                                     }
                                 });
@@ -329,12 +354,16 @@ impl Surface for TourWindow {
                         help = true;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let primary = if last {
-                            tr!("shell.tour.done")
-                        } else {
-                            tr!("shell.tour.next")
-                        };
-                        if widgets::accent_button(ui, primary).clicked() {
+                        // The last step offers a first capture as its main action; Done (and
+                        // Enter) just closes.
+                        if last {
+                            if widgets::accent_button(ui, tr!("shell.tour.try_capture")).clicked() {
+                                try_capture = true;
+                            }
+                            if widgets::button(ui, tr!("shell.tour.done")).clicked() {
+                                next = true;
+                            }
+                        } else if widgets::accent_button(ui, tr!("shell.tour.next")).clicked() {
                             next = true;
                         }
                         if self.step > 0 && widgets::button(ui, tr!("shell.tour.back")).clicked() {
@@ -360,6 +389,10 @@ impl Surface for TourWindow {
                 .push(Command::OpenSettingsAt(crate::settings_ui::Section::Help));
             close = true;
         }
+        if try_capture {
+            shared.outbox.push(Command::CaptureRegion);
+            close = true;
+        }
         if close && !self.done {
             self.done = true;
             if !shared.config.general.tour_seen {
@@ -382,8 +415,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn four_steps_with_the_privacy_promise() {
-        assert_eq!(STEPS.len(), 4);
+    fn three_steps_with_the_privacy_promise() {
+        assert_eq!(STEPS.len(), 3);
         assert!(
             STEPS
                 .iter()
@@ -395,14 +428,16 @@ mod tests {
     fn hotkey_step_names_the_region_key_or_says_how_to_set_one() {
         let mut cfg = Config::default();
         cfg.hotkeys.region = "PrintScreen".into();
-        assert!(body(Step::Hotkeys, &cfg).contains("Press PrtSc"));
+        assert!(body(Step::Hotkeys, &cfg).contains("Press Print Screen"));
         cfg.hotkeys.region.clear();
         assert_eq!(
             body(Step::Hotkeys, &cfg),
             tr!("shell.tour.hotkeys.body_unset")
         );
         let rows = detail_rows(Step::Hotkeys, &cfg);
-        assert_eq!(rows.len(), STEP_ACTIONS.len());
+        // The main hotkeys, then the tray's double- and right-click.
+        assert_eq!(rows.len(), STEP_ACTIONS.len() + 2);
+        assert_eq!(rows[4].1, tr!("settings.help.tray.dbl.what"));
         assert_eq!(
             rows[0],
             (
@@ -413,10 +448,25 @@ mod tests {
     }
 
     #[test]
-    fn files_step_shows_the_captures_folder() {
+    fn privacy_step_shows_the_captures_folder() {
         let cfg = Config::default();
-        let rows = detail_rows(Step::Files, &cfg);
-        assert_eq!(rows[0].0, cfg.history_folder().display().to_string());
+        let rows = detail_rows(Step::Privacy, &cfg);
+        assert_eq!(rows[0].1, cfg.history_folder().display().to_string());
+    }
+
+    #[test]
+    fn things_to_try_use_the_live_keys() {
+        let mut cfg = Config::default();
+        let rows = detail_rows(Step::Try, &cfg);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[1].0, "Ctrl+Alt+S");
+        assert_eq!(rows[2].0, "Ctrl+R");
+        assert_eq!(rows[3].0, tr!("shell.tour.tray.dbl"));
+        cfg.hotkeys.scrolling.clear();
+        cfg.hotkeys.open_history = "Control+Alt+KeyH".into();
+        let rows = detail_rows(Step::Try, &cfg);
+        assert_eq!(rows[1].0, tr!("shell.hotkey.not_set"));
+        assert_eq!(rows[3].0, "Ctrl+Alt+H");
     }
 
     #[test]

@@ -740,7 +740,7 @@ impl Drop for Hotkeys {
     }
 }
 
-/// Display form, e.g. "Control+Shift+KeyS" -> "Ctrl+Shift+S", "PrintScreen" -> "PrtSc".
+/// Display form, e.g. "Control+Shift+KeyS" -> "Ctrl+Shift+S", "PrintScreen" -> "Print Screen".
 pub fn display(hotkey: &str) -> String {
     let hotkey = hotkey.trim();
     if hotkey.is_empty() {
@@ -781,7 +781,7 @@ pub fn display(hotkey: &str) -> String {
 fn key_label(code: &str) -> String {
     let up = code.to_ascii_uppercase();
     match up.as_str() {
-        "PRINTSCREEN" | "SNAPSHOT" => return "PrtSc".into(),
+        "PRINTSCREEN" | "SNAPSHOT" => return "Print Screen".into(),
         "ESCAPE" => return "Esc".into(),
         "BACKQUOTE" => return "`".into(),
         "MINUS" => return "-".into(),
@@ -828,10 +828,10 @@ mod tests {
     #[test]
     fn display_forms() {
         assert_eq!(display("Control+Shift+KeyS"), "Ctrl+Shift+S");
-        assert_eq!(display("PrintScreen"), "PrtSc");
-        assert_eq!(display("Alt+PrintScreen"), "Alt+PrtSc");
-        assert_eq!(display("Control+PrintScreen"), "Ctrl+PrtSc");
-        assert_eq!(display("Shift+PrintScreen"), "Shift+PrtSc");
+        assert_eq!(display("PrintScreen"), "Print Screen");
+        assert_eq!(display("Alt+PrintScreen"), "Alt+Print Screen");
+        assert_eq!(display("Control+PrintScreen"), "Ctrl+Print Screen");
+        assert_eq!(display("Shift+PrintScreen"), "Shift+Print Screen");
         assert_eq!(display("Shift+Control+KeyR"), "Ctrl+Shift+R");
         assert_eq!(display("Ctrl+Alt+Digit5"), "Ctrl+Alt+5");
         assert_eq!(display("Control+F9"), "Ctrl+F9");

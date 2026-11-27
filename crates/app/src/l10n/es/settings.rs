@@ -33,7 +33,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.hotkeys.snip_turning_on" => "Activando\u{2026}",
         "settings.hotkeys.snip_active" => "Activo",
         "settings.hotkeys.prtsc_unbound" => {
-            "Ningún atajo usa PrtSc, así que la Herramienta Recortes la conserva."
+            "Ningún atajo usa Print Screen, así que la Herramienta Recortes la conserva."
         }
         "settings.hotkeys.chord_snip" => "Recorte (Herramienta Recortes)",
         "settings.hotkeys.chord_record" => "Grabación (Herramienta Recortes)",
@@ -47,8 +47,10 @@ pub fn get(key: &str) -> Option<&'static str> {
             "Otro programa usa {n} atajos. Ciérralo o elige otras teclas."
         }
         "settings.capture.example_title" => "Página de ejemplo",
-        "settings.capture.pattern.desc" => {
-            "Marcadores: {yyyy} {MM} {dd} {HH} {mm} {ss} {fff} {app} {title} {w} {h}. Ejemplo: {preview}"
+        "settings.capture.pattern.desc" => "Ejemplo: {preview}",
+        "settings.capture.pattern.tokens_name" => "Marcadores del nombre",
+        "settings.capture.pattern.tokens" => {
+            "{yyyy} {MM} {dd}  Fecha\n{HH} {mm} {ss} {fff}  Hora\n{app} {title}  App y ventana de origen\n{w} {h}  Tamaño en píxeles"
         }
         "settings.recording.device_missing" => "{name} (no encontrado)",
         "settings.history.forever" => "Siempre",
@@ -112,10 +114,12 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.general.pin_toolbar.desc" => "Desactivado: la barra aparece al pasar el puntero.",
         "settings.hotkeys.integration" => "Integración con Windows",
         "settings.hotkeys.replace_snip" => "Reemplazar la Herramienta Recortes",
-        "settings.hotkeys.replace_snip.desc" => "Win+Shift+S, Win+Shift+R y PrtSc abren Stinkshot.",
-        "settings.hotkeys.printscreen" => "Usar la tecla PrtSc",
+        "settings.hotkeys.replace_snip.desc" => {
+            "Win+Shift+S, Win+Shift+R y Print Screen abren Stinkshot."
+        }
+        "settings.hotkeys.printscreen" => "Usar la tecla Print Screen",
         "settings.hotkeys.printscreen.locked" => "Lo controla Reemplazar la Herramienta Recortes.",
-        "settings.hotkeys.printscreen.desc" => "PrtSc abre Stinkshot.",
+        "settings.hotkeys.printscreen.desc" => "Print Screen abre Stinkshot.",
         "settings.hotkeys.shortcuts" => "Acciones",
         "settings.hotkeys.clear" => "Quitar",
         "settings.hotkeys.chord_fixed" => "Lo define Windows.",
@@ -134,7 +138,9 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.capture.loupe.desc" => {
             "Coordenadas y color bajo el puntero mientras seleccionas."
         }
-        "settings.capture.open_editor" => "Editar capturas de ventana y de pantalla completa",
+        "settings.capture.open_editor" => {
+            "Abrir en el editor las capturas de ventana y de pantalla completa"
+        }
         "settings.capture.open_editor.desc" => {
             "Desactivado: se guardan de inmediato. Usa Editar en la notificación para anotar."
         }
@@ -256,7 +262,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         }
         "settings.history.limit" => "Límite de almacenamiento",
         "settings.history.limit.desc" => {
-            "Al pasar el límite, las capturas más antiguas se eliminan permanentemente. Las destacadas se conservan."
+            "Al superarlo, las más antiguas se eliminan permanentemente. Las destacadas se quedan."
         }
         "settings.history.pending" => {
             "Al aplicar esto, se eliminarán permanentemente {n} capturas ({size})."
@@ -271,18 +277,18 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.history.cancel" => "Cancelar",
         "settings.history.originals" => "Conservar originales editables",
         "settings.history.originals.desc" => {
-            "Las anotaciones se pueden editar después. Lo que queda bajo un desenfoque, un pixelado o un recuadro opaco nunca se guarda."
+            "Las anotaciones siguen editables. Los píxeles ocultos nunca se guardan."
         }
         "settings.privacy.card" => "Tus capturas nunca salen de tu PC",
         "settings.privacy.card.body_store" => {
-            "Sin subidas, cuentas ni telemetría. El reconocimiento de texto funciona sin conexión en Windows. Stinkshot no hace ninguna solicitud de red. Microsoft Store se encarga de las actualizaciones."
+            "Sin subidas, cuentas ni telemetría. Microsoft Store se encarga de las actualizaciones."
         }
         "settings.privacy.card.body" => {
-            "Sin subidas, cuentas ni telemetría. El reconocimiento de texto funciona sin conexión en Windows. La única solicitud de red es la búsqueda de actualizaciones de abajo, desactivada hasta que la actives."
+            "Sin subidas, cuentas ni telemetría. Las actualizaciones son opcionales."
         }
         "settings.privacy.updates" => "Buscar actualizaciones",
         "settings.privacy.updates.desc" => {
-            "Descarga una vez al día la información firmada de la versión desde stinkshot.com. No envía nada más. Actualizar ahora solo descarga cuando haces clic."
+            "Consulta stinkshot.com una vez al día. No envía nada más."
         }
         "settings.privacy.clipboard_history" => "Agregar las copias al historial del portapapeles",
         "settings.privacy.clipboard_history.desc" => {
@@ -297,7 +303,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.privacy.history.open" => "Configuración del historial",
         "settings.privacy.update_ready" => "Stinkshot {tag} está disponible",
         "settings.privacy.update_ready.desc" => {
-            "Descarga el instalador y lo comprueba con la información firmada de la versión. Después se reinicia en la versión nueva."
+            "Comprueba el instalador con la versión firmada y se reinicia."
         }
         "settings.privacy.update_page.desc" => {
             "No se instaló con el instalador. Consíguela en la página de descarga."
@@ -333,10 +339,10 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.about.report.open" => "Ver problemas",
         "settings.about.privacy" => "Privacidad",
         "settings.about.privacy.desc_store" => {
-            "Sin subidas, cuentas, telemetría ni solicitudes de red. Actualizaciones vía Microsoft Store."
+            "Sin subidas, cuentas, telemetría ni solicitudes de red. Microsoft Store se encarga de las actualizaciones."
         }
         "settings.about.privacy.desc" => {
-            "Sin subidas, cuentas ni telemetría. Solo busca actualizaciones si lo activas."
+            "Sin subidas, cuentas ni telemetría. Las actualizaciones son opcionales."
         }
         "settings.about.offline" => "Sin conexión por defecto",
         "settings.nav.help" => "Ayuda",

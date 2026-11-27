@@ -58,6 +58,26 @@ const THUMB_W: f32 = 96.0;
 const THUMB_H: f32 = 60.0;
 const BTN_H: f32 = 34.0;
 const BTN_GAP: f32 = 6.0;
+/// Room each side of an action button's label.
+const BTN_TEXT_PAD: f32 = 10.0;
+
+/// Widths of the action buttons sharing `avail` points: equal while every label (`needs`,
+/// with padding) fits, otherwise each gets what it needs and the rest is shared equally (or,
+/// when even that does not fit, `avail` is split in proportion to the needs).
+fn button_widths(needs: &[f32], avail: f32) -> Vec<f32> {
+    let n = needs.len().max(1) as f32;
+    let equal = avail / n;
+    if needs.iter().all(|w| *w <= equal) {
+        return vec![equal; needs.len()];
+    }
+    let total: f32 = needs.iter().sum();
+    if total <= avail {
+        let extra = (avail - total) / n;
+        needs.iter().map(|w| w + extra).collect()
+    } else {
+        needs.iter().map(|w| w * avail / total).collect()
+    }
+}
 const DISMISS: f32 = 28.0;
 /// Tallest toast (capture with actions); used as the stack pitch.
 const SLOT_H: f32 = PAD + THUMB_H + 12.0 + BTN_H + PAD;
@@ -648,10 +668,23 @@ impl Surface for Toast {
             if !actions.is_empty() {
                 let row_top = inner.top() + THUMB_H + 12.0;
                 let n = actions.len() as f32;
-                let w = (inner.width() - BTN_GAP * (n - 1.0)) / n;
-                for (i, a) in actions.iter().enumerate() {
-                    let x = inner.left() + i as f32 * (w + BTN_GAP);
+                // Each label's width plus padding; a longer (translated) label gets a
+                // wider button instead of shrinking to the edges.
+                let needs: Vec<f32> = actions
+                    .iter()
+                    .map(|a| {
+                        painter
+                            .layout_no_wrap(a.label().to_string(), uc::font(13.0), p.text)
+                            .size()
+                            .x
+                            + 2.0 * BTN_TEXT_PAD
+                    })
+                    .collect();
+                let widths = button_widths(&needs, inner.width() - BTN_GAP * (n - 1.0));
+                let mut x = inner.left();
+                for (a, w) in actions.iter().zip(widths) {
                     let r = Rect::from_min_size(pos2(x, row_top), vec2(w, BTN_H));
+                    x += w + BTN_GAP;
                     let enabled = match a {
                         ToastAction::CopyText => ocr_available,
                         _ => true,
@@ -730,6 +763,19 @@ fn logo_texture(ctx: &egui::Context, accent: Color32) -> egui::TextureHandle {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn action_buttons_widen_for_long_labels() {
+        use super::button_widths;
+        // Everything fits: equal widths.
+        assert_eq!(button_widths(&[40.0, 50.0], 200.0), vec![100.0, 100.0]);
+        // One label is too long for an equal share: it gets its need, the rest share the room.
+        let w = button_widths(&[50.0, 50.0, 50.0, 95.0], 338.0);
+        assert!((w.iter().sum::<f32>() - 338.0).abs() < 1e-3);
+        assert!(w[3] >= 95.0 && w[0] == w[1] && w[1] == w[2]);
+        // Nothing fits: proportional, still filling the row exactly.
+        let w = button_widths(&[200.0, 200.0], 300.0);
+        assert_eq!(w, vec![150.0, 150.0]);
+    }
 
     #[test]
     fn long_messages_get_more_rows_but_fit_the_slot() {
