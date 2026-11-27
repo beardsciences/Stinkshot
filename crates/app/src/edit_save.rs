@@ -58,12 +58,30 @@ pub fn save_shortcut(editing: bool, shift: bool) -> FinishAction {
 
 /// Encode `img` in the format its extension names and write it atomically.
 pub fn encode_save(img: &Rgba, path: &Path, cfg: &Config) -> anyhow::Result<()> {
+    encode_save_with(img, path, cfg, None)
+}
+
+/// `encode_save` that writes `png` (the same image, already encoded with `Rgba::to_png`)
+/// as is when `path` is a PNG, instead of encoding it again.
+pub fn encode_save_with(
+    img: &Rgba,
+    path: &Path,
+    cfg: &Config,
+    png: Option<&[u8]>,
+) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
-    let bytes = img
-        .encode(filedialog::format_for_path(path), cfg.capture.jpeg_quality)
-        .with_context(|| format!("encode {}", path.display()))?;
+    let format = filedialog::format_for_path(path);
+    let bytes = match png {
+        Some(p) if format == stinkshot_core::image::ImageFormat::Png => {
+            std::borrow::Cow::Borrowed(p)
+        }
+        _ => std::borrow::Cow::Owned(
+            img.encode(format, cfg.capture.jpeg_quality)
+                .with_context(|| format!("encode {}", path.display()))?,
+        ),
+    };
     // A queued re-compression of this file must not swap in an older picture after this.
     let _g = crate::recompress::write_lock();
     stinkshot_core::image::write_atomic(path, &bytes)
@@ -95,18 +113,49 @@ pub struct EditResult<'a> {
 /// Write the flattened image (+ re-edit sidecar) into the history folder and index it.
 /// `target` (from `history_target`) overwrites that item; None, or an item that no longer
 /// exists, adds a new one. Background re-compression is up to the caller.
+#[cfg(test)]
 pub fn write_to_history(
     history: &History,
     cfg: &Config,
     r: &EditResult,
     target: Option<ItemId>,
 ) -> anyhow::Result<HistoryWrite> {
+    write_to_history_with(history, cfg, r, target, None)
+}
+
+/// Whether `write_to_history` with `target` would save `width` x `height` as a PNG (so a
+/// PNG encoded for the clipboard can be written as is).
+pub fn history_saves_png(
+    history: &History,
+    cfg: &Config,
+    target: Option<ItemId>,
+    width: u32,
+    height: u32,
+) -> bool {
+    use stinkshot_core::image::ImageFormat;
+    if let Some(id) = target
+        && let Ok(Some(meta)) = history.get(id)
+    {
+        return filedialog::format_for_path(&meta.path) == ImageFormat::Png;
+    }
+    cfg.capture.format.for_size(width, height) == ImageFormat::Png
+}
+
+/// `write_to_history` with `png`, the exported image already encoded by `Rgba::to_png`,
+/// written as is when the history file is a PNG.
+pub fn write_to_history_with(
+    history: &History,
+    cfg: &Config,
+    r: &EditResult,
+    target: Option<ItemId>,
+    png: Option<&[u8]>,
+) -> anyhow::Result<HistoryWrite> {
     let flat = r.flat;
     if let Some(id) = target
         && let Some(meta) = history.get(id)?
     {
         let path = meta.path;
-        encode_save(flat, &path, cfg)?;
+        encode_save_with(flat, &path, cfg, png)?;
         write_sidecar(cfg, &path, r.base, r.doc, r.unframed, true);
         // Size, bytes, OCR text reset, and the cached thumbnail dropped (regenerated from
         // the new file on the next request).
@@ -134,7 +183,7 @@ pub fn write_to_history(
         fmt.extension(),
     );
     let t0 = std::time::Instant::now();
-    encode_save(flat, &path, cfg)?;
+    encode_save_with(flat, &path, cfg, png)?;
     log::debug!(
         "saved {}x{} {:?} in {:.1} ms (encode + write)",
         flat.width,
@@ -445,5 +494,41 @@ mod tests {
         let again = r(&Doc::new(8, 8), &base, Some(first.id));
         assert!(again.updated);
         assert!(annotate::load_editable(&first.path).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_png_encoded_for_the_clipboard_is_written_as_is() {
+        let tmp = Tmp::new("png");
+        let history = History::open(&tmp.0).unwrap();
+        let mut cfg = cfg();
+        let flat = Rgba::filled(8, 8, BLUE);
+        let png = flat.to_png().unwrap();
+        let doc = Doc::new(8, 8);
+        let res = EditResult {
+            base: &flat,
+            doc: &doc,
+            flat: &flat,
+            unframed: None,
+            source: &SourceInfo::default(),
+            mode: "region",
+        };
+        assert!(history_saves_png(&history, &cfg, None, 8, 8));
+        let w = write_to_history_with(&history, &cfg, &res, None, Some(&png)).unwrap();
+        // Byte-identical to encoding it here, so nothing changes on disk.
+        assert_eq!(std::fs::read(&w.path).unwrap(), png);
+        assert!(history_saves_png(&history, &cfg, Some(w.id), 8, 8));
+
+        // A JPEG history encodes its own file and ignores the PNG.
+        cfg.capture.format = stinkshot_core::image::ImageFormat::Jpeg;
+        assert!(!history_saves_png(&history, &cfg, None, 8, 8));
+        let j = write_to_history_with(&history, &cfg, &res, None, Some(&png)).unwrap();
+        assert_eq!(
+            filedialog::format_for_path(&j.path),
+            stinkshot_core::image::ImageFormat::Jpeg
+        );
+        assert_ne!(std::fs::read(&j.path).unwrap(), png);
+        assert!(!history_saves_png(&history, &cfg, Some(j.id), 8, 8));
+        // Re-editing the PNG item stays PNG whatever the setting says now.
+        assert!(history_saves_png(&history, &cfg, Some(w.id), 8, 8));
     }
 }

@@ -69,6 +69,7 @@ mod shape {
         use stinkshot_platform::clipboard::*;
         let _: fn(bool) = set_allow_history;
         let _: fn(&Rgba) -> anyhow::Result<()> = set_image;
+        let _: fn(&Rgba, &[u8]) -> anyhow::Result<()> = set_image_with_png;
         let _: fn(&str) -> anyhow::Result<()> = set_text;
         let _: fn(&Path, Option<&Rgba>) -> anyhow::Result<()> = set_file_and_image;
         let _: fn() -> Option<String> = get_text;
@@ -323,6 +324,10 @@ mod stand_ins {
         }
         let img = Rgba::filled(2, 2, [0, 0, 0, 255]);
         assert_unsupported("set_image", clipboard::set_image(&img));
+        assert_unsupported(
+            "set_image_with_png",
+            clipboard::set_image_with_png(&img, &[]),
+        );
         assert_unsupported("set_text", clipboard::set_text("x"));
         assert_unsupported(
             "set_file_and_image",

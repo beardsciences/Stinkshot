@@ -212,12 +212,13 @@ fn encode_png(img: &Rgba) -> anyhow::Result<Vec<u8>> {
 
 /// The clipboard formats of an image, built before the clipboard is opened so other programs
 /// are locked out only while they are copied in.
-fn image_payloads(img: &Rgba) -> anyhow::Result<Vec<(u32, Vec<u8>)>> {
+/// `png`: the image already encoded as PNG by the caller (reused instead of encoding again).
+fn image_payloads(img: &Rgba, png: Option<&[u8]>) -> anyhow::Result<Vec<(u32, Vec<u8>)>> {
     if img.width == 0 || img.height == 0 {
         anyhow::bail!("cannot copy an empty image");
     }
     let mut v = vec![(CF_DIBV5.0 as u32, build_dibv5(img))];
-    match encode_png(img) {
+    match png.map_or_else(|| encode_png(img), |p| Ok(p.to_vec())) {
         Ok(png) => v.push((png_format(), png)),
         Err(e) => log::warn!("PNG clipboard format skipped: {e}"),
     }
@@ -296,7 +297,13 @@ fn replace_contents(mut payloads: Vec<(u32, Vec<u8>)>) -> anyhow::Result<()> {
 }
 
 pub fn set_image(img: &Rgba) -> anyhow::Result<()> {
-    replace_contents(image_payloads(img)?)
+    replace_contents(image_payloads(img, None)?)
+}
+
+/// `set_image` with the PNG format taken from `png`, the same picture already encoded (for
+/// example the bytes just written to a file), so it is not encoded a second time.
+pub fn set_image_with_png(img: &Rgba, png: &[u8]) -> anyhow::Result<()> {
+    replace_contents(image_payloads(img, Some(png))?)
 }
 
 pub fn set_text(text: &str) -> anyhow::Result<()> {
@@ -332,7 +339,7 @@ pub fn set_file_and_image(path: &std::path::Path, img: Option<&Rgba>) -> anyhow:
         ),
     ];
     if let Some(img) = img {
-        all.extend(image_payloads(img)?);
+        all.extend(image_payloads(img, None)?);
     }
     replace_contents(all)
 }
@@ -486,6 +493,21 @@ mod tests {
         d.truncate(40);
         d.extend([0u8; 16]);
         assert!(dib_to_rgba(&d).unwrap().data.chunks(4).all(|p| p[3] == 255));
+    }
+
+    #[test]
+    fn png_payload_reuses_the_callers_encode() {
+        let img = Rgba::filled(3, 2, [10, 20, 30, 255]);
+        let png_of = |v: &[(u32, Vec<u8>)]| {
+            v.iter()
+                .find(|(f, _)| *f == png_format())
+                .map(|(_, b)| b.clone())
+        };
+        let own = image_payloads(&img, None).unwrap();
+        assert_eq!(png_of(&own), Some(img.to_png().unwrap()));
+        let given = image_payloads(&img, Some(b"already encoded")).unwrap();
+        assert_eq!(png_of(&given).as_deref(), Some(&b"already encoded"[..]));
+        assert_eq!(given.len(), own.len());
     }
 
     #[test]

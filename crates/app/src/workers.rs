@@ -312,19 +312,42 @@ pub fn finish_capture(env: &Env, out: CaptureOutput) {
         let (width, height) = (flattened.width, flattened.height);
 
         let target = edit_save::history_target(action, editing);
-        let written = edit_save::write_to_history(
-            &env.history,
-            &env.cfg,
-            &EditResult {
-                base: &base,
-                doc: &doc,
-                flat: &flattened,
-                unframed: unframed.as_ref(),
-                source: &source,
-                mode,
-            },
-            target,
-        );
+        // The clipboard copy runs beside the history write instead of after it, and when
+        // both want a PNG they share one encode (the clipboard's PNG and the history file
+        // used to be encoded separately).
+        let copy_now = edit_save::copies_image(action, env.cfg.general.copy_to_clipboard);
+        let png = (copy_now
+            && edit_save::history_saves_png(&env.history, &env.cfg, target, width, height))
+        .then(|| flattened.to_png())
+        .and_then(|r| r.inspect_err(|e| log::warn!("PNG encode: {e:#}")).ok());
+        let (written, early_copy) = std::thread::scope(|s| {
+            let copy = copy_now.then(|| {
+                s.spawn(|| match png.as_deref() {
+                    Some(p) => clipboard::set_image_with_png(&flattened, p),
+                    None => clipboard::set_image(&flattened),
+                })
+            });
+            let written = edit_save::write_to_history_with(
+                &env.history,
+                &env.cfg,
+                &EditResult {
+                    base: &base,
+                    doc: &doc,
+                    flat: &flattened,
+                    unframed: unframed.as_ref(),
+                    source: &source,
+                    mode,
+                },
+                target,
+                png.as_deref(),
+            );
+            let copied = copy.map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("clipboard copy panicked")))
+            });
+            (written, copied)
+        });
+        drop(png);
         let mut updated = false;
         // Set when the History folder could not be written: the pixels then go to the
         // default folder as a plain file, or failing that to the clipboard, and the user is
@@ -353,18 +376,25 @@ pub fn finish_capture(env: &Env, out: CaptureOutput) {
         let rescue_copy =
             history_error.is_some() && path.is_none() && action != FinishAction::CopyText;
 
-        let want_copy =
-            edit_save::copies_image(action, env.cfg.general.copy_to_clipboard) || rescue_copy;
         let mut copied_image = false;
-        if want_copy {
+        let mut copy_error = None;
+        match early_copy {
+            Some(Ok(())) => copied_image = true,
+            Some(Err(e)) => copy_error = Some(e),
+            None => {}
+        }
+        if rescue_copy && !copied_image {
             match clipboard::set_image(&flattened) {
                 Ok(()) => copied_image = true,
-                Err(e) => {
-                    log::error!("clipboard copy failed: {e:#}");
-                    if !rescue_copy {
-                        env.notify(tr!("shell.clipboard.failed"), clipboard_error(&e), true);
-                    }
-                }
+                Err(e) => copy_error = Some(e),
+            }
+        }
+        if let Some(e) = copy_error
+            && !copied_image
+        {
+            log::error!("clipboard copy failed: {e:#}");
+            if !rescue_copy {
+                env.notify(tr!("shell.clipboard.failed"), clipboard_error(&e), true);
             }
         }
         if let Some(e) = &history_error {

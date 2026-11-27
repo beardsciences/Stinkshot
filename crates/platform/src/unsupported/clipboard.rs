@@ -20,6 +20,11 @@ pub fn set_image(_img: &Rgba) -> anyhow::Result<()> {
 }
 
 /// Not supported on this OS yet; always an error.
+pub fn set_image_with_png(_img: &Rgba, _png: &[u8]) -> anyhow::Result<()> {
+    Err(unsupported())
+}
+
+/// Not supported on this OS yet; always an error.
 pub fn set_text(_text: &str) -> anyhow::Result<()> {
     Err(unsupported())
 }
