@@ -48,6 +48,9 @@ pub fn running_instance() -> Option<ProcessWaiter> {
     None
 }
 
+/// Does nothing yet (no OS crash reporter is opted out of).
+pub fn exclude_from_error_reporting() {}
+
 /// Does nothing yet.
 pub fn show_window(_hwnd: stinkshot_platform::Hwnd) {}
 

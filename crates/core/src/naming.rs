@@ -144,17 +144,32 @@ fn finalize_stem(s: &str) -> String {
         .unwrap_or("")
         .trim_end()
         .to_ascii_uppercase();
-    let reserved = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (base.len() == 4
-            && (base.starts_with("COM") || base.starts_with("LPT"))
-            && base.as_bytes()[3].is_ascii_digit()
-            && base.as_bytes()[3] != b'0');
-    if reserved {
+    if is_reserved_device(&base) {
         // Right after the device name, so that part itself is no longer one. `base` is
         // ASCII here, so its length is a char boundary in `stem`.
         stem.insert(base.len(), '_');
     }
     stem
+}
+
+/// Whether `base` (the part before the first dot, ASCII-uppercased) is a DOS device name:
+/// CON, PRN, AUX, NUL, CONIN$, CONOUT$, COM1-9 and LPT1-9, and COM/LPT with a superscript
+/// 1, 2 or 3, which Windows also maps to the port.
+fn is_reserved_device(base: &str) -> bool {
+    if matches!(base, "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") {
+        return true;
+    }
+    let Some(port) = base
+        .strip_prefix("COM")
+        .or_else(|| base.strip_prefix("LPT"))
+    else {
+        return false;
+    };
+    let mut chars = port.chars();
+    matches!(
+        (chars.next(), chars.next()),
+        (Some('1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None)
+    )
 }
 
 #[cfg(test)]
@@ -243,6 +258,24 @@ mod tests {
         assert_eq!(expand_pattern("nul .2026", &parts("", "")), "nul_ .2026");
         assert_eq!(expand_pattern("lpt9.a.b", &parts("", "")), "lpt9_.a.b");
         assert_eq!(expand_pattern("console.txt", &parts("", "")), "console.txt");
+    }
+
+    #[test]
+    fn superscript_ports_and_console_buffers_are_fixed() {
+        let e = |s: &str| expand_pattern(s, &parts("", ""));
+        assert_eq!(e("COM\u{b9}"), "COM\u{b9}_");
+        assert_eq!(e("com\u{b2}.png"), "com\u{b2}_.png");
+        assert_eq!(e("Lpt\u{b3}"), "Lpt\u{b3}_");
+        assert_eq!(e("LPT\u{b3} .x"), "LPT\u{b3}_ .x");
+        assert_eq!(e("CONIN$"), "CONIN$_");
+        assert_eq!(e("conout$.txt"), "conout$_.txt");
+        assert_eq!(e("ConOut$"), "ConOut$_");
+        // Not devices: other superscripts, two digits, a longer name.
+        assert_eq!(e("COM\u{2074}"), "COM\u{2074}");
+        assert_eq!(e("COM10"), "COM10");
+        assert_eq!(e("COM\u{b9}\u{b2}"), "COM\u{b9}\u{b2}");
+        assert_eq!(e("CONIN$X"), "CONIN$X");
+        assert_eq!(e("CONIN"), "CONIN");
     }
 
     #[test]

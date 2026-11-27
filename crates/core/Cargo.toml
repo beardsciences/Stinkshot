@@ -5,6 +5,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Environment-variable test hooks (`devhooks`) in an optimized build; debug builds always
+# have them. Turned on by the app's `soak` feature, never in a release build.
+devhooks = []
+
 [dependencies]
 anyhow.workspace = true
 log.workspace = true

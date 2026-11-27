@@ -12,6 +12,8 @@ log.workspace = true
 image.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+# For `#[windows::core::implement]` (input.rs, the password-field focus handler).
+windows-core.workspace = true
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Devices_Display",
@@ -59,6 +61,7 @@ windows = { workspace = true, features = [
     "Win32_Storage_FileSystem",
     "Win32_System_RemoteDesktop",
     "Win32_System_Shutdown",
+    "Win32_System_SystemInformation",
     "Win32_Storage_Packaging_Appx",
     "ApplicationModel",
     "ApplicationModel_Activation",

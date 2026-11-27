@@ -17,10 +17,13 @@
 //! 1. GET `stinkshot-release.json` and its minisign signature `stinkshot-release.json.minisig`
 //!    from the fixed base on stinkshot.com (a 404 means nothing is published: up to date).
 //!    stinkshot.com is used so the code host can move without breaking installed copies.
-//! 2. Verify the signature with the public key embedded at build time
-//!    (`assets/release-key.pub`, prehashed Ed25519 only). Only the verified manifest's version,
-//!    tag, page and file hashes are trusted; a missing or bad signature is an error and
-//!    nothing is shown.
+//! 2. Verify the signature with a public key embedded at build time (`RELEASE_PUBLIC_KEYS`:
+//!    `assets/release-key.pub`, plus the next key during a rotation; prehashed Ed25519 only).
+//!    Only the verified manifest's version, tag, page and file hashes are trusted; a missing
+//!    or bad signature is an error and nothing is shown.
+//! 3. A signed `expires` date, when the manifest has one, must not have passed: a stale
+//!    manifest replayed by someone in the middle cannot hide newer releases for longer than
+//!    that (`check_fresh`).
 
 use std::time::Duration;
 
@@ -38,6 +41,10 @@ pub const MANIFEST_NAME: &str = "stinkshot-release.json";
 pub const SIGNATURE_NAME: &str = "stinkshot-release.json.minisig";
 /// The release signing public key (minisign format). The secret key never enters the repo.
 pub const RELEASE_PUBLIC_KEY: &str = include_str!("../assets/release-key.pub");
+/// Every key a manifest may be signed with. During a key rotation (docs/RELEASING.md) the
+/// next key is added here, as `include_str!("../assets/release-key-next.pub")`, by a release
+/// still signed with the current key; later releases are signed with the new key.
+pub const RELEASE_PUBLIC_KEYS: &[&str] = &[RELEASE_PUBLIC_KEY];
 /// Error text prefix for signature failures, so the shell can say so instead of "offline".
 pub const UNTRUSTED: &str = "release manifest failed verification";
 /// Error text prefix for a newer release without its signed manifest or signature attached
@@ -64,8 +71,11 @@ fn download_base() -> String {
     dev_override("STINKSHOT_UPDATE_BASE").unwrap_or_else(|| DOWNLOAD_BASE.to_string())
 }
 
-fn release_key() -> String {
-    dev_override("STINKSHOT_UPDATE_KEY").unwrap_or_else(|| RELEASE_PUBLIC_KEY.to_string())
+fn release_keys() -> Vec<String> {
+    match dev_override("STINKSHOT_UPDATE_KEY") {
+        Some(k) => vec![k],
+        None => RELEASE_PUBLIC_KEYS.iter().map(|k| k.to_string()).collect(),
+    }
 }
 
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
@@ -315,6 +325,11 @@ pub struct Manifest {
     pub released: String,
     #[serde(default)]
     pub page: String,
+    /// `yyyy-mm-dd` (UTC) after which the manifest is no longer trusted (`check_fresh`).
+    /// Optional: manifests from before 0.1.7 have none. Clients up to 0.1.6 ignore it (serde
+    /// skips unknown fields), so adding it breaks no installed copy.
+    #[serde(default)]
+    pub expires: String,
     #[serde(default)]
     pub files: Vec<ManifestFile>,
 }
@@ -355,7 +370,10 @@ pub fn check() -> anyhow::Result<Option<Release>> {
     .ok_or_else(|| anyhow!("{UNSIGNED}: no {SIGNATURE_NAME} published"))?;
     let signature =
         String::from_utf8(signature).map_err(|_| anyhow!("{UNTRUSTED}: signature is not text"))?;
-    let m = verify_manifest(&manifest, &signature, &release_key())?;
+    let keys = release_keys();
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let m = verify_manifest(&manifest, &signature, &keys)?;
+    check_fresh(&m, chrono::Utc::now().date_naive())?;
     Ok(release_if_newer(&m, env!("CARGO_PKG_VERSION")))
 }
 
@@ -393,19 +411,31 @@ fn is_safe_tag(tag: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
 }
 
-/// Check `signature` (minisign, prehashed Ed25519) over the exact manifest bytes with
-/// `public_key` (minisign `.pub` file text), then parse and sanity-check the manifest.
+/// Check `signature` (minisign, prehashed Ed25519) over the exact manifest bytes with any of
+/// `public_keys` (minisign `.pub` file text), then parse and sanity-check the manifest.
 pub fn verify_manifest(
     manifest: &[u8],
     signature: &str,
-    public_key: &str,
+    public_keys: &[&str],
 ) -> anyhow::Result<Manifest> {
-    let pk = minisign_verify::PublicKey::decode(public_key.trim())
-        .map_err(|e| anyhow!("embedded release key is invalid: {e}"))?;
     let sig = minisign_verify::Signature::decode(signature.trim())
         .map_err(|e| anyhow!("{UNTRUSTED}: bad signature file: {e}"))?;
-    pk.verify(manifest, &sig, false)
-        .map_err(|e| anyhow!("{UNTRUSTED}: {e}"))?;
+    let mut last = anyhow!("{UNTRUSTED}: no release key");
+    let mut verified = false;
+    for key in public_keys {
+        let pk = minisign_verify::PublicKey::decode(key.trim())
+            .map_err(|e| anyhow!("embedded release key is invalid: {e}"))?;
+        match pk.verify(manifest, &sig, false) {
+            Ok(()) => {
+                verified = true;
+                break;
+            }
+            Err(e) => last = anyhow!("{UNTRUSTED}: {e}"),
+        }
+    }
+    if !verified {
+        return Err(last);
+    }
     let m: Manifest = serde_json::from_slice(manifest)
         .map_err(|e| anyhow!("{UNTRUSTED}: signed manifest is not valid: {e}"))?;
     if m.schema != 1 {
@@ -425,6 +455,25 @@ pub fn verify_manifest(
         );
     }
     Ok(m)
+}
+
+/// A verified manifest whose signed `expires` date has passed is refused. Without the date
+/// (every manifest before 0.1.7) nothing is checked, so older releases keep working.
+/// `scripts/release.ps1` sets it a year after the release date: long enough that a quiet
+/// spell between releases does not break the check, short enough that a replayed old
+/// manifest cannot hide newer releases forever. A wrong clock only matters when it is more
+/// than that ahead.
+pub fn check_fresh(m: &Manifest, today: chrono::NaiveDate) -> anyhow::Result<()> {
+    let expires = m.expires.trim();
+    if expires.is_empty() {
+        return Ok(());
+    }
+    let date = chrono::NaiveDate::parse_from_str(expires, "%Y-%m-%d")
+        .map_err(|_| anyhow!("{UNTRUSTED}: manifest expiry {expires:?} is not a date"))?;
+    if today > date {
+        bail!("{UNTRUSTED}: release info expired on {expires}");
+    }
+    Ok(())
 }
 
 /// The verified manifest as a `Release` if it is newer than `current`.
@@ -620,13 +669,70 @@ mod tests {
     #[test]
     fn embedded_release_key_parses() {
         assert!(minisign_verify::PublicKey::decode(RELEASE_PUBLIC_KEY.trim()).is_ok());
-        // The test key must never be the release key.
-        assert_ne!(RELEASE_PUBLIC_KEY.trim(), TEST_KEY.trim());
+        assert_eq!(RELEASE_PUBLIC_KEYS[0], RELEASE_PUBLIC_KEY);
+        for key in RELEASE_PUBLIC_KEYS {
+            assert!(minisign_verify::PublicKey::decode(key.trim()).is_ok());
+            // The test key must never be a release key.
+            assert_ne!(key.trim(), TEST_KEY.trim());
+        }
+    }
+
+    #[test]
+    fn any_listed_key_verifies() {
+        // As during a rotation: the manifest verifies whichever listed key signed it.
+        let keys = [RELEASE_PUBLIC_KEY, TEST_KEY];
+        let m = verify_manifest(FIXTURE, FIXTURE_SIG, &keys).unwrap();
+        assert_eq!(m.version, "9.9.9");
+        let keys = [TEST_KEY, RELEASE_PUBLIC_KEY];
+        assert!(verify_manifest(FIXTURE, FIXTURE_SIG, &keys).is_ok());
+        let e = verify_manifest(FIXTURE, FIXTURE_SIG, &[]).unwrap_err();
+        assert!(format!("{e:#}").starts_with(UNTRUSTED), "{e:#}");
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored() {
+        // What a 0.1.x client does with fields added later (`expires`, `commit`, anything).
+        let json = br#"{"schema":1,"product":"stinkshot","version":"1.2.3","tag":"v1.2.3",
+            "expires":"2027-01-01","commit":"abc","future":{"x":[1]}}"#;
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct Old {
+            schema: u32,
+            product: String,
+            version: String,
+            tag: String,
+            #[serde(default)]
+            released: String,
+            #[serde(default)]
+            page: String,
+            #[serde(default)]
+            files: Vec<ManifestFile>,
+        }
+        assert!(serde_json::from_slice::<Old>(json).is_ok());
+        let m: Manifest = serde_json::from_slice(json).unwrap();
+        assert_eq!(m.expires, "2027-01-01");
+    }
+
+    #[test]
+    fn expiry_is_enforced_only_when_present() {
+        let day = |s: &str| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+        let mut m = verify_manifest(FIXTURE, FIXTURE_SIG, &[TEST_KEY]).unwrap();
+        // The fixture predates the field.
+        assert!(m.expires.is_empty());
+        assert!(check_fresh(&m, day("2099-01-01")).is_ok());
+        m.expires = "2027-11-26".into();
+        assert!(check_fresh(&m, day("2026-11-26")).is_ok());
+        assert!(check_fresh(&m, day("2027-11-26")).is_ok());
+        let e = check_fresh(&m, day("2027-11-27")).unwrap_err().to_string();
+        assert!(e.starts_with(UNTRUSTED), "{e}");
+        m.expires = "next year".into();
+        let e = check_fresh(&m, day("2026-11-26")).unwrap_err().to_string();
+        assert!(e.starts_with(UNTRUSTED), "{e}");
     }
 
     #[test]
     fn signed_fixture_verifies() {
-        let m = verify_manifest(FIXTURE, FIXTURE_SIG, TEST_KEY).unwrap();
+        let m = verify_manifest(FIXTURE, FIXTURE_SIG, &[TEST_KEY]).unwrap();
         assert_eq!(m.version, "9.9.9");
         assert_eq!(m.tag, "v9.9.9");
         assert_eq!(m.files.len(), 1);
@@ -646,18 +752,18 @@ mod tests {
             .position(|w| w == b"9.9.9")
             .expect("fixture has a version");
         bytes[at] = b'8';
-        let e = verify_manifest(&bytes, FIXTURE_SIG, TEST_KEY).unwrap_err();
+        let e = verify_manifest(&bytes, FIXTURE_SIG, &[TEST_KEY]).unwrap_err();
         assert!(format!("{e:#}").starts_with(UNTRUSTED), "{e:#}");
         // Line-ending conversion alone must also fail: bytes are signed as published.
         let crlf = String::from_utf8(FIXTURE.to_vec())
             .unwrap()
             .replace('\n', "\r\n");
-        assert!(verify_manifest(crlf.as_bytes(), FIXTURE_SIG, TEST_KEY).is_err());
+        assert!(verify_manifest(crlf.as_bytes(), FIXTURE_SIG, &[TEST_KEY]).is_err());
     }
 
     #[test]
     fn wrong_key_is_rejected() {
-        let e = verify_manifest(FIXTURE, FIXTURE_SIG, RELEASE_PUBLIC_KEY).unwrap_err();
+        let e = verify_manifest(FIXTURE, FIXTURE_SIG, RELEASE_PUBLIC_KEYS).unwrap_err();
         assert!(format!("{e:#}").starts_with(UNTRUSTED), "{e:#}");
     }
 
@@ -665,13 +771,13 @@ mod tests {
     fn tampered_trusted_comment_is_rejected() {
         let sig = FIXTURE_SIG.replace("test fixture", "test fixturE");
         assert_ne!(sig, FIXTURE_SIG);
-        assert!(verify_manifest(FIXTURE, &sig, TEST_KEY).is_err());
+        assert!(verify_manifest(FIXTURE, &sig, &[TEST_KEY]).is_err());
     }
 
     #[test]
     fn garbage_signature_is_rejected() {
-        assert!(verify_manifest(FIXTURE, "", TEST_KEY).is_err());
-        assert!(verify_manifest(FIXTURE, "<html>404</html>", TEST_KEY).is_err());
+        assert!(verify_manifest(FIXTURE, "", &[TEST_KEY]).is_err());
+        assert!(verify_manifest(FIXTURE, "<html>404</html>", &[TEST_KEY]).is_err());
     }
 
     /// `STINKSHOT_RELEASE_DIR=dist\0.1.0 cargo test -p stinkshot -- --ignored release_dir`:
@@ -685,7 +791,7 @@ mod tests {
         );
         let manifest = std::fs::read(dir.join(MANIFEST_NAME)).unwrap();
         let sig = std::fs::read_to_string(dir.join(SIGNATURE_NAME)).unwrap();
-        let m = verify_manifest(&manifest, &sig, RELEASE_PUBLIC_KEY).unwrap();
+        let m = verify_manifest(&manifest, &sig, RELEASE_PUBLIC_KEYS).unwrap();
         assert!(!m.files.is_empty());
         for f in &m.files {
             let meta = std::fs::metadata(dir.join(&f.name)).unwrap();
@@ -833,7 +939,7 @@ mod tests {
         let m = verify_manifest(
             &manifest,
             &String::from_utf8(sig).unwrap(),
-            RELEASE_PUBLIC_KEY,
+            RELEASE_PUBLIC_KEYS,
         )
         .unwrap();
         let inst = pick_installer(&m.files).expect("manifest lists a setup");
@@ -853,6 +959,7 @@ mod tests {
             tag: "v1.2.3".into(),
             released: String::new(),
             page: "https://evil.example/stinkshot".into(),
+            expires: String::new(),
             files: vec![],
         };
         let r = release_if_newer(&m, "1.0.0").unwrap();

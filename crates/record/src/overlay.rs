@@ -14,6 +14,8 @@ use tiny_skia::{
     Transform,
 };
 
+use stinkshot_platform::input::{KeyRole, key_role};
+
 use crate::Corner;
 use crate::convert::scale_4ch_crop;
 
@@ -77,13 +79,24 @@ impl OverlayFonts {
 }
 
 /// Mutable overlay state: live ripples and the key combo currently displayed.
+///
+/// Only shortcuts and command keys are shown, never typed text (`KeyRole`): a text key is
+/// taken only while Ctrl, left Alt or Win is held (and right Alt, which is AltGr on many
+/// layouts, is not), and Shift alone shows nothing.
 #[derive(Default)]
 pub struct OverlayState {
     ripples: Vec<Ripple>,
     held: Vec<(u32, String)>,
     shown_label: String,
+    /// `shown_label` is the combo of the keys held now (not one lingering after release).
+    live: bool,
     key_changed: Option<Duration>,
     released_at: Option<Duration>,
+}
+
+/// Whether `held` (VK codes) shows as a combo: anything besides Shift.
+fn shows(held: &[(u32, String)]) -> bool {
+    held.iter().any(|(vk, _)| key_role(*vk) != KeyRole::Shift)
 }
 
 impl OverlayState {
@@ -116,30 +129,42 @@ impl OverlayState {
         if self.held.iter().any(|(v, _)| *v == vk) {
             return; // auto-repeat
         }
-        if self.held.is_empty() && self.released_at.is_some() {
-            // a fresh combo replaces the lingering one
-            self.released_at = None;
+        let role = key_role(vk);
+        if role == KeyRole::Text {
+            let roles = || self.held.iter().map(|(v, _)| key_role(*v));
+            let chord = roles().any(|r| r == KeyRole::Chord);
+            let alt_gr = roles().any(|r| r == KeyRole::AltGr);
+            if !chord || alt_gr {
+                return; // typed text, never shown
+            }
         }
         self.held.push((vk, label.to_string()));
         self.held.sort_by_key(|(_, l)| modifier_rank(l));
-        self.shown_label = combo_text(self.held.iter().map(|(_, l)| l.as_str()));
-        if self.key_changed.is_none() || self.held.len() == 1 {
+        if !shows(&self.held) {
+            return;
+        }
+        if !self.live {
+            // A fresh combo replaces the lingering one.
+            self.released_at = None;
             self.key_changed = Some(now);
         }
+        self.live = true;
+        self.shown_label = combo_text(self.held.iter().map(|(_, l)| l.as_str()));
     }
 
     pub fn key_up(&mut self, vk: u32, now: Duration) {
-        let before = self.held.len();
         self.held.retain(|(v, _)| *v != vk);
-        if before != 0 && self.held.is_empty() {
+        if self.live && !shows(&self.held) {
+            self.live = false;
             self.released_at = Some(now);
         }
     }
 
     /// Clear held keys (used on pause/resume so a stuck key does not linger).
     pub fn release_all(&mut self, now: Duration) {
-        if !self.held.is_empty() {
-            self.held.clear();
+        self.held.clear();
+        if self.live {
+            self.live = false;
             self.released_at = Some(now);
         }
     }
@@ -147,6 +172,7 @@ impl OverlayState {
     pub fn clear(&mut self) {
         self.ripples.clear();
         self.held.clear();
+        self.live = false;
         self.released_at = None;
         self.shown_label.clear();
     }
@@ -178,7 +204,7 @@ impl OverlayState {
             }
             None => 1.0,
         };
-        if !self.held.is_empty() {
+        if self.live {
             return fade_in;
         }
         match self.released_at {
@@ -543,19 +569,95 @@ mod tests {
     #[test]
     fn chip_combo_orders_modifiers_first() {
         let mut st = OverlayState::new();
-        st.key_down(0x50, "P", ms(0));
-        st.key_down(0x11, "Ctrl", ms(10));
-        st.key_down(0x10, "Shift", ms(20));
+        st.key_down(0xA2, "Ctrl", ms(0));
+        st.key_down(0x50, "P", ms(10));
+        st.key_down(0xA0, "Shift", ms(20));
         assert_eq!(st.shown_label, "Ctrl + Shift + P");
+    }
+
+    #[test]
+    fn typed_text_is_never_shown() {
+        let mut st = OverlayState::new();
+        // Plain letters, digits, Space and Backspace, alone or overlapping.
+        for (i, (vk, l)) in [
+            (0x41, "A"),
+            (0x31, "1"),
+            (0x20, "Space"),
+            (0x08, "Backspace"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            st.key_down(vk, l, ms(i as u64 * 10));
+        }
+        assert_eq!(st.chip_alpha(ms(500)), 0.0);
+        assert!(st.shown_label.is_empty());
+        st.release_all(ms(600));
+        // Shift + letter is a capital letter: nothing, not even "Shift".
+        st.key_down(0xA0, "Shift", ms(700));
+        st.key_down(0x50, "P", ms(710));
+        assert_eq!(st.chip_alpha(ms(900)), 0.0);
+        assert!(st.shown_label.is_empty());
+        st.release_all(ms(1000));
+        // AltGr (left Ctrl + right Alt) types characters such as @: the letter is left out.
+        st.key_down(0xA2, "Ctrl", ms(1100));
+        st.key_down(0xA5, "Alt", ms(1100));
+        st.key_down(0x51, "Q", ms(1110));
+        assert_eq!(st.shown_label, "Ctrl + Alt");
+        st.release_all(ms(1200));
+        // A letter held from before the modifier stays out too.
+        st.key_down(0x41, "A", ms(1300));
+        st.key_down(0xA2, "Ctrl", ms(1310));
+        assert_eq!(st.shown_label, "Ctrl");
+    }
+
+    #[test]
+    fn shortcuts_and_command_keys_show() {
+        let mut st = OverlayState::new();
+        st.key_down(0xA2, "Ctrl", ms(0));
+        st.key_down(0x43, "C", ms(10));
+        assert_eq!(st.shown_label, "Ctrl + C");
+        st.release_all(ms(100));
+        st.key_down(0x5B, "Win", ms(200));
+        st.key_down(0x44, "D", ms(210));
+        assert_eq!(st.shown_label, "Win + D");
+        st.release_all(ms(300));
+        st.key_down(0xA4, "Alt", ms(400));
+        st.key_down(0x73, "F4", ms(410));
+        assert_eq!(st.shown_label, "Alt + F4");
+        st.release_all(ms(500));
+        st.key_down(0x0D, "Enter", ms(600));
+        assert_eq!(st.shown_label, "Enter");
+        st.key_up(0x0D, ms(650));
+        st.key_down(0xA0, "Shift", ms(700));
+        st.key_down(0x09, "Tab", ms(710));
+        assert_eq!(st.shown_label, "Shift + Tab");
+    }
+
+    #[test]
+    fn shift_alone_does_not_revive_a_lingering_combo() {
+        let mut st = OverlayState::new();
+        st.key_down(0xA2, "Ctrl", ms(0));
+        st.key_down(0x53, "S", ms(10));
+        st.key_up(0x53, ms(50));
+        st.key_up(0xA2, ms(60));
+        // Typing a capital letter while "Ctrl + S" fades out.
+        st.key_down(0xA0, "Shift", ms(500));
+        st.key_down(0x48, "H", ms(510));
+        st.key_up(0x48, ms(550));
+        st.key_up(0xA0, ms(560));
+        assert_eq!(st.shown_label, "Ctrl + S");
+        // Still the fade that started at 60 ms, not a new one.
+        assert_eq!(st.chip_alpha(ms(60 + 1200)), 0.0);
     }
 
     #[test]
     fn chip_visibility_window() {
         let mut st = OverlayState::new();
-        st.key_down(0x41, "A", ms(1000));
+        st.key_down(0x74, "F5", ms(1000));
         assert_eq!(st.chip_alpha(ms(1000)), 0.0); // fade-in starts at zero
         assert!(st.chip_alpha(ms(1100)) > 0.99);
-        st.key_up(0x41, ms(1500));
+        st.key_up(0x74, ms(1500));
         assert!(st.chip_alpha(ms(2000)) > 0.99);
         // fading between 2.45 s and 2.7 s
         let mid = st.chip_alpha(ms(2575));
@@ -567,12 +669,12 @@ mod tests {
     #[test]
     fn chip_auto_repeat_ignored_and_new_combo_replaces() {
         let mut st = OverlayState::new();
-        st.key_down(0x41, "A", ms(0));
-        st.key_down(0x41, "A", ms(30));
-        assert_eq!(st.shown_label, "A");
-        st.key_up(0x41, ms(100));
-        st.key_down(0x42, "B", ms(200));
-        assert_eq!(st.shown_label, "B");
+        st.key_down(0x74, "F5", ms(0));
+        st.key_down(0x74, "F5", ms(30));
+        assert_eq!(st.shown_label, "F5");
+        st.key_up(0x74, ms(100));
+        st.key_down(0x1B, "Esc", ms(200));
+        assert_eq!(st.shown_label, "Esc");
         assert!(st.chip_alpha(ms(400)) > 0.99);
     }
 

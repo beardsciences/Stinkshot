@@ -64,6 +64,9 @@ rxing = { version = "0.9", default-features = false, features = [
     "encoding_rs",
 ] }
 windows = "0.62"
+# The `#[implement]` macro (COM event handlers) expands to paths in this crate; same version
+# `windows` already pulls in.
+windows-core = "0.62"
 png = "0.18"
 memmap2 = "0.9"
 miniz_oxide = "0.8"

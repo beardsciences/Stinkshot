@@ -42,9 +42,37 @@ jobs:
           rustup default $v
           rustc --version
 
+      # The advisory check runs in the `audit` job below (faster on Linux).
       - name: Check
         shell: pwsh
         run: ./scripts/check.ps1 -NoAudit
+
+  # RustSec advisories for Cargo.lock, the same check as `cargo audit` in scripts/check.ps1.
+  # Fails on vulnerabilities; unmaintained-crate notices are printed, not fatal.
+  audit:
+    if: github.server_url == 'https://github.com' && github.repository == 'beardsciences/stinkshot'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain
+        shell: bash
+        run: |
+          v=$(sed -n 's/^rust-version *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -1)
+          test -n "$v" || { echo 'rust-version not found in Cargo.toml'; exit 1; }
+          rustup toolchain install "$v" --profile minimal --no-self-update
+          rustup default "$v"
+
+      - name: cargo-audit
+        run: cargo install cargo-audit --locked --version 0.22.1
+
+      - name: Audit
+        run: cargo audit
 
   # Keeps the code building on the next platforms (docs/notes/cross-platform.md). The
   # portable crates are tested for real. The platform-specific ones only have stand-ins

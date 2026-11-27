@@ -9,6 +9,17 @@ write entries for people who use Stinkshot, not for people who read the diff.
 
 ## [Unreleased]
 
+### Security
+
+- Show Key Presses no longer shows typed text: only shortcuts (with Ctrl, Alt or Win) and keys
+  such as Enter, Esc, Tab and the F-keys, and nothing while a password field has focus. It is
+  now off by default for new settings.
+- A second launch forwards its command only to a running copy of the same exe.
+- History opens only images, videos and GIFs in its folder, whatever its index says.
+- Stinkshot opts out of Windows Error Reporting dumps, which could contain screen pixels.
+- The update check refuses release info past its signed expiry date and can trust a second
+  release key, so the signing key can be rotated.
+
 ## [0.1.6] - 2026-11-23
 
 ### Added

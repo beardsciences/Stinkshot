@@ -28,9 +28,9 @@ reads it.
 
 ### Tools
 
-`scripts/release.ps1` looks for each tool as a parameter, an environment variable, on PATH, then
-under `C:\dev\stinkshot-bench\tools` (where the dev box has them, all portable, nothing
-installed system-wide):
+`scripts/release.ps1` looks for each tool as a parameter, an environment variable (both full
+paths), under `C:\dev\stinkshot-bench\tools` (the pinned copies the dev box has, all portable,
+nothing installed system-wide), then on PATH:
 
 | Tool | Version | Where it came from | Override |
 |---|---|---|---|
@@ -48,18 +48,51 @@ The public key is committed as `crates/app/assets/release-key.pub` and compiled 
 Key id `A2920B49A99E16A0`, public key
 `RWSgFp6pSQuSoo99V89nCiRKQ+SToPCxbnLeyViYxFzzfnbNKV77DFH3`.
 
-- Keep a password on the key (`minisign -C -s <key file>` sets or changes it). minisign asks
-  for it on every release.
+- The key must have a password (`minisign -C -s <key file>` sets or changes it). minisign asks
+  for it on every release. Never keep an unprotected copy, not even briefly.
+- Its folder, `%USERPROFILE%\.stinkshot-release`, is readable by this user only: inheritance
+  removed, no other users or groups in the ACL (done on the dev box). Check with
+  `icacls $env:USERPROFILE\.stinkshot-release`; on a new PC repeat it with
+  `icacls $env:USERPROFILE\.stinkshot-release /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F"`.
 - Keep two backups that are not this PC, for example an encrypted USB stick kept offline and
   a password manager attachment. Not on a synced share or a cloud folder in plain form.
-- Planned rotation (old key still held): ship one release signed with the old key that embeds
-  the new public key, then sign with the new key from the next release on.
 - If the key is lost, nothing can be signed with it again, so installed copies can never trust
   a new release: users have to download the next version by hand.
 - If it leaks, anyone can make installed copies show a fake "update available". Update Now only
   downloads from stinkshot.com/download and checks the file against the signed hash, so a
   leaked key alone cannot push an installer; a leaked key plus write access to the site could.
   Rotate at once (the leaked key still signs that one release) and say so in its notes.
+
+#### Rotating the key
+
+The app trusts every key in `RELEASE_PUBLIC_KEYS` (`crates/app/src/update.rs`), so a new key
+can be introduced while the old one still signs:
+
+1. Make the new key yourself, with a password, in the key folder:
+   `minisign -G -p crates/app/assets/release-key-next.pub -s $env:USERPROFILE\.stinkshot-release\stinkshot-release-next.key`.
+   Back it up as above.
+2. Release N, still signed with the old key: commit `release-key-next.pub` and add
+   `include_str!("../assets/release-key-next.pub")` to `RELEASE_PUBLIC_KEYS`. Mark
+   `release-key-next.pub` `-text` in `.gitattributes` like the current key. Installed copies
+   verify release N with the old key and from then on also trust the new one.
+3. Wait until most installed copies run release N or later. A copy older than N can never
+   verify a manifest signed only with the new key; its users get the next version by hand.
+4. Release N+1: move the new key into place (`release-key.pub`, and the secret key file
+   `release.ps1` uses), drop the old key from `RELEASE_PUBLIC_KEYS`, update the key id and
+   public key above, in `SECURITY.md` and on the site's verify instructions. Sign with the new
+   key from here on.
+5. Destroy the old secret key and its backups once nothing needs it.
+
+#### Manifest expiry
+
+`release.ps1` writes a signed `expires` date into `stinkshot-release.json`, a year after the
+build. From 0.1.7 on the app refuses a manifest whose date has passed, so a replayed old
+manifest cannot hide newer releases from installed copies for more than a year; 0.1.6 and
+older ignore the field. Ship a release before the date. If none is due, re-sign the live
+manifest by hand: copy it from the release folder, set a new `expires`, sign it with
+`minisign -S -s <key> -m stinkshot-release.json -t "stinkshot <tag> stinkshot-release.json"`,
+verify it with `minisign -V -p crates/app/assets/release-key.pub -m stinkshot-release.json`,
+and publish both files to the site's `/release/`.
 
 ### Code signing (Authenticode)
 

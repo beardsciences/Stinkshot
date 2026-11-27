@@ -9,6 +9,7 @@ pub mod beautify;
 pub mod codes;
 pub mod color;
 pub mod config;
+pub mod devhooks;
 pub mod fonts;
 pub mod frame;
 pub mod geom;

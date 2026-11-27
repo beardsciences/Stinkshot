@@ -127,6 +127,9 @@ Name: "{autoprograms}\{#AppTitle}"; Filename: "{app}\stinkshot.exe"; Comment: "S
 [Registry]
 ; Same value the app's own Start with Windows setting writes, so either one can turn it off.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{code:RunValueName}"; ValueData: """{app}\stinkshot.exe"" --tray"; Tasks: autostart
+; Same value the app sets at start (WerAddExcludedApplication): no Windows Error Reporting dumps,
+; which could hold screen pixels. Listed here so uninstalling removes it.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\Windows Error Reporting\ExcludedApplications"; ValueType: dword; ValueName: "stinkshot.exe"; ValueData: 1; Flags: uninsdeletevalue
 
 [Run]
 Filename: "{app}\stinkshot.exe"; Description: "{cm:LaunchNow}"; Flags: nowait postinstall skipifsilent

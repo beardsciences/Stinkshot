@@ -29,6 +29,35 @@ pub enum MouseButton {
     Middle,
 }
 
+/// How the recording key overlay treats a key (Windows VK codes, as in `InputEvent`). Typed
+/// text never appears in a recording: only shortcuts and command keys do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyRole {
+    /// Shift: it changes what is typed, so it never makes a shortcut by itself.
+    Shift,
+    /// Ctrl, left Alt or Win: a key pressed while one is held is a shortcut, not text.
+    Chord,
+    /// Right Alt: AltGr on many layouts (it types characters such as @), so no shortcut.
+    AltGr,
+    /// Enter, Esc, Tab, F-keys, arrows and the navigation and editing block: shown alone.
+    Command,
+    /// Letters, digits, punctuation, Space, Backspace, the number pad and anything else.
+    Text,
+}
+
+pub fn key_role(vk: u32) -> KeyRole {
+    match vk {
+        0x10 | 0xA0 | 0xA1 => KeyRole::Shift,
+        0x11 | 0xA2 | 0xA3 | 0x12 | 0xA4 | 0x5B | 0x5C => KeyRole::Chord,
+        0xA5 => KeyRole::AltGr,
+        0x09 | 0x0D | 0x13 | 0x14 | 0x1B | 0x21..=0x28 | 0x2C..=0x2E | 0x5D | 0x90 | 0x91 => {
+            KeyRole::Command
+        }
+        0x70..=0x87 => KeyRole::Command,
+        _ => KeyRole::Text,
+    }
+}
+
 /// Layout-independent label for a virtual key (Windows VK codes, as in `InputEvent`):
 /// "Ctrl", "Shift", "Enter", "F5", "P", "1", "Num 7", ... None for keys whose name depends
 /// on the keyboard layout.
@@ -105,5 +134,25 @@ mod tests {
         assert_eq!(key_label(0x31, 0, false), "1");
         assert_eq!(key_label(0x67, 0, false), "Num 7");
         assert_eq!(key_label(0x5B, 0, false), "Win");
+    }
+
+    #[test]
+    fn roles() {
+        use super::{KeyRole, key_role};
+        for vk in [0x10, 0xA0, 0xA1] {
+            assert_eq!(key_role(vk), KeyRole::Shift);
+        }
+        for vk in [0xA2, 0xA3, 0xA4, 0x5B, 0x5C] {
+            assert_eq!(key_role(vk), KeyRole::Chord, "{vk:#x}");
+        }
+        assert_eq!(key_role(0xA5), KeyRole::AltGr);
+        // Enter, Esc, Tab, F1, F24, Left, Delete, Page Up.
+        for vk in [0x0D, 0x1B, 0x09, 0x70, 0x87, 0x25, 0x2E, 0x21] {
+            assert_eq!(key_role(vk), KeyRole::Command, "{vk:#x}");
+        }
+        // A, Z, 0, 9, Space, Backspace, Num 7, ";", "-", unknown.
+        for vk in [0x41, 0x5A, 0x30, 0x39, 0x20, 0x08, 0x67, 0xBA, 0xBD, 0xE2] {
+            assert_eq!(key_role(vk), KeyRole::Text, "{vk:#x}");
+        }
     }
 }

@@ -822,11 +822,10 @@ impl Anim {
 }
 
 /// Worker threads: on screen, all cores but one (at most 8); in the background, half the
-/// cores (at most 4). `STINKSHOT_LOGO_CORES=<n>` pretends the machine has `n` cores (for
-/// measuring slower machines).
+/// cores (at most 4). In test builds `STINKSHOT_LOGO_CORES=<n>` pretends the machine has `n`
+/// cores (for measuring slower machines).
 fn worker_count(visible: bool) -> usize {
-    let cores = std::env::var("STINKSHOT_LOGO_CORES")
-        .ok()
+    let cores = stinkshot_core::devhooks::var("STINKSHOT_LOGO_CORES")
         .and_then(|v| v.parse::<usize>().ok())
         .filter(|n| *n > 0)
         .unwrap_or_else(|| {
@@ -991,9 +990,11 @@ fn set_priority(ctl: &Ctl) {
 
 // ------------------------------------------------------------------------ disk cache
 
-/// `STINKSHOT_LOGO_CACHE=off` disables the disk cache (for measuring cold starts).
+/// In test builds `STINKSHOT_LOGO_CACHE=off` disables the disk cache (for measuring cold
+/// starts).
 fn cache_enabled() -> bool {
-    !std::env::var("STINKSHOT_LOGO_CACHE").is_ok_and(|v| v.eq_ignore_ascii_case("off"))
+    !stinkshot_core::devhooks::var("STINKSHOT_LOGO_CACHE")
+        .is_some_and(|v| v.eq_ignore_ascii_case("off"))
 }
 
 /// `%LOCALAPPDATA%\Stinkshot\cache` (plus the dev profile suffix).

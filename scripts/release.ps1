@@ -13,8 +13,9 @@ dist\store\listing\ (English) and dist\store\listing-es\ (Spanish). -SkipMedia s
 Release builds go to -TargetDir (default target-dist next to the repo's target folder),
 never to target\ itself, so a running target\release\stinkshot.exe is not touched.
 
-Tools are looked up in this order: the parameter, an environment variable, PATH, then
-C:\dev\stinkshot-bench\tools (where the dev box keeps them):
+Tools are looked up in this order: the parameter, an environment variable (both must be full
+paths), the pinned copies under C:\dev\stinkshot-bench\tools (where the dev box keeps them),
+then PATH:
   ISCC.exe          Inno Setup 7          -Iscc       STINKSHOT_ISCC
   minisign.exe      minisign 0.11+        -Minisign   STINKSHOT_MINISIGN
   cargo-cyclonedx   cargo-cyclonedx 0.5+  -Cyclonedx  STINKSHOT_CYCLONEDX
@@ -109,10 +110,16 @@ function Find-Tool {
     if ($Given) { $candidates += $Given }
     $fromEnv = [Environment]::GetEnvironmentVariable($EnvName)
     if ($fromEnv) { $candidates += $fromEnv }
-    $onPath = Get-Command $ExeName -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($onPath) { $candidates += $onPath.Source }
+    # The pinned copies before PATH: whatever else is on PATH (or in the current folder) never
+    # signs or packages a release by accident.
     $candidates += $Fallbacks
-    foreach ($c in $candidates) { if ($c -and (Test-Path -LiteralPath $c)) { return (Resolve-Path -LiteralPath $c).Path } }
+    $onPath = Get-Command $ExeName -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($onPath) { $candidates += $onPath.Source }
+    foreach ($c in $candidates) {
+        if (-not $c) { continue }
+        if (-not [IO.Path]::IsPathRooted($c)) { Write-Warning "$ExeName`: ignoring relative path '$c' (give a full path)."; continue }
+        if (Test-Path -LiteralPath $c -PathType Leaf) { return (Resolve-Path -LiteralPath $c).Path }
+    }
     if ($Optional) { return $null }
     Fail "$ExeName not found. Pass -$($EnvName -replace '^STINKSHOT_','') or set $EnvName (docs/RELEASING.md lists where to get it)."
 }
@@ -350,12 +357,17 @@ try {
     $files = foreach ($f in $artifacts) {
         [ordered]@{ name = [IO.Path]::GetFileName($f); size = (Get-Item -LiteralPath $f).Length; sha256 = (Get-Sha256 $f) }
     }
+    # Clients from 0.1.7 on refuse the manifest after this date (UTC), so a replayed old one
+    # cannot hide newer releases for long; older clients ignore the field. Ship a release (or
+    # re-sign the manifest, docs/RELEASING.md) before it passes.
+    $expires = [DateTime]::UtcNow.AddDays(365).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
     $manifest = [ordered]@{
         schema   = 1
         product  = 'stinkshot'
         version  = $Version
         tag      = $Tag
         released = $today
+        expires  = $expires
         page     = "https://stinkshot.com/download"
         commit   = $commit
         files    = @($files)
@@ -427,6 +439,7 @@ try {
     if ($check.version -ne $Version -or $check.tag -ne $Tag -or $check.commit -ne $commit -or $checkText -notmatch ('"released":\s*"' + $today + '"')) {
         Fail 'stinkshot-release.json does not carry this version, tag, commit and date.'
     }
+    if ($checkText -notmatch ('"expires":\s*"' + $expires + '"')) { Fail 'stinkshot-release.json does not carry its expiry date.' }
     $manifestNames = @()
     foreach ($entry in @($check.files)) {
         $p = Join-Path $OutDir $entry.name

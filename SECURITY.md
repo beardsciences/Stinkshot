@@ -9,7 +9,10 @@
   once a day, and sends nothing beyond what any GET carries (a `Stinkshot/<version>`
   User-Agent).
 - The update check trusts version info only after verifying its minisign (Ed25519) signature
-  against the public key built into the app.
+  against a public key built into the app (during a key rotation, the current key or the next
+  one; see `docs/RELEASING.md`). From 0.1.7 on, signed version info that carries an expiry
+  date is refused once that date has passed, so an old copy replayed by someone in the middle
+  cannot hide newer releases for long.
 - Update Now runs only when you click it or run `stinkshot update`. It downloads the setup.exe
   named in the signed release info, from stinkshot.com/download only. It runs the file only if
   its size and SHA-256 match the signed info. Otherwise it deletes the file and opens the
@@ -22,6 +25,28 @@ pixels in the exported image.
 Known and documented: with Keep Editable Originals on, an editable copy of an annotated capture
 is kept in `<history folder>\.stinkshot\edit`. Redactions are applied to it, but what other
 annotations cover is kept. See Redaction and Editable Originals in `README.md`.
+
+## Hardening Notes
+
+- Commands from a second launch (`stinkshot region` while the tray app runs) reach the running
+  copy as a window message. Only a copy running the same exe gets them, and only processes
+  at the same or a higher integrity level can send them (the app runs as the invoking user and
+  keeps Windows' default message filter).
+- Show Key Presses (off by default) only ever draws shortcuts (a key with Ctrl, Alt or Win)
+  and command keys such as Enter, Esc, Tab, the arrows and F-keys. Typed text, Shift with a
+  letter and AltGr characters are never drawn, and nothing is drawn while a password field
+  has focus (UI Automation `IsPassword`).
+- History only opens, shows or deletes image, video and GIF files directly inside the history
+  folder, whatever its index says.
+- Stinkshot opts its exe out of Windows Error Reporting for the current user
+  (`WerAddExcludedApplication`, no admin), because a crash or hang dump can hold screen
+  pixels. Crashes are still written to Stinkshot's own log. In the Microsoft Store build the
+  opt-out may not take effect (Windows can keep a packaged app's registry writes private to
+  the package).
+- Environment variables a release build reads: `STINKSHOT_PROFILE` (a separate profile with
+  its own settings and history) and `STINKSHOT_LOG` (log level). Test hooks
+  (`STINKSHOT_TEST_*` and the others in `crates/core/src/devhooks.rs`) exist only in debug and
+  soak-test builds.
 
 ## Supported Versions
 

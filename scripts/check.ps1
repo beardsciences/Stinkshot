@@ -40,6 +40,8 @@ try {
     $env:STINKSHOT_PROFILE = $null
     Check 'cargo fmt' { cargo fmt --all -- --check }
     Check 'cargo clippy' { cargo clippy --workspace --all-targets --locked -- -D warnings }
+    # The soak build (hidden IPC commands, test hooks) is not part of the default build.
+    Check 'cargo clippy (soak)' { cargo clippy -p stinkshot --features soak --all-targets --locked -- -D warnings }
     Check 'cargo test' { cargo test --workspace --locked }
     Check 'UI strings' { powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here 'check-strings.ps1') }
     if (-not $NoAudit) {
