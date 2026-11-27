@@ -617,6 +617,52 @@ pub mod widgets {
         resp.on_hover_text(tooltip)
     }
 
+    /// A hand-painted button (the caller paints its look into the returned rect): named for
+    /// screen readers (`selected` = a toggle's state, or which swatch is current), keyboard
+    /// focus ring, pointer cursor. Returns the eased hover amount for the caller's fill.
+    pub fn small_button(
+        ui: &mut Ui,
+        size: egui::Vec2,
+        name: &str,
+        selected: Option<bool>,
+    ) -> (Rect, Response, f32) {
+        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+        crate::a11y::describe(&resp, Role::Button, name, selected);
+        let hover = hover_fade(ui, &resp);
+        if resp.hovered() && ui.is_enabled() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        (rect, resp, hover)
+    }
+
+    /// A color swatch button: `small_button` plus the soft hover fill toolbar buttons use.
+    /// Name it after what it applies ("Color, #E63C3C").
+    pub fn swatch_button(
+        ui: &mut Ui,
+        size: egui::Vec2,
+        name: &str,
+        selected: Option<bool>,
+    ) -> (Rect, Response) {
+        let (rect, resp, hover) = small_button(ui, size, name, selected);
+        if hover > 0.0 {
+            let (dark, _) = current(ui.ctx());
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(6),
+                super::subtle_fill(dark, 1).gamma_multiply(hover),
+            );
+        }
+        (rect, resp)
+    }
+
+    /// `toggle` named for screen readers, for a switch that is not in a `setting_row`.
+    pub fn toggle_named(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
+        let resp = toggle(ui, on);
+        let state = *on;
+        resp.widget_info(|| egui::WidgetInfo::selected(Role::Switch, ui.is_enabled(), state, name));
+        resp
+    }
+
     /// Windows 11 style toggle switch with label text to its left.
     pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
         let (dark, accent) = current(ui.ctx());
@@ -928,6 +974,12 @@ pub enum Icon {
     OpenWindow,
     /// Select Text tool: an I-beam over highlighted text lines.
     SelectText,
+    /// More actions (three dots).
+    More,
+    /// Scrolling capture: two chevrons down.
+    Scroll,
+    /// Record: a ring with a dot.
+    Record,
 }
 
 /// Icon vector data (24x24 design grid, stroke 1.8) and the painter that draws it.
@@ -946,9 +998,12 @@ mod icons {
         Ellipse(f32, f32, f32, f32),
         Rect(f32, f32, f32, f32, f32),
         FillRect(f32, f32, f32, f32, f32),
-        /// Rect with a translucent fill plus outline.
-        SoftRect(f32, f32, f32, f32, f32),
+
         DashCircle(f32, f32, f32),
+        /// Translucent fill only (a backdrop or a text highlight), no outline.
+        Wash(f32, f32, f32, f32, f32),
+        /// Dimmed rect (x, y, w, h) with a clear round hole (cx, cy, r): a spotlight.
+        Spot(f32, f32, f32, f32, f32, f32, f32),
     }
 
     use Prim::*;
@@ -973,9 +1028,18 @@ mod icons {
                 FillRect(15.0, 15.0, 5.0, 5.0, 0.0),
             ],
             Icon::Redact => &[FillRect(4.0, 8.0, 16.0, 8.0, 1.0)],
-            Icon::Magnifier => &[Circle(10.0, 10.0, 6.0), Path("M15 15l5 5M8 10h4M10 8v4")],
+            // A source circle with a lead line to the enlarged inset.
+            Icon::Magnifier => &[
+                Circle(6.5, 6.5, 3.5),
+                Path("M9 9l3 3"),
+                Rect(12.0, 12.0, 9.0, 9.0, 1.5),
+            ],
             Icon::Callout => &[Path("M4 5h16v11H10l-4 4v-4H4z")],
-            Icon::Spotlight => &[SoftRect(3.0, 3.0, 18.0, 18.0, 2.0), Circle(12.0, 12.0, 5.0)],
+            // Everything dimmed except a clear circle.
+            Icon::Spotlight => &[
+                Spot(2.5, 4.0, 19.0, 16.0, 13.0, 12.0, 5.0),
+                Circle(13.0, 12.0, 5.0),
+            ],
             Icon::Ocr => &[Path("M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3M8 9h8M12 9v7")],
             Icon::Pin => &[Path("M9 4h6l-1 6 3 3H7l3-3zM12 13v7")],
             Icon::Save => &[Path("M5 4h11l3 3v13H5z M8 4v5h7V4 M8 20v-6h8v6")],
@@ -1022,9 +1086,11 @@ mod icons {
                 Path("M8.5 12l2.5 2.5 4.5-5"),
             ],
             Icon::ChevronDown => &[Path("M6 9l6 6 6-6")],
+            // Two separate regions and a plus.
             Icon::Regions => &[
-                Rect(3.0, 4.0, 10.0, 8.0, 1.5),
-                Rect(11.0, 12.0, 10.0, 8.0, 1.5),
+                Rect(3.0, 5.0, 9.0, 7.0, 1.5),
+                Rect(12.0, 14.0, 9.0, 7.0, 1.5),
+                Path("M18 3v6M15 6h6"),
             ],
             Icon::Eyedropper => &[
                 Path("M13 8l3 3-8 8H5v-3z"),
@@ -1051,15 +1117,27 @@ mod icons {
                 FillRect(17.5, 14.0, 2.5, 2.5, 0.0),
                 FillRect(14.0, 17.5, 2.5, 2.5, 0.0),
             ],
+            // Text lines, the middle one highlighted, and an I-beam beside them.
             Icon::SelectText => &[
-                Path("M4 7h9M4 12h6M4 17h9"),
-                SoftRect(11.5, 9.5, 9.0, 5.0, 1.0),
-                Path("M16 4v16M14 4h4M14 20h4"),
+                Path("M3 6h11M3 18h8"),
+                Wash(2.0, 9.0, 13.5, 6.0, 1.5),
+                Path("M4.5 12h8.5"),
+                Path("M19 4.5v15M17 4.5h4M17 19.5h4"),
             ],
+            // A picture card (hills and a sun) on a backdrop.
             Icon::Frame => &[
-                SoftRect(3.0, 3.0, 18.0, 18.0, 3.0),
-                Rect(7.5, 7.5, 9.0, 9.0, 1.5),
+                Wash(2.0, 3.0, 20.0, 18.0, 3.5),
+                Rect(6.0, 7.0, 12.0, 10.0, 1.5),
+                Path("M7.5 15.5l3-3 2.5 2.5 1.5-1.5 2 2"),
+                Circle(14.5, 10.0, 0.9),
             ],
+            Icon::More => &[
+                FillRect(4.5, 10.5, 3.0, 3.0, 1.5),
+                FillRect(10.5, 10.5, 3.0, 3.0, 1.5),
+                FillRect(16.5, 10.5, 3.0, 3.0, 1.5),
+            ],
+            Icon::Scroll => &[Path("M6 5l6 6 6-6M6 13l6 6 6-6")],
+            Icon::Record => &[Circle(12.0, 12.0, 8.0), FillRect(8.5, 8.5, 7.0, 7.0, 3.5)],
             Icon::OpenWindow => &[
                 Path(
                     "M11 4H5.5A2.5 2.5 0 0 0 3 6.5V18.5A2.5 2.5 0 0 0 5.5 21H17.5A2.5 2.5 0 0 0 20 18.5V13",
@@ -1137,11 +1215,73 @@ mod icons {
                         color,
                     );
                 }
-                SoftRect(x, y, w, h, r) => {
+
+                Wash(x, y, w, h, r) => {
                     let rr = Rect::from_min_max(t(x, y), t(x + w, y + h));
                     let radius = CornerRadius::same((r * scale).round().clamp(0.0, 255.0) as u8);
-                    painter.rect_filled(rr, radius, color.gamma_multiply(0.25));
-                    painter.rect_stroke(rr, radius, stroke, StrokeKind::Middle);
+                    painter.rect_filled(rr, radius, color.gamma_multiply(0.32));
+                }
+                Spot(x, y, w, h, cx, cy, r) => {
+                    let fill = color.gamma_multiply(0.45);
+                    let c = t(cx, cy);
+                    let rr = Rect::from_min_max(t(x, y), t(x + w, y + h));
+                    // Rays from the hole's centre: each pairs a point on the circle with
+                    // where it meets the rect, so the band between them covers the rect
+                    // minus the hole. The corners are rays of their own, so none is cut.
+                    let mut angles: Vec<f32> = (0..64)
+                        .map(|i| i as f32 / 64.0 * std::f32::consts::TAU)
+                        .collect();
+                    for p in [
+                        rr.left_top(),
+                        rr.right_top(),
+                        rr.right_bottom(),
+                        rr.left_bottom(),
+                    ] {
+                        angles.push(
+                            (p.y - c.y)
+                                .atan2(p.x - c.x)
+                                .rem_euclid(std::f32::consts::TAU),
+                        );
+                    }
+                    angles.sort_by(f32::total_cmp);
+                    let mut mesh = Mesh::default();
+                    let uv = egui::epaint::WHITE_UV;
+                    for a in &angles {
+                        let d = vec2(a.cos(), a.sin());
+                        let tx = if d.x > 0.0 {
+                            (rr.right() - c.x) / d.x
+                        } else if d.x < 0.0 {
+                            (rr.left() - c.x) / d.x
+                        } else {
+                            f32::INFINITY
+                        };
+                        let ty = if d.y > 0.0 {
+                            (rr.bottom() - c.y) / d.y
+                        } else if d.y < 0.0 {
+                            (rr.top() - c.y) / d.y
+                        } else {
+                            f32::INFINITY
+                        };
+                        let inner = c + d * (r * scale);
+                        let outer = c + d * tx.min(ty);
+                        mesh.vertices.push(Vertex {
+                            pos: inner,
+                            uv,
+                            color: fill,
+                        });
+                        mesh.vertices.push(Vertex {
+                            pos: outer,
+                            uv,
+                            color: fill,
+                        });
+                    }
+                    let n = angles.len() as u32;
+                    for i in 0..n {
+                        let (a, b) = (2 * i, 2 * ((i + 1) % n));
+                        mesh.indices
+                            .extend_from_slice(&[a, a + 1, b + 1, a, b + 1, b]);
+                    }
+                    painter.add(Shape::mesh(mesh));
                 }
                 DashCircle(cx, cy, r) => {
                     let pts: Vec<Pos2> = (0..=64)

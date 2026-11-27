@@ -209,18 +209,18 @@ pub fn sheet(mode: SheetFor) -> Sheet {
         (EYEDROPPER.label.to_string(), tr!("overlay.keys.pick_color")),
         ("[  ]".to_string(), tr!("overlay.keys.thinner_thicker")),
         (UNDO.label.to_string(), tr!("overlay.keys.undo")),
-        (REDO.label.to_string(), tr!("overlay.keys.redo")),
         (
-            format!("Ctrl+Shift+{}", UNDO.key.name()),
-            tr!("overlay.keys.redo_short"),
+            tr!(
+                "overlay.keys.k.either",
+                a = REDO.label,
+                b = format!("Ctrl+Shift+{}", UNDO.key.name())
+            ),
+            tr!("overlay.keys.redo"),
         ),
+        // One row for Shift while drawing: it constrains shapes and flips the highlighter.
         (
             tr!("overlay.keys.k.shift_drag").to_string(),
-            tr!("overlay.keys.straight"),
-        ),
-        (
-            tr!("overlay.keys.k.shift_drag").to_string(),
-            tr!("overlay.keys.highlight_mode"),
+            tr!("overlay.keys.straight_or_mode"),
         ),
         (
             tr!("overlay.keys.k.alt_drag").to_string(),
@@ -511,16 +511,22 @@ mod tests {
         ] {
             assert!(has(k), "{k} missing from the cheat sheet");
         }
-        assert!(
-            s[2].1
-                .iter()
-                .any(|(k, v)| k == "Shift+Drag" && v.contains("Square"))
-        );
-        assert!(
-            s[2].1
-                .iter()
-                .any(|(k, v)| k == "Shift+Drag" && v.contains("Highlighter"))
-        );
+        // Shift while drawing: one row that names both meanings.
+        let shift: Vec<&str> = s[2]
+            .1
+            .iter()
+            .filter(|(k, _)| k == "Shift+Drag")
+            .map(|(_, v)| *v)
+            .collect();
+        assert_eq!(shift.len(), 1, "{shift:?}");
+        assert!(shift[0].contains("Shape") && shift[0].contains("Highlighter"));
+        // Redo: one row with both chords.
+        let redo: Vec<&String> = rows
+            .iter()
+            .filter(|(k, _)| k.contains(REDO.label))
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(redo, [&"Ctrl+Y or Ctrl+Shift+Z".to_string()]);
     }
 
     #[test]
@@ -547,7 +553,7 @@ mod tests {
         assert!(alt.iter().any(|a| a.contains("Snapped Region")));
         // Undo and redo work while typing on the image too.
         assert!(what(UNDO.label)[0].contains("Typing"));
-        assert!(what(REDO.label)[0].contains("Typing"));
+        assert!(what("Ctrl+Y or Ctrl+Shift+Z")[0].contains("Typing"));
     }
 
     #[test]

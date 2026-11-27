@@ -31,9 +31,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "overlay.tip.beautify" => "Embellecer ({key})",
         "overlay.tip.beautify_on" => "Embellecer ({key}) \u{b7} Activado",
         "overlay.tip.copy_text" => "Copiar texto ({key})",
-        "overlay.tip.copy_text_no_ocr" => {
-            "Copiar texto requiere un idioma con reconocimiento de texto en Windows"
-        }
+        "overlay.tip.copy_text_no_ocr" => "Copiar texto (requiere idioma de OCR)",
         "overlay.tip.pin" => "Fijar en pantalla ({key})",
         "overlay.tip.save_as" => "Guardar como ({key})",
         "overlay.tip.save" => "Guardar ({key})",
@@ -161,6 +159,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "overlay.hint.pick_region" => "Elegir región",
         "overlay.hint.remove_region" => "Quitar región",
         "overlay.hint.nudge" => "Mover un poco",
+        "overlay.hint.adjust_region" => "Ajustar región",
         // Hint bar notices.
         "overlay.notice.discard_prompt" => "Presiona Esc otra vez para descartar",
         "overlay.notice.pick_from_image" => "Toma un color de la imagen",
@@ -235,9 +234,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "overlay.keys.thinner_thicker" => "Más delgado o más grueso",
         "overlay.keys.undo" => "Deshacer (también al escribir)",
         "overlay.keys.redo" => "Rehacer (también al escribir)",
-        "overlay.keys.redo_short" => "Rehacer",
-        "overlay.keys.straight" => "Línea recta, cuadrado o círculo",
-        "overlay.keys.highlight_mode" => "Otro modo del resaltador",
+        "overlay.keys.straight_or_mode" => "Restringir la forma o cambiar el modo del resaltador",
         "overlay.keys.no_snap" => "Dibujar, mover o cambiar el tamaño sin ajuste",
         "overlay.keys.delete_shapes" => "Eliminar las formas seleccionadas",
         "overlay.keys.edit_text" => "Editar texto",
@@ -298,8 +295,8 @@ pub fn get(key: &str) -> Option<&'static str> {
             "{rows} filas \u{d7} {cols} columnas, separadas por tabulaciones"
         }
         "overlay.scan.no_columns" => "No se encontraron columnas",
-        "overlay.scan.no_codes" => "No se encontraron códigos.",
-        "overlay.scan.no_text" => "No se encontró texto.",
+        "overlay.scan.no_codes" => "No se encontraron códigos",
+        "overlay.scan.no_text" => "No se encontró texto",
         "overlay.scan.no_ocr" => "Requiere un idioma con reconocimiento de texto en Windows.",
         "overlay.scan.ocr_failed" => {
             "No se pudo leer el texto. Prueba con una selección más grande."
@@ -308,9 +305,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "overlay.scan.read_failed" => "No se pudo leer esta imagen",
         // Find Sensitive Info panel.
         "overlay.redact.tip" => "Buscar información sensible ({key})",
-        "overlay.redact.no_ocr" => {
-            "Buscar información sensible requiere un idioma con reconocimiento de texto en Windows"
-        }
+        "overlay.redact.no_ocr" => "Buscar información sensible (requiere idioma de OCR)",
         "overlay.redact.finding" => "Buscando información sensible\u{2026}",
         "overlay.redact.none_found" => "No se encontró información sensible",
         "overlay.redact.found_one" => "1 elemento encontrado",
@@ -342,11 +337,37 @@ pub fn get(key: &str) -> Option<&'static str> {
         "overlay.select_text.reading" => "Leyendo texto\u{2026}",
         "overlay.select_text.none" => "No se encontró texto",
         "overlay.select_text.failed" => "No se pudo leer el texto",
-        "overlay.select_text.no_ocr" => "Requiere un idioma con reconocimiento de texto en Windows",
+        "overlay.select_text.no_ocr" => "Seleccionar texto (requiere idioma de OCR)",
         "overlay.keys.select_all_text" => {
             "Seleccionar todo el texto (herramienta Seleccionar texto)"
         }
         "overlay.keys.free_resize" => "Ampliar una región ajustada más allá de su ventana",
+        "overlay.ocr.add_language" => "Añadir idioma",
+        "overlay.notice.language_settings" => "Configuración de idioma abierta",
+        "overlay.notice.pick_window" => "Haz clic en una ventana",
+        "overlay.mode.region" => "Región",
+        "overlay.mode.window" => "Ventana",
+        "overlay.mode.fullscreen" => "Pantalla completa",
+        "overlay.mode.scrolling" => "Desplazamiento",
+        "overlay.mode.record" => "Grabar",
+        "overlay.mode.gif" => "GIF",
+        "overlay.mode.copy_text" => "Copiar texto",
+        "overlay.mode.tip.region" => "Captura de región",
+        "overlay.mode.tip.window" => "Captura de ventana",
+        "overlay.mode.tip.fullscreen" => "Captura de pantalla completa",
+        "overlay.mode.tip.scrolling" => "Captura con desplazamiento",
+        "overlay.mode.tip.record" => "Grabar MP4",
+        "overlay.mode.tip.gif" => "Grabar GIF",
+        "overlay.mode.tip.copy_text" => "Copiar texto (OCR)",
+        "overlay.mode.tip_key" => "{name} ({key})",
+        "overlay.mode.a11y" => "Modo de captura",
+        "overlay.tip.more" => "Más",
+        "overlay.action.scroll_area" => "Captura con desplazamiento de esta área",
+        "overlay.action.record_area" => "Grabar esta área",
+        "overlay.a11y.color" => "Color, {hex}",
+        "overlay.a11y.color_n" => "Color {n}, {hex}",
+        "overlay.a11y.stroke_width" => "Grosor del trazo, {n} px",
+        "overlay.a11y.finding" => "{kind}, {preview}",
         _ => return None,
     })
 }

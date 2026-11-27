@@ -10,7 +10,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.action.region" => "Región",
         "shell.action.window" => "Ventana",
         "shell.action.fullscreen" => "Pantalla completa",
-        "shell.action.scrolling" => "Con desplazamiento",
+        "shell.action.scrolling" => "Captura con desplazamiento",
         "shell.action.ocr" => "Copiar texto (OCR)",
         "shell.action.repeat_last" => "Repetir la última región",
         "shell.action.delayed_region" => "Región con retraso",

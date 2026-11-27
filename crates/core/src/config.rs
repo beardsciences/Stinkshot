@@ -86,12 +86,24 @@ pub struct Capture {
     pub freeze_screen: bool,
     pub snap_to_elements: bool,
     pub show_loupe: bool,
+    /// The region overlay's hint bar lists keys (status text shows either way).
+    pub show_key_hints: bool,
+    /// Window captures keep the real Windows 11 corners (transparent). No settings row since
+    /// Nov 2026: it is how the window looks, so it stays on; kept so a file can turn it off.
     pub window_rounded_corners: bool,
-    pub window_shadow: bool,
-    pub window_padding: bool,
-    pub window_padding_px: u32,
-    /// Hex color for the padded background frame.
-    pub window_padding_color: String,
+    /// Window captures get the Beautify frame (`[editor.beautify]`).
+    pub beautify_window: bool,
+    /// Read only to migrate files from before `beautify_window` (Nov 2026): the old drop
+    /// shadow and padded background frame of window captures. Never written; `normalize`
+    /// folds them into `beautify_window` and `[editor.beautify]`.
+    #[serde(skip_serializing)]
+    pub window_shadow: Option<bool>,
+    #[serde(skip_serializing)]
+    pub window_padding: Option<bool>,
+    #[serde(skip_serializing)]
+    pub window_padding_px: Option<u32>,
+    #[serde(skip_serializing)]
+    pub window_padding_color: Option<String>,
     pub format: ImageFormat,
     pub jpeg_quality: u8,
     /// See `naming::file_name` for tokens.
@@ -148,6 +160,9 @@ pub struct Editor {
     pub picker_recent: Vec<String>,
     /// Beautify frame for sharing (applied at export when enabled).
     pub beautify: crate::beautify::Beautify,
+    /// The editor tool picked last (a tool key like "arrow"; empty = Select). The editor
+    /// opens with it, and the region overlay switches to it once a region is selected.
+    pub last_tool: String,
 }
 
 /// A tool's remembered color (hex) and stroke width.
@@ -281,11 +296,13 @@ impl Default for Capture {
             freeze_screen: true,
             snap_to_elements: true,
             show_loupe: true,
+            show_key_hints: true,
             window_rounded_corners: true,
-            window_shadow: true,
-            window_padding: false,
-            window_padding_px: 48,
-            window_padding_color: "#5b7fa8".into(),
+            beautify_window: false,
+            window_shadow: None,
+            window_padding: None,
+            window_padding_px: None,
+            window_padding_color: None,
             format: ImageFormat::Png,
             jpeg_quality: 90,
             filename_pattern: "Stinkshot_{yyyy}-{MM}-{dd}_{HH}-{mm}-{ss}".into(),
@@ -322,6 +339,7 @@ impl Default for Editor {
             picker_format: "hex".into(),
             picker_recent: Vec::new(),
             beautify: Default::default(),
+            last_tool: String::new(),
         }
     }
 }
@@ -536,8 +554,7 @@ impl Config {
     /// Clamp values that would break callers (hand-edited files).
     fn normalize(&mut self) {
         self.capture.jpeg_quality = self.capture.jpeg_quality.clamp(1, 100);
-        // The settings slider stops at 200; a huge hand-edited value would exhaust memory.
-        self.capture.window_padding_px = self.capture.window_padding_px.min(1024);
+        self.migrate_window_frame();
         // Empty, or the untouched default from before the "Stinkshot" spelling (Nov 2026):
         // both become the current default. A customized pattern is left alone.
         if self.capture.filename_pattern.trim().is_empty()
@@ -563,6 +580,40 @@ impl Config {
         if !(self.history.max_gb.is_finite() && self.history.max_gb >= 0.0) {
             self.history.max_gb = 0.0;
         }
+    }
+    /// Files from before `capture.beautify_window`: a padded background frame becomes
+    /// Beautify Window Captures. Its padding, color, shadow and corners become the Beautify
+    /// defaults only while those are untouched (the editor may already use its own). A
+    /// shadow without padding was no frame, so it maps to off. The old keys are dropped.
+    fn migrate_window_frame(&mut self) {
+        let c = &mut self.capture;
+        let (shadow, padding, px, color) = (
+            c.window_shadow.take(),
+            c.window_padding.take(),
+            c.window_padding_px.take(),
+            c.window_padding_color.take(),
+        );
+        if padding != Some(true) {
+            return;
+        }
+        c.beautify_window = true;
+        let b = &mut self.editor.beautify;
+        let untouched = crate::beautify::Beautify {
+            enabled: false,
+            ..b.clone()
+        } == crate::beautify::Beautify::default();
+        if !untouched {
+            return;
+        }
+        // The old defaults: 48 px of #5b7fa8.
+        b.padding = px.unwrap_or(48).min(256);
+        b.background = crate::beautify::BackgroundKind::Solid;
+        b.color = color
+            .filter(|h| parse_hex_color(h).is_some())
+            .unwrap_or_else(|| "#5b7fa8".into());
+        b.shadow = shadow.unwrap_or(true);
+        // The old frame kept the window's own 8 px corners.
+        b.corner_radius = if c.window_rounded_corners { 8.0 } else { 0.0 };
     }
     /// Atomic write (temp + rename). After a `load` that had to leave the file as it was
     /// (see `UNREAD`), the first save keeps a copy of it and fails when it cannot.
@@ -934,7 +985,7 @@ after_region = \"window\"
             &p,
             "[capture]
 jpeg_quality = \"high\"
-window_padding_px = 7
+delay_seconds = 7
 last_region = { x = -1920, y = 10, w = 800, h = 600 }
              [history]
 keep_days = 30
@@ -945,7 +996,7 @@ max_gb = \"lots\"
         assert!(Config::load_from(&p).is_err());
         let (cfg, dropped) = Config::salvage(&p).unwrap();
         assert_eq!(dropped, ["capture.jpeg_quality", "history.max_gb"]);
-        assert_eq!(cfg.capture.window_padding_px, 7);
+        assert_eq!(cfg.capture.delay_seconds, 7);
         // A table-valued setting next to the bad one is kept whole.
         assert_eq!(
             cfg.capture.last_region,
@@ -994,6 +1045,73 @@ max_gb = \"lots\"
             "the real settings"
         );
         keep_unread_copy(&d.join("absent.toml")).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn old_window_frame_settings_migrate_to_beautify() {
+        let d = tmp("winframe");
+        let p = d.join("config.toml");
+        // The padded frame on: Beautify Window Captures, with the old look as the defaults.
+        std::fs::write(
+            &p,
+            "[capture]\nwindow_rounded_corners = true\nwindow_shadow = false\nwindow_padding = true\nwindow_padding_px = 900\nwindow_padding_color = \"#112233\"\n",
+        )
+        .unwrap();
+        let cfg = Config::load_from(&p).unwrap();
+        assert!(cfg.capture.beautify_window);
+        let b = &cfg.editor.beautify;
+        assert_eq!(b.padding, 256);
+        assert_eq!(b.background, crate::beautify::BackgroundKind::Solid);
+        assert_eq!(b.color, "#112233");
+        assert!(!b.shadow);
+        assert_eq!(b.corner_radius, 8.0);
+        assert!(!b.enabled, "the editor's Apply on Export is its own");
+        // The old keys are gone once saved.
+        cfg.save_to(&p).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(!text.contains("window_padding") && !text.contains("window_shadow"));
+        assert_eq!(Config::load_from(&p).unwrap(), cfg);
+
+        // A customized Beautify is kept; a bad color falls back to the old default.
+        std::fs::write(
+            &p,
+            "[capture]\nwindow_padding = true\nwindow_padding_color = \"nope\"\n[editor.beautify]\npadding = 10\n",
+        )
+        .unwrap();
+        let cfg = Config::load_from(&p).unwrap();
+        assert!(cfg.capture.beautify_window);
+        assert_eq!(cfg.editor.beautify.padding, 10);
+        assert_eq!(
+            cfg.editor.beautify.background,
+            crate::beautify::Beautify::default().background
+        );
+
+        // Shadow only (the old default) or nothing at all: no frame.
+        for text in [
+            "[capture]\nwindow_shadow = true\nwindow_padding = false\n",
+            "[capture]\nwindow_padding_px = \"wide\"\n",
+            "",
+        ] {
+            std::fs::write(&p, text).unwrap();
+            let (cfg, _) = Config::load_or_repair(&p);
+            assert!(!cfg.capture.beautify_window, "{text}");
+            assert_eq!(cfg.editor.beautify, crate::beautify::Beautify::default());
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn last_tool_and_key_hints_round_trip() {
+        let d = tmp("lasttool");
+        let p = d.join("config.toml");
+        let mut cfg = Config::default();
+        assert!(cfg.capture.show_key_hints);
+        assert!(cfg.editor.last_tool.is_empty());
+        cfg.editor.last_tool = "arrow".into();
+        cfg.capture.show_key_hints = false;
+        cfg.save_to(&p).unwrap();
+        assert_eq!(Config::load_from(&p).unwrap(), cfg);
         let _ = std::fs::remove_dir_all(&d);
     }
 

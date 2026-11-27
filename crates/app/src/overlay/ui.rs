@@ -18,6 +18,90 @@ use crate::theme::{self, Icon, Palette};
 pub enum Popup {
     Color,
     Width,
+    /// The action bar's More menu (Scroll Capture This Area, Record This Area).
+    More,
+}
+
+/// The capture mode switcher at the top before a region is selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureMode {
+    Region,
+    Window,
+    FullScreen,
+    Scrolling,
+    Record,
+    Gif,
+    CopyText,
+}
+
+impl CaptureMode {
+    pub const ALL: [CaptureMode; 7] = [
+        CaptureMode::Region,
+        CaptureMode::Window,
+        CaptureMode::FullScreen,
+        CaptureMode::Scrolling,
+        CaptureMode::Record,
+        CaptureMode::Gif,
+        CaptureMode::CopyText,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CaptureMode::Region => tr!("overlay.mode.region"),
+            CaptureMode::Window => tr!("overlay.mode.window"),
+            CaptureMode::FullScreen => tr!("overlay.mode.fullscreen"),
+            CaptureMode::Scrolling => tr!("overlay.mode.scrolling"),
+            CaptureMode::Record => tr!("overlay.mode.record"),
+            CaptureMode::Gif => tr!("overlay.mode.gif"),
+            CaptureMode::CopyText => tr!("overlay.mode.copy_text"),
+        }
+    }
+
+    /// The full name, for the tooltip.
+    pub fn name(self) -> &'static str {
+        match self {
+            CaptureMode::Region => tr!("overlay.mode.tip.region"),
+            CaptureMode::Window => tr!("overlay.mode.tip.window"),
+            CaptureMode::FullScreen => tr!("overlay.mode.tip.fullscreen"),
+            CaptureMode::Scrolling => tr!("overlay.mode.tip.scrolling"),
+            CaptureMode::Record => tr!("overlay.mode.tip.record"),
+            CaptureMode::Gif => tr!("overlay.mode.tip.gif"),
+            CaptureMode::CopyText => tr!("overlay.mode.tip.copy_text"),
+        }
+    }
+
+    /// The mode's global hotkey, in config form ("Control+Alt+KeyS"; empty = none).
+    pub fn hotkey(self, h: &stinkshot_core::config::Hotkeys) -> &str {
+        match self {
+            CaptureMode::Region => &h.region,
+            CaptureMode::Window => &h.window,
+            CaptureMode::FullScreen => &h.fullscreen,
+            CaptureMode::Scrolling => &h.scrolling,
+            CaptureMode::Record => &h.record_mp4,
+            CaptureMode::Gif => &h.record_gif,
+            CaptureMode::CopyText => &h.ocr,
+        }
+    }
+
+    /// Tooltip: the name and the hotkey that starts this mode directly.
+    pub fn tip(self, hotkey: &str) -> String {
+        let key = crate::hotkeys::display(hotkey);
+        if key.is_empty() {
+            self.name().to_string()
+        } else {
+            tr!("overlay.mode.tip_key", name = self.name(), key = key)
+        }
+    }
+}
+
+/// What the mode strip shows.
+#[derive(Clone, Debug)]
+pub struct ModeStrip {
+    pub active: CaptureMode,
+    /// An OCR language is installed (Copy Text needs one).
+    pub ocr: bool,
+    /// Tooltip per mode, in `CaptureMode::ALL` order.
+    pub tips: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -58,6 +142,10 @@ pub enum UiAction {
     ToggleAddRegions,
     /// Edit in Window: hand the capture to an Editor Window.
     EditInWindow,
+    /// The mode strip before a region is selected.
+    Mode(CaptureMode),
+    /// More menu: scroll-capture or record the selected region.
+    RegionTo(crate::state::RegionPurpose),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -235,14 +323,16 @@ pub fn tool_bar(
                     separator(ui, pal);
 
                     // Color swatch.
-                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+                    let hex =
+                        super::hover::hex_string([info.color[0], info.color[1], info.color[2]]);
+                    let (r, resp) = theme::widgets::swatch_button(
+                        ui,
+                        Vec2::splat(34.0),
+                        &tr!("overlay.a11y.color", hex = hex),
+                        None,
+                    );
                     let resp = resp.on_hover_text(tr!("overlay.color"));
                     color_btn = r;
-                    ui.painter().rect_filled(
-                        r,
-                        6.0,
-                        theme::subtle_fill(dark, u8::from(resp.hovered())),
-                    );
                     let c = r.center();
                     // Design: 18 px swatch, 2 px gap, 1.5 px ring in the ink colour.
                     ui.painter().circle_filled(
@@ -268,18 +358,23 @@ pub fn tool_bar(
                     }
 
                     // Stroke width: painted like the icon buttons so hover/press match.
-                    let (wr, wb) = ui.allocate_exact_size(Vec2::new(46.0, 34.0), Sense::click());
-                    let level = if wb.is_pointer_button_down_on() {
-                        2
+                    let width_px = info.width.round() as i32;
+                    let (wr, wb, hover) = theme::widgets::small_button(
+                        ui,
+                        Vec2::new(46.0, 34.0),
+                        &tr!("overlay.a11y.stroke_width", n = width_px),
+                        None,
+                    );
+                    let fill = if wb.is_pointer_button_down_on() {
+                        theme::subtle_fill(dark, 2)
                     } else {
-                        u8::from(wb.hovered())
+                        theme::subtle_fill(dark, 1).gamma_multiply(hover)
                     };
-                    ui.painter()
-                        .rect_filled(wr, 6.0, theme::subtle_fill(dark, level));
+                    ui.painter().rect_filled(wr, 6.0, fill);
                     ui.painter().text(
                         wr.center(),
                         Align2::CENTER_CENTER,
-                        tr!("overlay.px", n = info.width.round() as i32),
+                        tr!("overlay.px", n = width_px),
                         egui::FontId::proportional(12.0),
                         pal.text,
                     );
@@ -332,6 +427,17 @@ pub struct ActionBarState {
     pub edit_window: Option<bool>,
     /// Re-editing a history item: Save writes back to it, plus Save as Copy and Save As.
     pub editing: bool,
+    /// The More menu (scroll-capture or record this region): screen overlay only.
+    pub more: bool,
+    /// The More menu is open.
+    pub more_open: bool,
+}
+
+/// Where the action bar and its More button were drawn.
+#[derive(Clone, Copy, Debug)]
+pub struct ActionBarLayout {
+    pub rect: Rect,
+    pub more_btn: Rect,
 }
 
 /// Action bar: Add Regions (screen overlay), Find Sensitive Info, Codes and Text, Beautify,
@@ -343,7 +449,8 @@ pub fn action_bar(
     st: ActionBarState,
     lifted: bool,
     out: &mut Vec<UiAction>,
-) -> Rect {
+) -> ActionBarLayout {
+    let mut more_btn = Rect::NOTHING;
     let ActionBarState {
         ocr,
         smart_open,
@@ -370,13 +477,11 @@ pub fn action_bar(
                     {
                         out.push(UiAction::ToggleAddRegions);
                     }
+                    // Enabled without OCR too: the panel then explains and offers Add Language.
                     let smart_tip = super::smart_redact::button_tip(ocr);
-                    let r = ui
-                        .add_enabled_ui(ocr, |ui| {
-                            theme::widgets::icon_button(ui, Icon::Shield, &smart_tip, smart_open)
-                        })
-                        .inner;
-                    if r.on_disabled_hover_text(&smart_tip).clicked() {
+                    if theme::widgets::icon_button(ui, Icon::Shield, &smart_tip, smart_open)
+                        .clicked()
+                    {
                         out.push(UiAction::FindSensitive);
                     }
                     let scan_tip = tr!("overlay.tip.scan", key = super::keys::SCAN.label);
@@ -433,6 +538,18 @@ pub fn action_bar(
                             out.push(UiAction::EditInWindow);
                         }
                     }
+                    if st.more {
+                        let r = theme::widgets::icon_button(
+                            ui,
+                            Icon::More,
+                            tr!("overlay.tip.more"),
+                            st.more_open,
+                        );
+                        more_btn = r.rect;
+                        if r.clicked() {
+                            out.push(UiAction::TogglePopup(Popup::More));
+                        }
+                    }
                     if theme::widgets::icon_button(
                         ui,
                         Icon::Close,
@@ -457,7 +574,82 @@ pub fn action_bar(
                 });
             });
         });
-    resp.response.rect
+    ActionBarLayout {
+        rect: resp.response.rect,
+        more_btn,
+    }
+}
+
+/// The action bar's More menu: actions that reuse the selected region.
+pub fn more_popup(
+    ctx: &Context,
+    anchor: Rect,
+    screen: Rect,
+    pal: &Palette,
+    out: &mut Vec<UiAction>,
+) {
+    use crate::state::RegionPurpose;
+    let rows = [
+        (
+            Icon::Scroll,
+            tr!("overlay.action.scroll_area"),
+            RegionPurpose::Scrolling,
+        ),
+        (
+            Icon::Record,
+            tr!("overlay.action.record_area"),
+            RegionPurpose::RecordMp4,
+        ),
+    ];
+    let font = FontId::proportional(13.0);
+    let text_w = rows
+        .iter()
+        .map(|(_, t, _)| {
+            ctx.fonts_mut(|f| {
+                f.layout_no_wrap(t.to_string(), font.clone(), pal.text)
+                    .size()
+                    .x
+            })
+        })
+        .fold(0.0_f32, f32::max);
+    let w = (text_w + 52.0).ceil();
+    popup_area(
+        ctx,
+        "stinkshot-ov-more",
+        anchor,
+        screen,
+        Vec2::new(w, 2.0 * 34.0),
+        pal,
+        |ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
+            for (icon, text, purpose) in rows {
+                let (dark, _) = theme::current(ui.ctx());
+                let (r, resp, hover) =
+                    theme::widgets::small_button(ui, Vec2::new(w, 32.0), text, None);
+                let fill = if resp.is_pointer_button_down_on() {
+                    theme::subtle_fill(dark, 2)
+                } else {
+                    theme::subtle_fill(dark, 1).gamma_multiply(hover)
+                };
+                ui.painter().rect_filled(r, 6.0, fill);
+                let icon_r = Rect::from_center_size(
+                    Pos2::new(r.left() + 18.0, r.center().y),
+                    Vec2::splat(16.0),
+                );
+                theme::widgets::paint_icon(ui.painter(), icon_r, icon, pal.text);
+                ui.painter().text(
+                    Pos2::new(r.left() + 36.0, r.center().y),
+                    Align2::LEFT_CENTER,
+                    text,
+                    font.clone(),
+                    pal.text,
+                );
+                if resp.clicked() {
+                    out.push(UiAction::RegionTo(purpose));
+                }
+            }
+        },
+    );
 }
 
 /// Re-editing a history item: Save (back to the item), Save as Copy, Save As.
@@ -519,23 +711,19 @@ fn popup_area(
         });
 }
 
-/// One round swatch button (palette and recent colors).
+/// One round swatch button (palette and recent colors). `name` is what a screen reader
+/// says ("Color 2, #FF5A52").
 fn swatch(
     ui: &mut egui::Ui,
     c: [u8; 4],
     current: [u8; 4],
-    tip: String,
+    (tip, name): (String, String),
     pal: &Palette,
     out: &mut Vec<UiAction>,
 ) {
-    let (r, resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+    let (r, resp) =
+        theme::widgets::swatch_button(ui, Vec2::splat(34.0), &name, Some(c[..3] == current[..3]));
     let resp = resp.on_hover_text(tip);
-    if resp.hovered() {
-        let (dark, _) = theme::current(ui.ctx());
-        ui.painter()
-            .rect_filled(r, 6.0, theme::subtle_fill(dark, 1));
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
     ui.painter()
         .circle_filled(r.center(), 9.0, color32([c[0], c[1], c[2], 255]));
     if c[..3] == current[..3] {
@@ -574,7 +762,12 @@ pub fn color_popup(
             ui.spacing_mut().item_spacing = Vec2::new(2.0, 4.0);
             ui.horizontal(|ui| {
                 for (i, c) in palette.iter().take(8).enumerate() {
-                    swatch(ui, *c, current, tr!("overlay.color.n", n = i + 1), pal, out);
+                    let hex = super::hover::hex_string([c[0], c[1], c[2]]);
+                    let labels = (
+                        tr!("overlay.color.n", n = i + 1),
+                        tr!("overlay.a11y.color_n", n = i + 1, hex = hex),
+                    );
+                    swatch(ui, *c, current, labels, pal, out);
                 }
             });
             if !recent.is_empty() {
@@ -589,14 +782,8 @@ pub fn color_popup(
                     );
                     for c in recent {
                         let hex = super::hover::hex_string([c[0], c[1], c[2]]);
-                        swatch(
-                            ui,
-                            *c,
-                            current,
-                            tr!("overlay.color.recent_hex", hex = hex),
-                            pal,
-                            out,
-                        );
+                        let tip = tr!("overlay.color.recent_hex", hex = hex);
+                        swatch(ui, *c, current, (tip.clone(), tip), pal, out);
                     }
                 });
             }
@@ -631,10 +818,7 @@ fn opt_button(
 ) -> egui::Response {
     let (dark, accent) = theme::current(ui.ctx());
     let pal = theme::palette(dark);
-    let (r, resp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
-    let hover = ui
-        .ctx()
-        .animate_bool_with_time(resp.id.with("hover"), resp.hovered(), 0.1);
+    let (r, resp, hover) = theme::widgets::small_button(ui, Vec2::splat(30.0), tip, Some(selected));
     let bg = if selected {
         theme::accent_soft(accent, 56 + (24.0 * hover) as u8)
     } else if resp.is_pointer_button_down_on() {
@@ -657,9 +841,6 @@ fn opt_button(
         pal.text
     };
     glyph(ui.painter(), r.shrink(7.0), ink);
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
     resp.on_hover_text(tip)
 }
 
@@ -1029,16 +1210,15 @@ pub fn width_popup(
             ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
             ui.horizontal(|ui| {
                 for w in WIDTH_PRESETS {
-                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
-                    let resp = resp.on_hover_text(tr!("overlay.px", n = w as i32));
                     let sel = (w - current).abs() < 0.5;
+                    let name = tr!("overlay.a11y.stroke_width", n = w as i32);
+                    let (r, resp) =
+                        theme::widgets::swatch_button(ui, Vec2::splat(34.0), &name, Some(sel));
+                    let resp = resp.on_hover_text(tr!("overlay.px", n = w as i32));
                     let (dark, _) = theme::current(ui.ctx());
                     if sel {
                         ui.painter()
                             .rect_filled(r, 6.0, theme::accent_soft(accent, 56));
-                    } else if resp.hovered() {
-                        ui.painter()
-                            .rect_filled(r, 6.0, theme::subtle_fill(dark, 1));
                     }
                     ui.painter().circle_filled(
                         r.center(),
@@ -1204,30 +1384,68 @@ pub fn size_chips(
 /// A `hint_bar` key that shows the logo spinner instead of a key (a wait, like Reading Text).
 pub const LOADING: &str = "\u{1}";
 
-/// Top-center hint bar; `items` are (key, action) pairs with the key emphasised.
+/// How faint the hint bar's keys get while the pointer or the selection is near it.
+pub const HINT_FADED: f32 = 0.15;
+/// How near (points) the pointer or the selection must come to fade the hint bar.
+pub const HINT_NEAR: f32 = 48.0;
+
+/// Should the hint bar (last drawn at `bar`) fade? Yes while the selection comes within
+/// `HINT_NEAR` of it, or the pointer does. Only moving the pointer does not fade a bar that
+/// holds the mode strip, which the pointer may be heading for; dragging does.
+pub fn hint_should_fade(
+    bar: Rect,
+    pointer: Option<Pos2>,
+    selection: Option<Rect>,
+    dragging: bool,
+    has_strip: bool,
+) -> bool {
+    let near = bar.expand(HINT_NEAR);
+    let pointer_near = pointer.is_some_and(|p| near.contains(p)) && (dragging || !has_strip);
+    pointer_near || selection.is_some_and(|s| near.intersects(s))
+}
+
+/// Top-center hint bar; `items` are (key, action) pairs with the key emphasised. `strip`
+/// leads it with the capture mode switcher. `fade` (1 = solid, down to `HINT_FADED`) applies
+/// to the keys, and to the frame when nothing else is in it: status text (`leading`) and the
+/// strip stay readable. Returns the bar's rect.
+#[allow(clippy::too_many_arguments)]
 pub fn hint_bar(
     ctx: &Context,
     center_top: Pos2,
     leading: Option<&str>,
     items: &[(&str, &str)],
+    strip: Option<&ModeStrip>,
+    fade: f32,
     pal: &Palette,
     accent: Color32,
-) {
+    out: &mut Vec<UiAction>,
+) -> Rect {
+    let frame_alpha = if leading.is_some() || strip.is_some() {
+        1.0
+    } else {
+        fade
+    };
     Area::new(Id::unique("stinkshot-ov-hint"))
         .order(Order::Foreground)
         .fixed_pos(center_top)
         .pivot(Align2::CENTER_TOP)
-        .interactable(false)
+        .interactable(strip.is_some())
         .show(ctx, |ui| {
             Frame::NONE
-                .fill(pal.flyout.gamma_multiply(0.9))
-                .stroke(egui::Stroke::new(1.0, pal.stroke))
+                .fill(pal.flyout.gamma_multiply(0.9 * frame_alpha))
+                .stroke(egui::Stroke::new(
+                    1.0,
+                    pal.stroke.gamma_multiply(frame_alpha),
+                ))
                 .corner_radius(8)
                 .inner_margin(Margin::symmetric(12, 6))
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(14.0, 0.0);
                     ui.horizontal(|ui| {
                         let accent_fg = theme::accent_fg(accent, theme::current(ui.ctx()).0);
+                        if let Some(s) = strip {
+                            mode_strip(ui, s, pal, out);
+                        }
                         if let Some(l) = leading {
                             ui.label(
                                 RichText::new(l)
@@ -1245,14 +1463,82 @@ pub fn hint_bar(
                                     ui.label(
                                         RichText::new(*k)
                                             .font(theme::semibold(12.0))
-                                            .color(pal.text),
+                                            .color(pal.text.gamma_multiply(fade)),
                                     );
                                 }
-                                ui.label(RichText::new(*v).size(12.0).color(pal.text_secondary));
+                                ui.label(
+                                    RichText::new(*v)
+                                        .size(12.0)
+                                        .color(pal.text_secondary.gamma_multiply(fade)),
+                                );
                             });
                         }
                     });
                 });
+        })
+        .response
+        .rect
+}
+
+/// Segmented capture mode switcher: Region | Window | ... | Copy Text.
+fn mode_strip(ui: &mut egui::Ui, s: &ModeStrip, pal: &Palette, out: &mut Vec<UiAction>) {
+    let (dark, accent) = theme::current(ui.ctx());
+    let font = FontId::proportional(12.0);
+    Frame::NONE
+        .fill(theme::subtle_fill(dark, 1).gamma_multiply(0.7))
+        .corner_radius(6)
+        .inner_margin(Margin::same(2))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
+            ui.horizontal(|ui| {
+                for (i, mode) in CaptureMode::ALL.into_iter().enumerate() {
+                    let enabled = mode != CaptureMode::CopyText || s.ocr;
+                    let selected = s.active == mode;
+                    let galley = ui.painter().layout_no_wrap(
+                        mode.label().to_owned(),
+                        font.clone(),
+                        pal.text,
+                    );
+                    let size = Vec2::new(galley.size().x + 16.0, 22.0);
+                    let tip = if enabled {
+                        s.tips.get(i).cloned().unwrap_or_default()
+                    } else {
+                        tr!("overlay.tip.copy_text_no_ocr").to_string()
+                    };
+                    let resp = ui
+                        .add_enabled_ui(enabled, |ui| {
+                            let (r, resp, hover) =
+                                theme::widgets::small_button(ui, size, &tip, Some(selected));
+                            crate::a11y::role(&resp, egui::accesskit::Role::RadioButton);
+                            let bg = if selected {
+                                theme::accent_soft(accent, 70)
+                            } else if resp.is_pointer_button_down_on() {
+                                theme::subtle_fill(dark, 2)
+                            } else {
+                                theme::subtle_fill(dark, 1).gamma_multiply(hover)
+                            };
+                            ui.painter().rect_filled(r, 5.0, bg);
+                            let ink = if !enabled {
+                                pal.text_tertiary.gamma_multiply(0.7)
+                            } else if selected {
+                                theme::accent_fg(accent, dark)
+                            } else {
+                                pal.text_secondary.lerp_to_gamma(pal.text, hover)
+                            };
+                            ui.painter()
+                                .galley(r.center() - galley.size() / 2.0, galley, ink);
+                            resp
+                        })
+                        .inner;
+                    let clicked = resp
+                        .on_hover_text(&tip)
+                        .on_disabled_hover_text(&tip)
+                        .clicked();
+                    if clicked && !selected {
+                        out.push(UiAction::Mode(mode));
+                    }
+                }
+            });
         });
 }
 
@@ -1359,8 +1645,10 @@ pub struct SheetGroup {
 }
 
 const SHEET_KEY_GAP: f32 = 10.0;
-const SHEET_COL_GAP: f32 = 18.0;
-const SHEET_GROUP_GAP: f32 = 12.0;
+const SHEET_COL_GAP: f32 = 32.0;
+const SHEET_GROUP_GAP: f32 = 18.0;
+/// More columns than this read as a wall of text; short groups stack instead.
+const SHEET_MAX_COLS: usize = 4;
 const SHEET_ROW_H: f32 = 16.0;
 const SHEET_ROW_GAP: f32 = 5.0;
 const SHEET_TITLE_H: f32 = 18.0;
@@ -1415,14 +1703,14 @@ pub fn sheet_layout(groups: &[SheetGroup], max_w: f32) -> Vec<usize> {
         (w + SHEET_COL_GAP * cols.len().saturating_sub(1) as f32, h)
     };
     let all = split(u32::MAX);
-    if size(&all).0 <= max_w {
+    if all.len() <= SHEET_MAX_COLS && size(&all).0 <= max_w {
         return all;
     }
     let mut best: Option<(f32, Vec<usize>)> = None;
     for mask in 0..(1u32 << (n - 1).min(16)) {
         let cols = split(mask);
         let (w, h) = size(&cols);
-        if w > max_w {
+        if w > max_w || cols.len() > SHEET_MAX_COLS {
             continue;
         }
         let better = match &best {
@@ -1600,18 +1888,22 @@ pub fn busy_pill(ctx: &Context, center: Pos2, pal: &Palette) {
                 .corner_radius(8)
                 .inner_margin(Margin::symmetric(14, 8))
                 .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(tr!("overlay.busy.finishing"))
-                            .size(13.0)
-                            .color(pal.text),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        crate::logo_anim::spinner(ui, 16.0);
+                        ui.label(
+                            RichText::new(tr!("overlay.busy.finishing"))
+                                .size(13.0)
+                                .color(pal.text),
+                        );
+                    });
                 });
         });
 }
 
 #[cfg(test)]
 mod sheet_tests {
-    use super::{SheetGroup, sheet_layout};
+    use super::{SHEET_MAX_COLS, SheetGroup, sheet_layout};
 
     fn g(rows: usize) -> SheetGroup {
         SheetGroup {
@@ -1624,13 +1916,18 @@ mod sheet_tests {
 
     #[test]
     fn sheet_stacks_short_groups_when_one_row_is_too_wide() {
-        // Each column is 236 wide with an 18 gap.
+        // Each column is 236 wide with a 32 gap.
         let four = [g(8), g(8), g(8), g(8)];
         // 1920 px at 100 %: one row.
         assert_eq!(sheet_layout(&four, 1920.0 - 76.0), vec![1, 1, 1, 1]);
         // 1280 px at 125 % or 1920 px at 200 %: only three columns fit, so the groups pair up
         // (as tall as three columns with one pair, and narrower).
         assert_eq!(sheet_layout(&four, 1024.0 - 76.0), vec![2, 2]);
+        // Six groups never make more than four columns, however wide the screen.
+        let six = [g(11), g(17), g(15), g(8), g(5), g(8)];
+        let cols = sheet_layout(&six, 3840.0);
+        assert!(cols.len() <= SHEET_MAX_COLS, "{cols:?}");
+        assert_eq!(cols.iter().sum::<usize>(), 6);
         // Absurdly narrow: one column.
         assert_eq!(sheet_layout(&four, 300.0), vec![4]);
         // The region-only sheet has two groups.
@@ -1643,7 +1940,7 @@ mod sheet_tests {
         // Tools, Edit, Crop, Arrange, View, Finish in a window with room for four columns.
         let six = [g(13), g(12), g(4), g(4), g(7), g(4)];
         assert_eq!(
-            sheet_layout(&six, 4.0 * 236.0 + 3.0 * 18.0),
+            sheet_layout(&six, 4.0 * 236.0 + 3.0 * 32.0),
             vec![1, 1, 2, 2]
         );
     }

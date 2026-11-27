@@ -2,7 +2,8 @@
 
 use anyhow::Context;
 use stinkshot_core::annotate::{self, CursorImage, Doc, ShapeId};
-use stinkshot_core::config::{Config, parse_hex_color};
+use stinkshot_core::beautify::{self, Beautify};
+use stinkshot_core::config::Config;
 use stinkshot_core::frame::{self, WindowFx};
 use stinkshot_core::{PtF, PxPoint, PxRect, Rgba};
 use stinkshot_platform::capture::{self, Frozen, WindowCaptureOpts};
@@ -34,34 +35,28 @@ pub fn scale_at(rect: PxRect) -> f32 {
         .unwrap_or(1.0)
 }
 
-/// Rounded corners / shadow / padding for a window capture, or None if all are off.
+/// The window's own Windows 11 corners for a window capture, or None (maximized, or turned
+/// off in the config file).
 pub fn window_fx(cfg: &Config, win: &WinInfo) -> Option<WindowFx> {
-    let c = &cfg.capture;
-    let scale = scale_at(win.rect);
-    let corner_radius = if c.window_rounded_corners && !win.maximized {
-        8.0 * scale
-    } else {
-        0.0
-    };
-    let padding = c.window_padding;
-    if corner_radius <= 0.0 && !c.window_shadow && !padding {
+    if !cfg.capture.window_rounded_corners || win.maximized {
         return None;
     }
     Some(WindowFx {
-        corner_radius,
-        shadow: c.window_shadow,
-        shadow_blur: 24.0 * scale,
-        shadow_opacity: 0.38,
-        padding: if padding {
-            (c.window_padding_px as f32 * scale).round() as u32
-        } else {
-            0
-        },
-        background: if padding {
-            parse_hex_color(&c.window_padding_color)
-        } else {
-            None
-        },
+        corner_radius: 8.0 * scale_at(win.rect),
+        shadow: false,
+        shadow_blur: 0.0,
+        shadow_opacity: 0.0,
+        padding: 0,
+        background: None,
+    })
+}
+
+/// Beautify Window Captures: the editor's Beautify frame, applied whether or not the
+/// editor's Apply on Export is on. None when the setting is off.
+pub fn window_beautify(cfg: &Config) -> Option<Beautify> {
+    cfg.capture.beautify_window.then(|| Beautify {
+        enabled: true,
+        ..cfg.editor.beautify.clone()
     })
 }
 
@@ -77,8 +72,12 @@ pub fn capture_window_image(cfg: &Config, win: &WinInfo, cursor: bool) -> anyhow
     // (which is logged as a warning).
     .inspect_err(|_| log::debug!("capture of window \"{}\" failed", win.title))
     .context("capture window")?;
-    Ok(match window_fx(cfg, win) {
+    let img = match window_fx(cfg, win) {
         Some(fx) => frame::apply_window_fx(&img, &fx),
+        None => img,
+    };
+    Ok(match window_beautify(cfg) {
+        Some(b) => beautify::apply(&img, &b),
         None => img,
     })
 }

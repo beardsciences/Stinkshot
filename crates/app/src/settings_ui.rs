@@ -1734,6 +1734,12 @@ impl SettingsWindow {
             tr!("settings.capture.loupe.desc"),
             &mut c.show_loupe,
         );
+        toggle_row(
+            ui,
+            tr!("settings.capture.key_hints"),
+            tr!("settings.capture.key_hints.desc"),
+            &mut c.show_key_hints,
+        );
         {
             use stinkshot_core::config::AfterRegion;
             combo_row(
@@ -1768,50 +1774,10 @@ impl SettingsWindow {
         group_title(ui, p, tr!("settings.capture.window"));
         toggle_row(
             ui,
-            tr!("settings.capture.corners"),
-            tr!("settings.capture.corners.desc"),
-            &mut c.window_rounded_corners,
+            tr!("settings.capture.beautify_window"),
+            tr!("settings.capture.beautify_window.desc"),
+            &mut c.beautify_window,
         );
-        toggle_row(
-            ui,
-            tr!("settings.capture.shadow"),
-            tr!("settings.capture.shadow.desc"),
-            &mut c.window_shadow,
-        );
-        toggle_row(
-            ui,
-            tr!("settings.capture.frame"),
-            tr!("settings.capture.frame.desc"),
-            &mut c.window_padding,
-        );
-        ui.add_enabled_ui(c.window_padding, |ui| {
-            slider_row(
-                ui,
-                tr!("settings.capture.padding"),
-                tr!("settings.capture.padding.desc"),
-                &mut c.window_padding_px,
-                0..=200,
-                " px",
-            );
-            widgets::setting_row(
-                ui,
-                tr!("settings.capture.padding_color"),
-                tr!("settings.capture.padding_color.desc"),
-                |ui| {
-                    ui.horizontal(|ui| {
-                        if let (Some(h), _) = color_button(ui, &c.window_padding_color) {
-                            c.window_padding_color = h;
-                        }
-                        if let Some(t) =
-                            commit_text(ui, "pad_hex", &c.window_padding_color, 90.0, "#5b7fa8")
-                            && let Some(rgba) = uc::parse_hex(&t)
-                        {
-                            c.window_padding_color = stinkshot_core::config::to_hex_color(rgba);
-                        }
-                    });
-                },
-            );
-        });
 
         group_title(ui, p, tr!("settings.capture.saving"));
         combo_row(

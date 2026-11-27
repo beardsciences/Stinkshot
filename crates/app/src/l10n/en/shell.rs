@@ -11,7 +11,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.action.region" => "Region",
         "shell.action.window" => "Window",
         "shell.action.fullscreen" => "Full Screen",
-        "shell.action.scrolling" => "Scrolling",
+        "shell.action.scrolling" => "Scrolling Capture",
         "shell.action.ocr" => "Copy Text (OCR)",
         "shell.action.repeat_last" => "Repeat Last Region",
         "shell.action.delayed_region" => "Region After Delay",

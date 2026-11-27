@@ -22,6 +22,57 @@ use crate::theme;
 
 type Scene = Box<dyn Fn(&Context)>;
 
+/// One hint bar variant (see the "modes" scenes).
+fn modes_scene(variant: u8) -> Scene {
+    Box::new(move |ctx| {
+        let pal = theme::palette(true);
+        let accent = Color32::from_rgb(0x4c, 0xc2, 0xff);
+        let items = [
+            (
+                crate::l10n::tr!("overlay.keys.k.drag"),
+                crate::l10n::tr!("overlay.hint.region"),
+            ),
+            (
+                crate::l10n::tr!("overlay.keys.k.click"),
+                crate::l10n::tr!("overlay.keys.window_or_element"),
+            ),
+            ("Esc", crate::l10n::tr!("overlay.hint.cancel")),
+            ("?", crate::l10n::tr!("overlay.hint.shortcuts")),
+        ];
+        let hk = stinkshot_core::config::Hotkeys::default();
+        let strip = ui::ModeStrip {
+            active: if variant == 0 {
+                ui::CaptureMode::Region
+            } else {
+                ui::CaptureMode::Scrolling
+            },
+            ocr: variant != 0,
+            tips: ui::CaptureMode::ALL
+                .iter()
+                .map(|m| m.tip(m.hotkey(&hk)))
+                .collect(),
+        };
+        let lead = super::hover::purpose_label(crate::state::RegionPurpose::Scrolling);
+        let (lead, strip, fade) = match variant {
+            0 => (None, Some(&strip), 1.0),
+            1 => (Some(lead), Some(&strip), 1.0),
+            2 => (Some(lead), None, ui::HINT_FADED),
+            _ => (None, None, ui::HINT_FADED),
+        };
+        ui::hint_bar(
+            ctx,
+            Pos2::new(650.0, 12.0),
+            lead,
+            &items,
+            strip,
+            fade,
+            pal,
+            accent,
+            &mut Vec::new(),
+        );
+    })
+}
+
 fn scenes() -> Vec<(&'static str, Vec2, Scene)> {
     let accent = Color32::from_rgb(0x4c, 0xc2, 0xff);
     let pal = || theme::palette(true);
@@ -112,8 +163,11 @@ fn scenes() -> Vec<(&'static str, Vec2, Scene)> {
                     Pos2::new(750.0, 16.0),
                     Some(lead),
                     &items,
+                    None,
+                    1.0,
                     pal(),
                     accent,
+                    &mut Vec::new(),
                 );
                 ui::loupe_plate(
                     ctx,
@@ -228,6 +282,100 @@ fn scenes() -> Vec<(&'static str, Vec2, Scene)> {
                     accent,
                     &mut Vec::new(),
                 );
+            }),
+        ),
+        // Before a selection the mode strip leads the hint bar (Region active, no OCR so
+        // Copy Text is disabled; then Scrolling active with its status). Then the bar faded
+        // because the pointer or the selection is near: with a status, and keys only.
+        ("modes", Vec2::new(1300.0, 60.0), modes_scene(0)),
+        ("modes_scroll", Vec2::new(1300.0, 60.0), modes_scene(1)),
+        (
+            "hints_faded_status",
+            Vec2::new(1300.0, 60.0),
+            modes_scene(2),
+        ),
+        ("hints_faded", Vec2::new(1300.0, 60.0), modes_scene(3)),
+        (
+            // The action bar's More menu, the Finishing pill, and both no-OCR panels.
+            "more",
+            Vec2::new(1100.0, 300.0),
+            Box::new(move |ctx| {
+                let st = ActionBarState {
+                    ocr: false,
+                    add_regions: Some(false),
+                    edit_window: Some(false),
+                    more: true,
+                    more_open: true,
+                    ..Default::default()
+                };
+                let lay = ui::action_bar(
+                    ctx,
+                    Pos2::new(16.0, 16.0),
+                    pal(),
+                    st,
+                    false,
+                    &mut Vec::new(),
+                );
+                let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 300.0));
+                ui::more_popup(ctx, lay.more_btn, screen, pal(), &mut Vec::new());
+                ui::busy_pill(ctx, Pos2::new(160.0, 220.0), pal());
+                let view = PanelView::NoOcr;
+                super::smart_redact::panel(
+                    ctx,
+                    Pos2::new(440.0, 16.0),
+                    Align2::LEFT_TOP,
+                    &view,
+                    pal(),
+                    accent,
+                    &mut Vec::new(),
+                );
+                let result = ScanResult {
+                    codes: Vec::new(),
+                    text: None,
+                    table: None,
+                    ocr_failed: false,
+                };
+                let view = ScanView::Ready {
+                    result: &result,
+                    copied: None,
+                    ocr: false,
+                };
+                super::scan::panel(
+                    ctx,
+                    Pos2::new(770.0, 16.0),
+                    Align2::LEFT_TOP,
+                    &view,
+                    pal(),
+                    &mut Vec::new(),
+                );
+            }),
+        ),
+        (
+            "icons",
+            Vec2::new(760.0, 150.0),
+            Box::new(move |ctx| {
+                use crate::theme::Icon;
+                egui::Area::new(egui::Id::unique("icons"))
+                    .fixed_pos(Pos2::ZERO)
+                    .show(ctx, |ui| {
+                        let icons = [
+                            Icon::Spotlight,
+                            Icon::Frame,
+                            Icon::Magnifier,
+                            Icon::Regions,
+                            Icon::SelectText,
+                            Icon::Blur,
+                            Icon::Redact,
+                        ];
+                        for (i, icon) in icons.into_iter().enumerate() {
+                            let x = 20.0 + i as f32 * 104.0;
+                            let big = Rect::from_min_size(Pos2::new(x, 16.0), Vec2::splat(72.0));
+                            theme::widgets::paint_icon(ui.painter(), big, icon, Color32::WHITE);
+                            let small =
+                                Rect::from_min_size(Pos2::new(x + 27.0, 110.0), Vec2::splat(18.0));
+                            theme::widgets::paint_icon(ui.painter(), small, icon, Color32::WHITE);
+                        }
+                    });
             }),
         ),
         (

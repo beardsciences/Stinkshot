@@ -128,6 +128,10 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.capture.snap.desc" => "Click a highlighted window or element to capture it.",
         "settings.capture.loupe" => "Magnifier",
         "settings.capture.loupe.desc" => "Coordinates and color under the cursor while selecting.",
+        "settings.capture.key_hints" => "Show Key Hints",
+        "settings.capture.key_hints.desc" => {
+            "List shortcuts in the bar at the top while selecting."
+        }
         "settings.capture.open_editor" => "Edit Window and Full Screen Captures",
         "settings.capture.open_editor.desc" => {
             "Off: they save right away. Use Edit on the toast to annotate."
@@ -138,16 +142,10 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.capture.after_region.window" => "Open Editor on Enter",
         "settings.capture.after_region.instant" => "Open Editor Right Away",
         "settings.capture.window" => "Window Capture",
-        "settings.capture.corners" => "Rounded Corners",
-        "settings.capture.corners.desc" => "Keep the real Windows 11 corners, transparent in PNG.",
-        "settings.capture.shadow" => "Drop Shadow",
-        "settings.capture.shadow.desc" => "",
-        "settings.capture.frame" => "Padded Background Frame",
-        "settings.capture.frame.desc" => "Place the window on a colored backdrop for sharing.",
-        "settings.capture.padding" => "Padding",
-        "settings.capture.padding.desc" => "Space around the window.",
-        "settings.capture.padding_color" => "Padding Color",
-        "settings.capture.padding_color.desc" => "",
+        "settings.capture.beautify_window" => "Beautify Window Captures",
+        "settings.capture.beautify_window.desc" => {
+            "Frame them with the editor's Beautify settings."
+        }
         "settings.capture.saving" => "Saving",
         "settings.capture.format" => "Image Format",
         "settings.capture.format.desc" => {
@@ -495,6 +493,8 @@ pub const KEYS: &[&str] = &[
     "settings.capture.snap.desc",
     "settings.capture.loupe",
     "settings.capture.loupe.desc",
+    "settings.capture.key_hints",
+    "settings.capture.key_hints.desc",
     "settings.capture.open_editor",
     "settings.capture.open_editor.desc",
     "settings.capture.after_region",
@@ -503,16 +503,8 @@ pub const KEYS: &[&str] = &[
     "settings.capture.after_region.window",
     "settings.capture.after_region.instant",
     "settings.capture.window",
-    "settings.capture.corners",
-    "settings.capture.corners.desc",
-    "settings.capture.shadow",
-    "settings.capture.shadow.desc",
-    "settings.capture.frame",
-    "settings.capture.frame.desc",
-    "settings.capture.padding",
-    "settings.capture.padding.desc",
-    "settings.capture.padding_color",
-    "settings.capture.padding_color.desc",
+    "settings.capture.beautify_window",
+    "settings.capture.beautify_window.desc",
     "settings.capture.saving",
     "settings.capture.format",
     "settings.capture.format.desc",
