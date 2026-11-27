@@ -5,7 +5,9 @@
 //! first recording. A hang is written to `wgc-hang.txt` in the config folder and WGC is then
 //! skipped outright: for [`FIRST_RETRY_AFTER`] after one hang (a single timeout can be one
 //! slow window or a busy moment), for [`RETRY_AFTER`] once the retry hung too. A WGC capture
-//! that works clears the note.
+//! that works clears the note. Once a note is older than that ([`retry_due`]) the recorder
+//! still skips WGC and retries it on a background thread after the recording, so no
+//! recording start waits for a retry that hangs.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -61,6 +63,20 @@ pub fn known_hung() -> bool {
     note.is_some_and(|n| is_recent(n, now_secs()))
 }
 
+/// True if WGC hung on this PC before and its retry window has passed: the next attempt
+/// is a retry that may hang again. Recordings leave that retry to a background probe instead
+/// of waiting for it on their start path.
+pub fn retry_due() -> bool {
+    let mut s = STATE.lock().unwrap_or_else(|p| p.into_inner());
+    let note = *s.get_or_insert_with(|| read(&path()));
+    is_due(note, now_secs())
+}
+
+/// A remembered hang whose skip window has passed.
+fn is_due(note: Option<Note>, now: u64) -> bool {
+    note.is_some_and(|n| !is_recent(n, now))
+}
+
 /// Record a WGC hang for this and later launches.
 pub fn remember_hang() {
     let now = now_secs();
@@ -111,6 +127,16 @@ mod tests {
         assert!(!is_recent((1000, 2), 1000 + week));
         // A clock set backwards does not keep WGC disabled forever.
         assert!(!is_recent((5000, 3), 1000));
+    }
+
+    #[test]
+    fn retry_is_due_only_after_the_window() {
+        let day = FIRST_RETRY_AFTER.as_secs();
+        assert!(!is_due(None, 1000));
+        assert!(!is_due(Some((1000, 1)), 1000 + day - 1));
+        assert!(is_due(Some((1000, 1)), 1000 + day));
+        assert!(!is_due(Some((1000, 2)), 1000 + day));
+        assert!(is_due(Some((1000, 2)), 1000 + RETRY_AFTER.as_secs()));
     }
 
     #[test]

@@ -21,26 +21,125 @@ const MEDIASOURCE: u32 = MF_SOURCE_READER_MEDIASOURCE.0 as u32;
 const FLAG_EOS: u32 = MF_SOURCE_READERF_ENDOFSTREAM.0 as u32;
 const FLAG_TYPE_CHANGED: u32 = MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32;
 
-/// Copy a decoded RGB32 sample into a tight BGRA buffer (alpha = 255).
+/// Whether `rows` rows of `row_bytes` bytes, the first at `scan0` and each next one `pitch`
+/// bytes further (negative: bottom-up), lie inside the buffer `[start, start + len)`.
+fn rows_fit(
+    scan0: usize,
+    pitch: isize,
+    rows: usize,
+    row_bytes: usize,
+    start: usize,
+    len: usize,
+) -> bool {
+    if rows == 0 {
+        return true;
+    }
+    if pitch.unsigned_abs() < row_bytes {
+        return false;
+    }
+    let span = pitch.unsigned_abs() * (rows - 1);
+    let (lowest, highest_end) = if pitch >= 0 {
+        (Some(scan0), scan0.checked_add(span + row_bytes))
+    } else {
+        (scan0.checked_sub(span), scan0.checked_add(row_bytes))
+    };
+    match (lowest, highest_end, start.checked_add(len)) {
+        (Some(lo), Some(hi), Some(end)) => lo >= start && hi <= end,
+        _ => false,
+    }
+}
+
+/// A locked 2D buffer: first scanline, pitch, and the whole allocation. Unlocked on drop.
+struct Locked2D {
+    buf: IMF2DBuffer2,
+    scan0: *mut u8,
+    pitch: isize,
+    start: *mut u8,
+    len: usize,
+}
+
+impl Locked2D {
+    fn lock(buf: &IMFMediaBuffer) -> Option<Result<Locked2D>> {
+        let b2 = buf.cast::<IMF2DBuffer2>().ok()?;
+        let mut scan0: *mut u8 = std::ptr::null_mut();
+        let mut pitch = 0i32;
+        let mut start: *mut u8 = std::ptr::null_mut();
+        let mut len = 0u32;
+        let locked = unsafe {
+            b2.Lock2DSize(
+                MF2DBuffer_LockFlags_Read,
+                &mut scan0,
+                &mut pitch,
+                &mut start,
+                &mut len,
+            )
+        };
+        Some(match locked {
+            Ok(()) if scan0.is_null() || start.is_null() => {
+                let _ = unsafe { b2.Unlock2D() };
+                Err(anyhow!("null frame pointer"))
+            }
+            Ok(()) => Ok(Locked2D {
+                buf: b2,
+                scan0,
+                pitch: pitch as isize,
+                start,
+                len: len as usize,
+            }),
+            Err(e) => Err(anyhow::Error::new(e).context("Lock2DSize")),
+        })
+    }
+
+    /// True when `rows` rows of `row_bytes` from `scan0 + offset` (offset in whole rows
+    /// times the pitch) lie inside the allocation.
+    fn fits(&self, first_row: usize, rows: usize, row_bytes: usize) -> bool {
+        let Some(off) = (first_row as isize).checked_mul(self.pitch) else {
+            return false;
+        };
+        let scan = (self.scan0 as usize).wrapping_add_signed(off);
+        rows_fit(
+            scan,
+            self.pitch,
+            rows,
+            row_bytes,
+            self.start as usize,
+            self.len,
+        )
+    }
+
+    /// Row `y` (counted from `scan0`) as a slice of `n` bytes; `fits` must have said yes.
+    unsafe fn row(&self, y: usize, n: usize) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.scan0.offset(y as isize * self.pitch), n) }
+    }
+}
+
+impl Drop for Locked2D {
+    fn drop(&mut self) {
+        let _ = unsafe { self.buf.Unlock2D() };
+    }
+}
+
+/// Copy a decoded RGB32 sample into a tight BGRA buffer (alpha = 255). The rows are checked
+/// against the buffer's real size before anything is read: a decoder reporting a frame size
+/// its buffer does not hold is an error, not an out-of-bounds read.
 pub fn sample_to_bgra(sample: &IMFSample, w: usize, h: usize) -> Result<Vec<u8>> {
     unsafe {
         let buf = sample
             .ConvertToContiguousBuffer()
             .context("ConvertToContiguousBuffer")?;
         let mut out = vec![0u8; w * h * 4];
-        if let Ok(b2d) = buf.cast::<IMF2DBuffer>() {
-            let mut p: *mut u8 = std::ptr::null_mut();
-            let mut pitch = 0i32;
-            b2d.Lock2D(&mut p, &mut pitch).context("Lock2D")?;
-            if p.is_null() {
-                let _ = b2d.Unlock2D();
-                bail!("null frame pointer");
+        if let Some(locked) = Locked2D::lock(&buf) {
+            let l = locked?;
+            if !l.fits(0, h, w * 4) {
+                bail!(
+                    "decoded frame buffer too small ({} bytes, pitch {}) for {w}x{h}",
+                    l.len,
+                    l.pitch
+                );
             }
             for y in 0..h {
-                let row = p.offset(y as isize * pitch as isize);
-                std::ptr::copy_nonoverlapping(row, out.as_mut_ptr().add(y * w * 4), w * 4);
+                out[y * w * 4..(y + 1) * w * 4].copy_from_slice(l.row(y, w * 4));
             }
-            b2d.Unlock2D().context("Unlock2D")?;
         } else {
             let mut p: *mut u8 = std::ptr::null_mut();
             let mut cur = 0u32;
@@ -60,8 +159,74 @@ pub fn sample_to_bgra(sample: &IMFSample, w: usize, h: usize) -> Result<Vec<u8>>
     }
 }
 
+/// One decoded NV12 frame, valid inside the `read_video_nv12` callback.
+pub struct Nv12Frame<'a> {
+    pub pts_hns: i64,
+    pub dur_hns: i64,
+    src: Nv12Src<'a>,
+}
+
+enum Nv12Src<'a> {
+    /// A 2D buffer: luma rows from `scan0`, chroma rows from row `plane_h`.
+    Locked { l: &'a Locked2D, plane_h: usize },
+    /// A plain buffer, tightly packed at the decoded size.
+    Tight {
+        data: &'a [u8],
+        dec_w: usize,
+        dec_h: usize,
+    },
+}
+
+impl Nv12Frame<'_> {
+    /// Copy the top-left `w` x `h` (even) of the frame into a tight NV12 buffer `dst`
+    /// (`w*h*3/2` bytes). Every row is checked against the decoded buffer first.
+    pub fn copy_to(&self, dst: &mut [u8], w: usize, h: usize) -> Result<()> {
+        if dst.len() < w * h * 3 / 2 {
+            bail!("NV12 destination too small");
+        }
+        let (y_out, uv_out) = dst.split_at_mut(w * h);
+        match &self.src {
+            Nv12Src::Locked { l, plane_h } => {
+                if l.pitch <= 0 || h > *plane_h || !l.fits(0, h, w) || !l.fits(*plane_h, h / 2, w) {
+                    bail!(
+                        "decoded NV12 buffer ({} bytes, pitch {}, {} rows) does not hold {w}x{h}",
+                        l.len,
+                        l.pitch,
+                        plane_h
+                    );
+                }
+                for y in 0..h {
+                    // SAFETY: checked by `fits` above.
+                    y_out[y * w..(y + 1) * w].copy_from_slice(unsafe { l.row(y, w) });
+                }
+                for y in 0..h / 2 {
+                    uv_out[y * w..(y + 1) * w].copy_from_slice(unsafe { l.row(plane_h + y, w) });
+                }
+            }
+            Nv12Src::Tight { data, dec_w, dec_h } => {
+                let (dw, dh) = (*dec_w, *dec_h);
+                if w > dw || h > dh || data.len() < dw * dh + dw * (h / 2).saturating_sub(1) + w {
+                    bail!(
+                        "decoded NV12 buffer ({} bytes) does not hold {w}x{h}",
+                        data.len()
+                    );
+                }
+                for y in 0..h {
+                    y_out[y * w..(y + 1) * w].copy_from_slice(&data[y * dw..y * dw + w]);
+                }
+                let uv = &data[dw * dh..];
+                for y in 0..h / 2 {
+                    uv_out[y * w..(y + 1) * w].copy_from_slice(&uv[y * dw..y * dw + w]);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 pub struct Reader {
     reader: IMFSourceReader,
+    out: VideoOut,
     pub width: u32,
     pub height: u32,
     pub fps: f32,
@@ -80,7 +245,13 @@ impl Reader {
     /// Open `path`. `video` decodes the first video stream to RGB32; `audio` decodes the
     /// first audio stream to 48 kHz stereo 16-bit PCM.
     pub fn open(path: &Path, video: bool, audio: bool) -> Result<Reader> {
+        Self::open_as(path, video.then_some(VideoOut::Bgra), audio)
+    }
+
+    /// Like `open`, decoding video (when `video` is set) to the given format.
+    pub fn open_as(path: &Path, video: Option<VideoOut>, audio: bool) -> Result<Reader> {
         let session = MfSession::new()?;
+        let out = video.unwrap_or(VideoOut::Bgra);
         unsafe {
             let mut attrs: Option<IMFAttributes> = None;
             MFCreateAttributes(&mut attrs, 2)?;
@@ -112,14 +283,18 @@ impl Reader {
             }
 
             reader.SetStreamSelection(ALL, false)?;
-            if video && has_video {
+            if video.is_some() && has_video {
                 reader.SetStreamSelection(VIDEO, true)?;
                 let t = MFCreateMediaType()?;
                 t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-                t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+                let (subtype, name) = match out {
+                    VideoOut::Bgra => (MFVideoFormat_RGB32, "RGB32"),
+                    VideoOut::Nv12 => (MFVideoFormat_NV12, "NV12"),
+                };
+                t.SetGUID(&MF_MT_SUBTYPE, &subtype)?;
                 reader
                     .SetCurrentMediaType(VIDEO, None, &t)
-                    .context("cannot decode video to RGB32")?;
+                    .with_context(|| format!("cannot decode video to {name}"))?;
                 if let Ok(cur) = reader.GetCurrentMediaType(VIDEO) {
                     let (w, h) = unpack(
                         cur.GetUINT64(&MF_MT_FRAME_SIZE)
@@ -145,6 +320,7 @@ impl Reader {
             }
             Ok(Reader {
                 reader,
+                out,
                 width,
                 height,
                 dec_w: width,
@@ -167,8 +343,8 @@ impl Reader {
         }
     }
 
-    /// Next decoded video frame, or None at the end of the stream.
-    pub fn read_video(&mut self) -> Result<Option<VideoFrame>> {
+    /// Next decoded video sample (following decoded-size changes), or None at the end.
+    fn next_video_sample(&mut self) -> Result<Option<(i64, IMFSample)>> {
         loop {
             let (flags, ts, sample) = self.read(VIDEO)?;
             if flags & FLAG_TYPE_CHANGED != 0 {
@@ -186,30 +362,89 @@ impl Reader {
                     }
                 }
             }
-            if flags & FLAG_EOS != 0 && sample.is_none() {
-                return Ok(None);
+            match sample {
+                Some(s) => return Ok(Some((ts, s))),
+                None if flags & FLAG_EOS != 0 => return Ok(None),
+                None => continue,
             }
-            let Some(sample) = sample else {
-                if flags & FLAG_EOS != 0 {
-                    return Ok(None);
-                }
-                continue;
-            };
-            let dur = unsafe { sample.GetSampleDuration() }.unwrap_or(0);
-            let decoded = sample_to_bgra(&sample, self.dec_w as usize, self.dec_h as usize)?;
-            let bgra = crop_bgra(
-                decoded,
-                self.dec_w as usize,
-                self.dec_h as usize,
-                self.width as usize,
-                self.height as usize,
-            );
-            return Ok(Some(VideoFrame {
+        }
+    }
+
+    /// Next decoded NV12 frame (reader opened with `VideoOut::Nv12`), handed to `f` while
+    /// its buffer is locked; None at the end of the stream.
+    pub fn read_video_nv12<T>(
+        &mut self,
+        f: impl FnOnce(&Nv12Frame<'_>) -> Result<T>,
+    ) -> Result<Option<T>> {
+        if self.out != VideoOut::Nv12 {
+            bail!("reader was not opened for NV12");
+        }
+        let Some((ts, sample)) = self.next_video_sample()? else {
+            return Ok(None);
+        };
+        let (dec_w, dec_h) = (self.dec_w as usize, self.dec_h as usize);
+        unsafe {
+            let dur = sample.GetSampleDuration().unwrap_or(0);
+            let buf = sample
+                .ConvertToContiguousBuffer()
+                .context("ConvertToContiguousBuffer")?;
+            if let Some(locked) = Locked2D::lock(&buf) {
+                let l = locked?;
+                let frame = Nv12Frame {
+                    pts_hns: ts,
+                    dur_hns: dur,
+                    src: Nv12Src::Locked {
+                        l: &l,
+                        plane_h: dec_h,
+                    },
+                };
+                return f(&frame).map(Some);
+            }
+            let mut p: *mut u8 = std::ptr::null_mut();
+            let mut cur = 0u32;
+            buf.Lock(&mut p, None, Some(&mut cur))
+                .context("buffer Lock")?;
+            if p.is_null() {
+                let _ = buf.Unlock();
+                bail!("null frame pointer");
+            }
+            let frame = Nv12Frame {
                 pts_hns: ts,
                 dur_hns: dur,
-                bgra,
-            }));
+                src: Nv12Src::Tight {
+                    data: std::slice::from_raw_parts(p, cur as usize),
+                    dec_w,
+                    dec_h,
+                },
+            };
+            let r = f(&frame);
+            let _ = buf.Unlock();
+            r.map(Some)
         }
+    }
+
+    /// Next decoded video frame, or None at the end of the stream.
+    pub fn read_video(&mut self) -> Result<Option<VideoFrame>> {
+        if self.out != VideoOut::Bgra {
+            bail!("reader was opened for NV12");
+        }
+        let Some((ts, sample)) = self.next_video_sample()? else {
+            return Ok(None);
+        };
+        let dur = unsafe { sample.GetSampleDuration() }.unwrap_or(0);
+        let decoded = sample_to_bgra(&sample, self.dec_w as usize, self.dec_h as usize)?;
+        let bgra = crop_bgra(
+            decoded,
+            self.dec_w as usize,
+            self.dec_h as usize,
+            self.width as usize,
+            self.height as usize,
+        );
+        Ok(Some(VideoFrame {
+            pts_hns: ts,
+            dur_hns: dur,
+            bgra,
+        }))
     }
 
     /// Next decoded audio chunk, or None at the end of the stream.
@@ -259,5 +494,29 @@ impl Reader {
                 .map_err(|e| anyhow!("ReadSample failed: {e}"))?;
         }
         Ok((flags, ts, sample))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rows_fit;
+
+    #[test]
+    fn rows_must_lie_inside_the_buffer() {
+        // 4 rows of 16 bytes at pitch 20 starting at 1000: last row ends at 1000 + 60 + 16.
+        assert!(rows_fit(1000, 20, 4, 16, 1000, 76));
+        assert!(!rows_fit(1000, 20, 4, 16, 1000, 75));
+        // Starting before the buffer.
+        assert!(!rows_fit(990, 20, 4, 16, 1000, 200));
+        // Pitch smaller than a row.
+        assert!(!rows_fit(1000, 8, 4, 16, 1000, 200));
+        // Bottom-up: scan0 is the top row at the end of the buffer.
+        assert!(rows_fit(1060, -20, 4, 16, 1000, 76));
+        assert!(!rows_fit(1060, -20, 4, 16, 1001, 75));
+        assert!(!rows_fit(1061, -20, 4, 16, 1000, 76));
+        // No rows always fit; huge values do not overflow.
+        assert!(rows_fit(0, 0, 0, 16, 1000, 0));
+        assert!(!rows_fit(usize::MAX - 10, 20, 4, 16, 0, usize::MAX));
+        assert!(!rows_fit(10, -20, 4, 16, 0, 100));
     }
 }

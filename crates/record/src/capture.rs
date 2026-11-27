@@ -1,11 +1,18 @@
-//! Screen capture of the monitor(s) a region spans, cropped into one CPU-readable staging
-//! texture.
+//! Screen capture of the monitor(s) a region spans, composited into one GPU texture (the
+//! canvas) and read back through a pair of CPU-readable staging textures.
 //!
 //! Primary backend: Windows.Graphics.Capture (one frame pool per monitor, free threaded,
 //! polled by the video thread). Fallback backend: DXGI Desktop Duplication, used when WGC
 //! cannot create a session (it errors, or on some systems simply never answers; session
 //! creation therefore runs on a helper thread with a timeout).
+//!
+//! Read-back: mapping a staging texture right after copying into it waits for the GPU
+//! (about 2 ms median, 6 ms at p90 for a 4K frame on the dev PC). The recorder therefore
+//! asks for a copy a few ms before a frame is due (`precopy`) and maps it at the deadline
+//! (`read`), when the copy is done; the two staging textures take turns so the one holding
+//! the last converted picture stays readable (`read_shown`).
 
+use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -52,6 +59,81 @@ const WGC_INIT_TIMEOUT: Duration = Duration::from_secs(3);
 /// skip WGC instead of waiting for the timeout and leaving one more blocked thread (with its
 /// D3D11 device) behind each time.
 static WGC_GATE: HangGate = HangGate::new(Duration::from_secs(300));
+
+/// A recording skipped WGC because its remembered hang is due for a retry; the retry runs
+/// in the background after the recording (`run_wgc_probe_if_due`), never on a start path.
+static WGC_PROBE_WANTED: AtomicBool = AtomicBool::new(false);
+/// The background probe ran (or is running) in this process.
+static WGC_PROBE_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// If a recording skipped WGC because a remembered hang was due for a retry, probe WGC once
+/// on a background thread and update the memo for the next recording. Never waits.
+pub fn run_wgc_probe_if_due() {
+    if !WGC_PROBE_WANTED.load(Ordering::Relaxed) || WGC_PROBE_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("record-wgc-probe".into())
+        .spawn(|| {
+            let r = WGC_GATE.run("record-wgc-probe-session", WGC_INIT_TIMEOUT, || {
+                let _com = ComGuard::new();
+                probe_wgc_session().map_err(|e| format!("{e:#}"))
+            });
+            match r {
+                Ok(Ok(())) => {
+                    log::info!("WGC probe: session creation works again; next recording uses WGC");
+                    stinkshot_platform::wgc_memo::note_ok();
+                }
+                Ok(Err(e)) => log::info!("WGC probe failed (not a hang): {e}"),
+                Err(Hang::TimedOut) => {
+                    log::info!("WGC probe: session creation still hangs");
+                    stinkshot_platform::wgc_memo::remember_hang();
+                }
+                Err(e) => log::info!("WGC probe not run: {e}"),
+            }
+        });
+    if let Err(e) = spawned {
+        log::warn!("WGC probe thread: {e}");
+    }
+}
+
+/// Create (and close) a WGC capture session for the primary monitor: the call that hangs.
+fn probe_wgc_session() -> Result<()> {
+    let primary = enumerate_monitors()
+        .into_iter()
+        .find(|m| m.rect.x == 0 && m.rect.y == 0)
+        .context("no primary monitor")?;
+    unsafe {
+        let mut device: Option<ID3D11Device> = None;
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            None,
+        )
+        .context("D3D11CreateDevice")?;
+        let dxgi: IDXGIDevice = device.context("no D3D11 device")?.cast()?;
+        let winrt_device: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&dxgi)?.cast()?;
+        let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+        let item: GraphicsCaptureItem =
+            interop.CreateForMonitor(HMONITOR(primary.handle as *mut _))?;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+            &winrt_device,
+            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            1,
+            item.Size()?,
+        )?;
+        let session = pool.CreateCaptureSession(&item)?;
+        let _ = session.Close();
+        let _ = pool.Close();
+    }
+    Ok(())
+}
 
 /// Consecutive duplicated frames in an unsupported pixel format before giving up.
 const MAX_BAD_FORMAT_FRAMES: u32 = 30;
@@ -159,7 +241,13 @@ fn device_lost_or(device: &ID3D11Device, e: anyhow::Error) -> anyhow::Error {
 
 struct MonCap {
     backend: Backend,
+    /// A picture of this monitor is in the canvas.
     got_frame: bool,
+    /// A picture arrived since the capture started or since `restart_frames`.
+    fresh: bool,
+    /// CPU-written staging texture for GDI grabs and HDR conversions, copied into the
+    /// canvas on the GPU (made on first use).
+    upload: Option<ID3D11Texture2D>,
     /// Intersection of this monitor with the region, in monitor-local px.
     src: PxRect,
     /// The monitor's top-left in virtual-desktop px.
@@ -216,16 +304,19 @@ impl HdrStage {
         })
     }
 
-    /// Convert the pending FP16 picture into `stage` (BGRA8) at `dst`.
+    /// Convert the pending FP16 picture to BGRA8 in `upload` and copy that into the canvas
+    /// at `dst`. Runs one poll after the frame was copied into `tex`, so the map does not
+    /// wait for the GPU. True when a picture was resolved.
     fn resolve(
         &mut self,
         ctx: &ID3D11DeviceContext,
-        stage: &ID3D11Texture2D,
+        upload: &ID3D11Texture2D,
+        canvas: &ID3D11Texture2D,
         src: PxRect,
         dst: (u32, u32),
-    ) -> Result<()> {
+    ) -> Result<bool> {
         if !self.pending {
-            return Ok(());
+            return Ok(false);
         }
         self.pending = false;
         let (w, h) = (src.w as usize, src.h as usize);
@@ -234,23 +325,76 @@ impl HdrStage {
             ctx.Map(&self.tex, 0, D3D11_MAP_READ, 0, Some(&mut from))
                 .context("Map(HDR staging)")?;
             let mut to = D3D11_MAPPED_SUBRESOURCE::default();
-            if let Err(e) = ctx.Map(stage, 0, D3D11_MAP_READ_WRITE, 0, Some(&mut to)) {
+            if let Err(e) = ctx.Map(upload, 0, D3D11_MAP_WRITE, 0, Some(&mut to)) {
                 ctx.Unmap(&self.tex, 0);
-                return Err(e).context("Map(staging for HDR)");
+                return Err(e).context("Map(upload for HDR)");
             }
             let fp = from.RowPitch as usize;
             let tp = to.RowPitch as usize;
             let src_bytes =
                 std::slice::from_raw_parts(from.pData as *const u8, fp * (h - 1) + w * 8);
-            let base = (to.pData as *mut u8).add(dst.1 as usize * tp + dst.0 as usize * 4);
-            let dst_bytes = std::slice::from_raw_parts_mut(base, tp * (h - 1) + w * 4);
+            let dst_bytes =
+                std::slice::from_raw_parts_mut(to.pData as *mut u8, tp * (h - 1) + w * 4);
             self.conv
                 .convert_parallel(src_bytes, fp, w, h, dst_bytes, tp, true);
-            ctx.Unmap(stage, 0);
+            ctx.Unmap(upload, 0);
             ctx.Unmap(&self.tex, 0);
+            copy_upload(ctx, canvas, upload, dst, w as u32, h as u32);
         }
-        Ok(())
+        Ok(true)
     }
+}
+
+/// A CPU-writable BGRA staging texture of `w` x `h` (GDI grabs and HDR conversions are
+/// written here and copied into the canvas on the GPU).
+fn create_upload(device: &ID3D11Device, w: u32, h: u32) -> Result<ID3D11Texture2D> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: w,
+        Height: h,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_STAGING,
+        BindFlags: 0,
+        CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+        MiscFlags: 0,
+    };
+    let mut tex: Option<ID3D11Texture2D> = None;
+    unsafe { device.CreateTexture2D(&desc, None, Some(&mut tex)) }
+        .context("CreateTexture2D(upload)")?;
+    tex.context("no upload texture")
+}
+
+/// Copy the `w` x `h` top-left part of `upload` into the canvas at `dst`.
+fn copy_upload(
+    ctx: &ID3D11DeviceContext,
+    canvas: &ID3D11Texture2D,
+    upload: &ID3D11Texture2D,
+    dst: (u32, u32),
+    w: u32,
+    h: u32,
+) {
+    let b = D3D11_BOX {
+        left: 0,
+        top: 0,
+        front: 0,
+        right: w,
+        bottom: h,
+        back: 1,
+    };
+    unsafe { ctx.CopySubresourceRegion(canvas, 0, dst.0, dst.1, 0, upload, 0, Some(&b)) };
+}
+
+/// The monitor's upload texture, made on first use.
+fn upload_of<'a>(device: &ID3D11Device, m: &'a mut MonCap) -> Result<&'a ID3D11Texture2D> {
+    if m.upload.is_none() {
+        m.upload = Some(create_upload(device, m.src.w as u32, m.src.h as u32)?);
+    }
+    m.upload.as_ref().context("no upload texture")
 }
 
 pub struct Capturer {
@@ -258,7 +402,15 @@ pub struct Capturer {
     winrt_device: Option<IDirect3DDevice>,
     ctx: ID3D11DeviceContext,
     mons: Vec<MonCap>,
-    stage: ID3D11Texture2D,
+    /// GPU picture of the region: each monitor's part is copied (or uploaded) here.
+    canvas: ID3D11Texture2D,
+    /// Bumped on every change of `canvas`.
+    canvas_gen: u64,
+    /// CPU-readable copies of the canvas, used in turn (see the module docs).
+    ring: [Readback; 2],
+    /// The ring slot mapped last: the picture the recorder converted last. Copies go to the
+    /// other slot so it stays readable.
+    shown: Cell<Option<usize>>,
     /// Name of the backend in use, for logs.
     pub backend_name: &'static str,
     /// Region in virtual-desktop px (origin for cursor compositing).
@@ -280,15 +432,28 @@ pub struct Capturer {
 // Used from the single video thread only; moved there once after construction.
 unsafe impl Send for Capturer {}
 
+/// One read-back texture and what it holds.
+struct Readback {
+    tex: ID3D11Texture2D,
+    /// The canvas generation copied into it (None: never written).
+    generation: Cell<Option<u64>>,
+    /// When that copy was issued.
+    copied: Cell<Instant>,
+}
+
+/// A mapped read-back texture (BGRA, top-down).
 pub struct Mapped<'a> {
     cap: &'a Capturer,
+    slot: usize,
     pub data: *const u8,
     pub stride: usize,
+    /// The canvas generation this picture shows.
+    pub generation: u64,
 }
 
 impl Drop for Mapped<'_> {
     fn drop(&mut self) {
-        unsafe { self.cap.ctx.Unmap(&self.cap.stage, 0) };
+        unsafe { self.cap.ctx.Unmap(&self.cap.ring[self.slot].tex, 0) };
     }
 }
 
@@ -300,45 +465,65 @@ impl Mapped<'_> {
 
 type Plan = Vec<(MonitorRect, PxRect, (u32, u32))>;
 
-fn create_stage(
+fn texture_desc(w: u32, h: u32, usage: D3D11_USAGE, cpu: u32) -> D3D11_TEXTURE2D_DESC {
+    D3D11_TEXTURE2D_DESC {
+        Width: w,
+        Height: h,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: usage,
+        BindFlags: 0,
+        CPUAccessFlags: cpu,
+        MiscFlags: 0,
+    }
+}
+
+/// The canvas (GPU only, opaque black so parts of the region outside every monitor are
+/// black) and its two read-back textures.
+fn create_canvas(
     device: &ID3D11Device,
-    ctx: &ID3D11DeviceContext,
     w: u32,
     h: u32,
-) -> Result<ID3D11Texture2D> {
+) -> Result<(ID3D11Texture2D, [Readback; 2])> {
     unsafe {
-        let desc = D3D11_TEXTURE2D_DESC {
-            Width: w,
-            Height: h,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Usage: D3D11_USAGE_STAGING,
-            BindFlags: 0,
-            CPUAccessFlags: (D3D11_CPU_ACCESS_READ.0 | D3D11_CPU_ACCESS_WRITE.0) as u32,
-            MiscFlags: 0,
+        let black = vec![0xFF00_0000u32; w as usize * h as usize];
+        let init = D3D11_SUBRESOURCE_DATA {
+            pSysMem: black.as_ptr() as *const _,
+            SysMemPitch: w * 4,
+            SysMemSlicePitch: 0,
         };
-        let mut stage: Option<ID3D11Texture2D> = None;
+        let mut canvas: Option<ID3D11Texture2D> = None;
         device
-            .CreateTexture2D(&desc, None, Some(&mut stage))
-            .context("CreateTexture2D(staging)")?;
-        let stage = stage.context("no staging texture")?;
-        // Zero (opaque black) so parts of the region outside every monitor are black.
-        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        ctx.Map(&stage, 0, D3D11_MAP_READ_WRITE, 0, Some(&mut mapped))
-            .context("Map(staging init)")?;
-        for y in 0..h as usize {
-            let row = (mapped.pData as *mut u8).add(y * mapped.RowPitch as usize);
-            for x in 0..w as usize {
-                std::ptr::write_unaligned(row.add(x * 4) as *mut u32, 0xFF00_0000);
-            }
-        }
-        ctx.Unmap(&stage, 0);
-        Ok(stage)
+            .CreateTexture2D(
+                &texture_desc(w, h, D3D11_USAGE_DEFAULT, 0),
+                Some(&init),
+                Some(&mut canvas),
+            )
+            .context("CreateTexture2D(canvas)")?;
+        let readback = || -> Result<Readback> {
+            let mut t: Option<ID3D11Texture2D> = None;
+            device
+                .CreateTexture2D(
+                    &texture_desc(w, h, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ.0 as u32),
+                    None,
+                    Some(&mut t),
+                )
+                .context("CreateTexture2D(read-back)")?;
+            Ok(Readback {
+                tex: t.context("no read-back texture")?,
+                generation: Cell::new(None),
+                copied: Cell::new(Instant::now()),
+            })
+        };
+        Ok((
+            canvas.context("no canvas texture")?,
+            [readback()?, readback()?],
+        ))
     }
 }
 
@@ -391,6 +576,12 @@ impl Capturer {
     ) -> Result<Capturer> {
         if stinkshot_platform::wgc_memo::known_hung() {
             bail!("WGC skipped (it hung on this PC recently)");
+        }
+        if stinkshot_platform::wgc_memo::retry_due() {
+            // Retrying here could stall this start for the whole timeout: the retry runs in
+            // the background after the recording and decides for the next one.
+            WGC_PROBE_WANTED.store(true, Ordering::Relaxed);
+            bail!("WGC skipped (it hung on this PC before; retrying in the background)");
         }
         let plan = plan.clone();
         let r = WGC_GATE.run("record-wgc-init", WGC_INIT_TIMEOUT, move || {
@@ -491,6 +682,8 @@ impl Capturer {
                         closed,
                     },
                     got_frame: false,
+                    fresh: false,
+                    upload: None,
                     src: *src,
                     mon_origin: (m.rect.x, m.rect.y),
                     gdi: GdiWatch::new(),
@@ -499,7 +692,7 @@ impl Capturer {
                     color,
                 });
             }
-            let stage = create_stage(&device, &ctx, region.w as u32, region.h as u32)?;
+            let (canvas, ring) = create_canvas(&device, region.w as u32, region.h as u32)?;
             for m in &mons {
                 if let Backend::Wgc { session, .. } = &m.backend {
                     session.StartCapture().context("StartCapture")?;
@@ -510,7 +703,10 @@ impl Capturer {
                 winrt_device: Some(winrt_device),
                 ctx,
                 mons,
-                stage,
+                canvas,
+                canvas_gen: 0,
+                ring,
+                shown: Cell::new(None),
                 backend_name: "Windows Graphics Capture",
                 region,
                 cursor_overlay: false,
@@ -593,6 +789,8 @@ impl Capturer {
                         loss: DupLoss::new(*m),
                     },
                     got_frame: false,
+                    fresh: false,
+                    upload: None,
                     src: *src,
                     mon_origin: (m.rect.x, m.rect.y),
                     gdi: GdiWatch::new(),
@@ -601,13 +799,16 @@ impl Capturer {
                     color,
                 });
             }
-            let stage = create_stage(&device, &ctx, region.w as u32, region.h as u32)?;
+            let (canvas, ring) = create_canvas(&device, region.w as u32, region.h as u32)?;
             Ok(Capturer {
                 device,
                 winrt_device: None,
                 ctx,
                 mons,
-                stage,
+                canvas,
+                canvas_gen: 0,
+                ring,
+                shown: Cell::new(None),
                 backend_name: "DXGI Desktop Duplication",
                 region,
                 // Desktop Duplication frames never contain the pointer.
@@ -620,50 +821,30 @@ impl Capturer {
         }
     }
 
-    /// True when the caller must draw the pointer onto each frame (`composite_cursor`).
+    /// True when the caller must draw the pointer onto each frame (`CursorTracker`).
     pub fn needs_cursor_overlay(&self) -> bool {
         self.cursor_overlay
     }
 
-    /// Alpha-blend the current pointer into a BGRA frame of the capture region.
-    pub fn composite_cursor(&self, bgra: &mut [u8], w: usize, h: usize) {
-        if !self.cursor_overlay || bgra.len() < w * h * 4 {
-            return;
+    /// The captured region, virtual-desktop px.
+    pub fn region(&self) -> PxRect {
+        self.region
+    }
+
+    /// Start of the recording proper: from now on a monitor's picture counts as fresh only
+    /// once it delivers a new one (`all_fresh`), so nothing captured earlier (such as the
+    /// countdown window) is taken for the first frame without need. A static monitor
+    /// delivers nothing; the recorder accepts its current picture after a short settle time.
+    pub fn restart_frames(&mut self) {
+        for m in &mut self.mons {
+            m.fresh = false;
         }
-        // Pointer shapes are at most a few hundred px; draw into a small transparent patch
-        // centered on the pointer instead of converting the whole frame.
-        const HALF: i32 = 160;
-        let pos = stinkshot_platform::input::cursor_pos();
-        let origin = stinkshot_core::PxPoint {
-            x: pos.x - HALF,
-            y: pos.y - HALF,
-        };
-        let mut patch = stinkshot_core::Rgba::new(HALF as u32 * 2, HALF as u32 * 2);
-        stinkshot_platform::capture::draw_cursor(&mut patch, origin);
-        let pw = patch.width as i32;
-        for py in 0..patch.height as i32 {
-            let fy = origin.y + py - self.region.y;
-            if fy < 0 || fy >= h as i32 {
-                continue;
-            }
-            for px in 0..pw {
-                let s = &patch.data[((py * pw + px) * 4) as usize..][..4];
-                let a = s[3] as u32;
-                if a == 0 {
-                    continue;
-                }
-                let fx = origin.x + px - self.region.x;
-                if fx < 0 || fx >= w as i32 {
-                    continue;
-                }
-                let d = &mut bgra[(fy as usize * w + fx as usize) * 4..][..4];
-                // s is RGBA, d is BGRA.
-                for (di, si) in [(0usize, 2usize), (1, 1), (2, 0)] {
-                    d[di] = ((s[si] as u32 * a + d[di] as u32 * (255 - a)) / 255) as u8;
-                }
-                d[3] = 255;
-            }
-        }
+    }
+
+    /// True when every monitor delivered a picture since the capture started or since
+    /// `restart_frames`.
+    pub fn all_fresh(&self) -> bool {
+        self.mons.iter().all(|m| m.fresh)
     }
 
     /// Let go of the display duplications so a replacement capturer can take them: a
@@ -695,7 +876,20 @@ impl Capturer {
         }
         self.recheck_colors()?;
         let mut stats = PollStats::default();
+        let mut hdr_copied = false;
         for m in &mut self.mons {
+            // An HDR frame copied by the previous poll: convert it now (the copy is done by
+            // now, so the map does not wait), before a new frame overwrites it.
+            if m.hdr.as_ref().is_some_and(|h| h.pending) {
+                let upload = upload_of(&self.device, m)?.clone();
+                if let Some(h) = &mut m.hdr
+                    && h.resolve(&self.ctx, &upload, &self.canvas, m.src, m.dst)?
+                {
+                    m.got_frame = true;
+                    m.fresh = true;
+                    self.canvas_gen += 1;
+                }
+            }
             // HDR monitors copy into their FP16 staging texture at its origin instead.
             let target = match &m.hdr {
                 Some(h) => CopyTarget {
@@ -704,7 +898,7 @@ impl Capturer {
                     format: DXGI_FORMAT_R16G16B16A16_FLOAT,
                 },
                 None => CopyTarget {
-                    tex: &self.stage,
+                    tex: &self.canvas,
                     dst: m.dst,
                     format: DXGI_FORMAT_B8G8R8A8_UNORM,
                 },
@@ -750,19 +944,43 @@ impl Capturer {
                 self.color_due = true;
             }
             if got {
-                m.got_frame = true;
-                if let Some(h) = &mut m.hdr {
-                    h.pending = true;
-                    h.resolve(&self.ctx, &self.stage, m.src, m.dst)?;
+                match &mut m.hdr {
+                    // Converted by the next poll (it then counts as this monitor's picture).
+                    Some(h) => {
+                        h.pending = true;
+                        hdr_copied = true;
+                    }
+                    None => {
+                        m.got_frame = true;
+                        m.fresh = true;
+                        self.canvas_gen += 1;
+                    }
                 }
             }
             if matches!(m.backend, Backend::Dup { .. })
-                && gdi_fallback(m, got, &self.ctx, &self.stage, self.frame_interval)
+                && gdi_fallback(
+                    m,
+                    got,
+                    &self.device,
+                    &self.ctx,
+                    &self.canvas,
+                    self.frame_interval,
+                )
             {
                 stats.new_frames += 1;
+                self.canvas_gen += 1;
             }
         }
+        if hdr_copied {
+            // Start the FP16 copies now so they are done by the next poll.
+            unsafe { self.ctx.Flush() };
+        }
         Ok(stats)
+    }
+
+    /// Generation of the canvas: changes whenever a new picture lands in it.
+    pub fn latest_gen(&self) -> u64 {
+        self.canvas_gen
     }
 
     /// Re-read each display's HDR state and SDR white level (once a second, sooner when
@@ -829,21 +1047,290 @@ impl Capturer {
         Ok(())
     }
 
-    /// Map the staging picture for reading (BGRA, top-down).
-    pub fn map(&self) -> Result<Mapped<'_>> {
+    /// The ring slot holding the newest canvas copy, if any.
+    fn newest_slot(&self) -> Option<usize> {
+        (0..2)
+            .filter(|&i| self.ring[i].generation.get().is_some())
+            .max_by_key(|&i| self.ring[i].generation.get())
+    }
+
+    /// The slot a new copy goes to: never the shown one.
+    fn free_slot(&self) -> usize {
+        match self.shown.get() {
+            Some(s) => 1 - s,
+            None => 0,
+        }
+    }
+
+    fn copy_canvas_to(&self, slot: usize) {
+        let r = &self.ring[slot];
+        unsafe { self.ctx.CopyResource(&r.tex, &self.canvas) };
+        r.generation.set(Some(self.canvas_gen));
+        r.copied.set(Instant::now());
+    }
+
+    /// Start copying the canvas for the next frame, unless a copy of it exists already. The
+    /// GPU works on it while the caller waits for the deadline; `read` then maps it without
+    /// waiting.
+    pub fn precopy(&self) {
+        let newest = self
+            .newest_slot()
+            .and_then(|i| self.ring[i].generation.get());
+        if newest == Some(self.canvas_gen) {
+            return;
+        }
+        self.copy_canvas_to(self.free_slot());
+        unsafe { self.ctx.Flush() };
+    }
+
+    /// Map the newest picture for reading. A copy made by `precopy` at most `max_age` ago
+    /// is used even when the canvas changed since (those changes go to the next frame);
+    /// otherwise the canvas is copied now and the map waits for the GPU.
+    pub fn read(&self, max_age: Duration) -> Result<Mapped<'_>> {
+        let slot = match self.newest_slot() {
+            Some(i) if self.ring[i].generation.get() == Some(self.canvas_gen) => i,
+            Some(i)
+                if Some(i) != self.shown.get()
+                    && self.ring[i].copied.get().elapsed() <= max_age =>
+            {
+                i
+            }
+            _ => {
+                let f = self.free_slot();
+                self.copy_canvas_to(f);
+                f
+            }
+        };
+        self.map_slot(slot)
+    }
+
+    /// Map the picture `read` returned last again (to redraw parts of the frame over the
+    /// same picture); like `read` when there is none.
+    pub fn read_shown(&self) -> Result<Mapped<'_>> {
+        match self.shown.get() {
+            Some(s) => self.map_slot(s),
+            None => self.read(Duration::ZERO),
+        }
+    }
+
+    fn map_slot(&self, slot: usize) -> Result<Mapped<'_>> {
+        let r = &self.ring[slot];
         unsafe {
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             self.ctx
-                .Map(&self.stage, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-                .context("Map(staging)")
+                .Map(&r.tex, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .context("Map(read-back)")
                 .map_err(|e| device_lost_or(&self.device, e))?;
+            self.shown.set(Some(slot));
             Ok(Mapped {
                 cap: self,
+                slot,
                 data: mapped.pData as *const u8,
                 stride: mapped.RowPitch as usize,
+                generation: r.generation.get().unwrap_or(0),
             })
         }
     }
+}
+
+/// Half the side of the square patch the pointer is drawn into (pointer images are at most
+/// a few hundred px).
+const CURSOR_HALF: i32 = 160;
+
+/// Draws the pointer for the recorder when the backend cannot include it (Desktop
+/// Duplication). The pointer image is rendered once per shape and monitor, not per frame,
+/// and the recorder redraws only the part of the frame the pointer covers.
+#[derive(Default)]
+pub struct CursorTracker {
+    cache: Option<CursorPatch>,
+}
+
+struct CursorPatch {
+    /// Pointer handle and monitor (the image is drawn at the monitor's scale).
+    key: (isize, isize),
+    /// `2 * CURSOR_HALF` square, straight-alpha RGBA, the hotspot at the center.
+    patch: stinkshot_core::Rgba,
+    /// Bounding box of the non-transparent pixels in `patch`: x0, y0, x1, y1.
+    bbox: Option<(i32, i32, i32, i32)>,
+}
+
+/// Where the pointer is drawn in one frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CursorDraw {
+    /// Shape, monitor and position: when it changes the frame must be redrawn.
+    key: (isize, isize, i32, i32),
+    /// The patch's top-left in frame px.
+    origin: (i32, i32),
+    /// The part of the frame the pointer covers, widened to even coordinates (x, y, w, h;
+    /// empty when the pointer is outside the region).
+    pub rect: (usize, usize, usize, usize),
+}
+
+impl CursorTracker {
+    pub fn new() -> CursorTracker {
+        CursorTracker::default()
+    }
+
+    /// The pointer for this frame of a `w` x `h` capture of `region`, or None while it is
+    /// hidden.
+    pub fn current(&mut self, region: PxRect, w: usize, h: usize) -> Option<CursorDraw> {
+        use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+        use windows::Win32::UI::WindowsAndMessaging::{CURSOR_SHOWING, CURSORINFO, GetCursorInfo};
+        let mut ci = CURSORINFO {
+            cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe { GetCursorInfo(&mut ci) }.ok()?;
+        if ci.flags.0 & CURSOR_SHOWING.0 == 0 || ci.hCursor.is_invalid() {
+            return None;
+        }
+        let pos = ci.ptScreenPos;
+        let mon = unsafe { MonitorFromPoint(pos, MONITOR_DEFAULTTONEAREST) }.0 as isize;
+        let key = (ci.hCursor.0 as isize, mon);
+        if self.cache.as_ref().is_none_or(|c| c.key != key) {
+            // A failed render is retried on the next frame instead of being cached.
+            let shot = stinkshot_platform::capture::cursor_shot()?;
+            let side = CURSOR_HALF as u32 * 2;
+            let mut patch = stinkshot_core::Rgba::new(side, side);
+            let centered = stinkshot_platform::capture::CursorShot {
+                top_left: stinkshot_core::PxPoint {
+                    x: CURSOR_HALF - shot.hotspot.x,
+                    y: CURSOR_HALF - shot.hotspot.y,
+                },
+                ..shot
+            };
+            stinkshot_platform::capture::draw_cursor_shot(
+                &mut patch,
+                stinkshot_core::PxPoint { x: 0, y: 0 },
+                &centered,
+            );
+            let bbox = alpha_bbox(&patch);
+            self.cache = Some(CursorPatch { key, patch, bbox });
+        }
+        let c = self.cache.as_ref()?;
+        let origin = (
+            pos.x - CURSOR_HALF - region.x,
+            pos.y - CURSOR_HALF - region.y,
+        );
+        let rect = c
+            .bbox
+            .and_then(|(x0, y0, x1, y1)| {
+                even_rect(
+                    origin.0 + x0,
+                    origin.1 + y0,
+                    origin.0 + x1,
+                    origin.1 + y1,
+                    w,
+                    h,
+                )
+            })
+            .unwrap_or((0, 0, 0, 0));
+        Some(CursorDraw {
+            key: (key.0, key.1, pos.x, pos.y),
+            origin,
+            rect,
+        })
+    }
+
+    /// The pixels of `d.rect` from the clean frame `src` (`stride` bytes per row, frame
+    /// coordinates) with the pointer blended in, into `out` (tightly packed BGRA).
+    pub fn render_rect(&self, d: &CursorDraw, src: &[u8], stride: usize, out: &mut Vec<u8>) {
+        let (rx, ry, rw, rh) = d.rect;
+        out.clear();
+        for y in ry..ry + rh {
+            out.extend_from_slice(&src[y * stride + rx * 4..y * stride + (rx + rw) * 4]);
+        }
+        self.blend(d, out, rw * 4, (rx, ry, rw, rh));
+    }
+
+    /// Blend the pointer into a whole `w` x `h` BGRA frame (tightly packed).
+    pub fn blend_full(&self, d: &CursorDraw, bgra: &mut [u8], w: usize) {
+        let (rx, ry, rw, rh) = d.rect;
+        if rw == 0 || rh == 0 {
+            return;
+        }
+        let start = ry * w * 4 + rx * 4;
+        self.blend(d, &mut bgra[start..], w * 4, d.rect);
+    }
+
+    /// Blend into `buf`, which starts at frame pixel (`rect.0`, `rect.1`) with `stride`
+    /// bytes per row and covers `rect`.
+    fn blend(
+        &self,
+        d: &CursorDraw,
+        buf: &mut [u8],
+        stride: usize,
+        rect: (usize, usize, usize, usize),
+    ) {
+        let Some(c) = &self.cache else { return };
+        let (rx, ry, rw, rh) = rect;
+        let pw = c.patch.width as i32;
+        let ph = c.patch.height as i32;
+        for y in 0..rh {
+            let py = (ry + y) as i32 - d.origin.1;
+            if py < 0 || py >= ph {
+                continue;
+            }
+            for x in 0..rw {
+                let px = (rx + x) as i32 - d.origin.0;
+                if px < 0 || px >= pw {
+                    continue;
+                }
+                let s = &c.patch.data[((py * pw + px) * 4) as usize..][..4];
+                let a = s[3] as u32;
+                if a == 0 {
+                    continue;
+                }
+                let o = &mut buf[y * stride + x * 4..][..4];
+                // s is RGBA, o is BGRA.
+                for (di, si) in [(0usize, 2usize), (1, 1), (2, 0)] {
+                    o[di] = ((s[si] as u32 * a + o[di] as u32 * (255 - a)) / 255) as u8;
+                }
+                o[3] = 255;
+            }
+        }
+    }
+}
+
+/// Bounding box (x0, y0, x1, y1) of the pixels with alpha in an RGBA image.
+fn alpha_bbox(img: &stinkshot_core::Rgba) -> Option<(i32, i32, i32, i32)> {
+    let (w, h) = (img.width as i32, img.height as i32);
+    let mut b: Option<(i32, i32, i32, i32)> = None;
+    for y in 0..h {
+        for x in 0..w {
+            if img.data[((y * w + x) * 4 + 3) as usize] != 0 {
+                b = Some(match b {
+                    None => (x, y, x + 1, y + 1),
+                    Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1)),
+                });
+            }
+        }
+    }
+    b
+}
+
+/// The rect (x0, y0)-(x1, y1) clipped to a `w` x `h` frame and widened to even coordinates
+/// (`w` and `h` are even); None when nothing is left.
+fn even_rect(
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    w: usize,
+    h: usize,
+) -> Option<(usize, usize, usize, usize)> {
+    let x0 = x0.max(0) & !1;
+    let y0 = y0.max(0) & !1;
+    let x1 = (x1.min(w as i32) + 1) & !1;
+    let y1 = (y1.min(h as i32) + 1) & !1;
+    (x1 > x0 && y1 > y0).then(|| {
+        (
+            x0 as usize,
+            y0 as usize,
+            (x1 - x0) as usize,
+            (y1 - y0) as usize,
+        )
+    })
 }
 
 /// Where a monitor's frames are copied: the shared BGRA stage, or an HDR monitor's FP16
@@ -1201,8 +1688,9 @@ impl GdiWatch {
 fn gdi_fallback(
     m: &mut MonCap,
     got: bool,
+    device: &ID3D11Device,
     ctx: &ID3D11DeviceContext,
-    stage: &ID3D11Texture2D,
+    canvas: &ID3D11Texture2D,
     interval: Duration,
 ) -> bool {
     let now = Instant::now();
@@ -1288,39 +1776,42 @@ fn gdi_fallback(
             );
         }
     }
-    if let Err(e) = write_rgba(ctx, stage, m.dst, &img) {
+    let dst = m.dst;
+    let written = upload_of(device, m).and_then(|up| write_rgba(ctx, up, canvas, dst, &img));
+    let g = &mut m.gdi;
+    if let Err(e) = written {
         log::warn!("GDI grab of {}: {e:#}", m.color.device);
-        // The stage may not show this grab: compare the next one against nothing.
+        // The canvas may not show this grab: compare the next one against nothing.
         g.prev = None;
         return false;
     }
     g.prev = Some(img.data);
+    g.gdi_frames += 1;
     m.got_frame = true;
-    m.gdi.gdi_frames += 1;
+    m.fresh = true;
     true
 }
 
-/// Write an RGBA image into the BGRA staging texture at `dst`.
+/// Write an RGBA image into the canvas at `dst` (through the monitor's upload texture).
 fn write_rgba(
     ctx: &ID3D11DeviceContext,
-    stage: &ID3D11Texture2D,
+    upload: &ID3D11Texture2D,
+    canvas: &ID3D11Texture2D,
     dst: (u32, u32),
     img: &stinkshot_core::Rgba,
 ) -> Result<()> {
     let (w, h) = (img.width as usize, img.height as usize);
     unsafe {
         let mut to = D3D11_MAPPED_SUBRESOURCE::default();
-        ctx.Map(stage, 0, D3D11_MAP_READ_WRITE, 0, Some(&mut to))
-            .context("Map(staging for GDI)")?;
+        ctx.Map(upload, 0, D3D11_MAP_WRITE, 0, Some(&mut to))
+            .context("Map(upload for GDI)")?;
         let tp = to.RowPitch as usize;
         for y in 0..h {
-            let row = std::slice::from_raw_parts_mut(
-                (to.pData as *mut u8).add((dst.1 as usize + y) * tp + dst.0 as usize * 4),
-                w * 4,
-            );
+            let row = std::slice::from_raw_parts_mut((to.pData as *mut u8).add(y * tp), w * 4);
             rgba_row_to_bgra(&img.data[y * w * 4..(y + 1) * w * 4], row);
         }
-        ctx.Unmap(stage, 0);
+        ctx.Unmap(upload, 0);
+        copy_upload(ctx, canvas, upload, dst, w as u32, h as u32);
     }
     Ok(())
 }
@@ -1373,5 +1864,110 @@ impl Drop for Capturer {
                 ),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texture(device: &ID3D11Device, w: u32, h: u32, staging: bool) -> ID3D11Texture2D {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: if staging {
+                D3D11_USAGE_STAGING
+            } else {
+                D3D11_USAGE_DEFAULT
+            },
+            BindFlags: 0,
+            CPUAccessFlags: if staging {
+                D3D11_CPU_ACCESS_READ.0 as u32
+            } else {
+                0
+            },
+            MiscFlags: 0,
+        };
+        let mut t = None;
+        unsafe { device.CreateTexture2D(&desc, None, Some(&mut t)) }.unwrap();
+        t.unwrap()
+    }
+
+    /// GPU -> CPU read-back of a 4K frame: map right after the copy (old) against mapping
+    /// the copy made one frame earlier. Offscreen textures only (no screen capture).
+    /// `cargo test -p stinkshot-record --release --lib bench_readback -- --ignored --nocapture`
+    #[test]
+    #[ignore = "benchmark; prints timings"]
+    fn bench_readback() {
+        let (w, h) = (3840u32, 2160u32);
+        let mut device = None;
+        let mut ctx = None;
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut ctx),
+            )
+            .unwrap();
+        }
+        let (device, ctx) = (device.unwrap(), ctx.unwrap());
+        let frame = texture(&device, w, h, false);
+        let canvas = texture(&device, w, h, false);
+        let st = [texture(&device, w, h, true), texture(&device, w, h, true)];
+        let touch = |t: &ID3D11Texture2D| unsafe {
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            ctx.Map(t, 0, D3D11_MAP_READ, 0, Some(&mut m)).unwrap();
+            let p = m.pData as *const u8;
+            let mut sum = 0u64;
+            for y in 0..h as usize {
+                sum += *p.add(y * m.RowPitch as usize) as u64;
+            }
+            ctx.Unmap(t, 0);
+            sum
+        };
+        let mut sync = Vec::new();
+        let mut piped = Vec::new();
+        for i in 0..120 {
+            let t = Instant::now();
+            unsafe {
+                ctx.CopyResource(&canvas, &frame);
+                ctx.CopyResource(&st[0], &canvas);
+            }
+            std::hint::black_box(touch(&st[0]));
+            sync.push(t.elapsed().as_secs_f64() * 1000.0);
+            std::thread::sleep(Duration::from_millis(8));
+            let t = Instant::now();
+            unsafe {
+                ctx.CopyResource(&canvas, &frame);
+                ctx.CopyResource(&st[i % 2], &canvas);
+                ctx.Flush();
+            }
+            if i > 0 {
+                std::hint::black_box(touch(&st[(i + 1) % 2]));
+            }
+            piped.push(t.elapsed().as_secs_f64() * 1000.0);
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        for v in [&mut sync, &mut piped] {
+            v.sort_by(|a, b| a.total_cmp(b));
+        }
+        println!(
+            "4K read-back: copy+map same texture median {:.2} ms (p90 {:.2}); \
+             map the previous copy median {:.2} ms (p90 {:.2})",
+            sync[60], sync[108], piped[60], piped[108]
+        );
     }
 }

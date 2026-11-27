@@ -22,10 +22,15 @@ Modules (all private except the re-exports in `lib.rs`):
 
 ## Design decisions
 
-- **Video path**: capture -> GPU `CopySubresourceRegion` into one staging texture (only the
-  region; several monitors are composited by copying each intersection) -> map -> overlays on a
-  tiny-skia pixmap only when something is visible -> CPU BGRA->NV12 -> sink writer takes NV12.
-  Pictures are reused (no re-map, no re-convert) while the screen is static and no overlay is live.
+- **Video path**: capture -> GPU `CopySubresourceRegion` into one GPU canvas texture (only the
+  region; several monitors are composited by copying each intersection; GDI grabs and HDR
+  conversions go through a per-monitor upload texture) -> canvas copied into one of two
+  read-back textures a few ms before the frame is due -> map at the deadline -> CPU BGRA->NV12
+  straight into a reused encoder buffer -> sink writer takes NV12. Click/key/webcam overlays
+  are drawn on a tiny-skia pixmap only while visible; the pointer (Desktop Duplication) is
+  drawn and converted over its own small area only. While the screen is static a frame is a
+  new sample around the previous frame's buffer (no map, no convert, no copy). See
+  "Recording performance (Nov 26 2026)".
 - **tiny-skia channel order**: the overlay pixmap holds BGRA bytes; every colour is passed with
   R and B swapped so the bytes land in BGRA order. Frames are opaque so premultiplied == straight.
 - **Clock**: video frame `n` is stamped `n/fps`; frames are written at their deadline, duplicating
@@ -52,7 +57,8 @@ Modules (all private except the re-exports in `lib.rs`):
   this crate does not depend on `platform::monitors` being implemented.
 - Webcam / audio device that was explicitly requested but cannot be opened makes `Recorder::start`
   fail with a descriptive error (no silent downgrade).
-- **trim** decodes to RGB32 (video processor), converts to NV12 and re-encodes; audio is decoded
+- **trim** decodes to NV12 (the decoder's own format; before Nov 26 2026 RGB32 through the
+  video processor and back to NV12) and copies the planes into the encoder's buffer; audio is decoded
   to 48 kHz PCM16 and re-encoded to AAC, head/tail trimmed on sample boundaries. Output bitrate is
   the source's average bitrate clamped to 2..60 Mbps.
 - **to_gif**: target-fps sampling of the decoded stream; unchanged frames are merged into the
@@ -217,8 +223,57 @@ design), and one 120 FPS run under full load found only 1 of 30 beeps in its aud
 load effects, not frame-rate effects: the 30 FPS baseline run in the same window was just as
 noisy (A/V offset -8..+64 ms).
 
+## Recording performance (Nov 26 2026)
+
+Measured with `#[ignore]` benches that touch no screen (`cargo test -p stinkshot-record
+--release --lib <name> -- --ignored --nocapture`), on the dev PC (Ryzen 5 5600X, RTX 3060 Ti)
+while other builds kept the CPU at 100%, so absolute numbers are noisy; the ratios held over
+repeated runs.
+
+- **Start latency.** `Recorder::prepare` opens everything without starting the clock and
+  `Recorder::begin` starts it; the app prepares when its countdown starts and begins when the
+  countdown window has closed (150 ms after, or at once when Hide From Captures keeps the
+  countdown out of captures). After `begin` the first frame must be a picture delivered after
+  it (`Capturer::restart_frames`), or, for a monitor whose screen does not change, its current
+  picture after 100 ms (`SETTLE_AFTER_BEGIN`). The video thread (encoder + capture) and each
+  audio source and the webcam open in parallel. Esc during the countdown cancels the prepared
+  recorder; the encoder is released before the empty temp file is deleted.
+- **WGC retry off the start path.** See "Known limitations".
+- **BGRA -> NV12** (`bench_nv12`): bounds-check-free row kernels (`as_chunks`) compiled
+  twice, generic and with AVX2 (runtime detection; the compiler vectorizes the same integer
+  formula, so output is bit-identical to the old converter, which stays in the tests as the
+  oracle), and a persistent 3-thread pool plus the caller instead of 4 threads spawned per
+  frame. 3840x2160: old 51.6 ms single / 100.7 ms with spawned threads (the spawns starve under
+  load) -> new 4.0 ms pooled (10.1 ms on one thread). 2560x1440: 20.8 / 40.0 -> 1.85 ms.
+  1920x1080: 16.4 / 49.6 -> 0.97 ms.
+- **Encoder buffers** (`mf::FramePool`): frames are converted straight into a locked
+  `IMFMediaBuffer`, reused once Media Foundation has released it (reference count probe); a
+  repeated frame is a new sample around the last frame's buffer, which is never written while
+  it may still be read. No per-frame `MFCreateMemoryBuffer` + 12 MB copy (4K) any more.
+- **Read-back** (`bench_readback`, 4K, offscreen textures): map right after the copy 2.16 ms
+  median (p90 7.05 ms); map a copy issued earlier 0.15 ms (p90 0.18 ms). The recorder issues
+  the copy 4 ms before the deadline (`PRECOPY_LEAD`), so a frame shows the screen as it was up
+  to about 4 ms before its deadline (not a whole frame earlier). HDR frames are resolved one
+  poll after their FP16 copy (no wait), with one map each instead of two.
+- **Pointer** (Desktop Duplication + Include Cursor): the pointer image is rendered once per
+  shape and monitor; frames convert the mapped picture directly and redraw only the pointer's
+  area; an unchanged pointer on a static screen costs nothing (previously every frame copied
+  the whole frame into a pixmap, rendered the pointer twice with GDI and converted the frame).
+- **GIF jobs** capture at max(2 x GIF FPS, 30) instead of the MP4 rate.
+- **Trim** (`bench_trim`, 6 s cut of a synthetic clip): 1920x1080 15.2 s (old RGB path, video
+  only) -> 8.5 s (NV12, video + audio); 2560x1440 20.4 -> 5.5 s. `trim_nv12_matches_the_source`
+  checks padded (566x318) and unpadded sizes: mean absolute difference to the source frames
+  0.37-0.44. `sample_to_bgra` and the NV12 copy check every row against the buffer's real size
+  (`IMF2DBuffer2::Lock2DSize`) before reading.
+
+Not done: GPU-side BGRA -> NV12 and handing D3D11 surfaces to NVENC (zero copy). With the
+converter at about 4 ms for a 4K frame on a loaded CPU it is no longer the bottleneck; worth
+revisiting only if 4K at 120 FPS still drops frames.
+
 ## Contract changes (additive)
 
+- `Recorder::prepare(RecordOptions) -> Result<Recorder>` and `Recorder::begin(&self)` (Nov 26
+  2026): open everything without starting the clock, then start it; `start` is both.
 - `Recorder::capture_backend(&self) -> &'static str` ("Windows Graphics Capture" or
   "DXGI Desktop Duplication").
 - `primary_monitor_rect() -> Option<PxRect>` free function (used by tests / tools).
@@ -252,7 +307,10 @@ noisy (A/V offset -8..+64 ms).
   After a hang the process skips WGC for later recordings while that helper is still blocked and
   for 5 minutes after (`stinkshot_platform::hang::HangGate`), so only the first start pays 3 s and
   a hung WGC costs one blocked thread per process (it cost one per recording every 5 minutes
-  before the Nov 8 soak test; docs/notes/platform.md, "Soak test").
+  before the Nov 8 soak test; docs/notes/platform.md, "Soak test"). Since Nov 26 2026 a
+  remembered hang (`wgc_memo`) whose retry window has passed no longer makes a recording wait
+  for the retry: the recording uses Desktop Duplication and the retry runs on a background
+  thread after it (`capture::run_wgc_probe_if_due`), updating the memo for the next one.
   The Desktop Duplication fallback cannot include the mouse cursor (`include_cursor` is ignored there),
   duplicates only monitors on a single GPU, and ignores rotated outputs.
 - No device-change handling for audio (the default render device is bound at start).

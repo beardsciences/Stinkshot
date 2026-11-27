@@ -14,7 +14,9 @@
 //!   Store `config.capture.last_region`.
 //! - RegionChosen(Scrolling): run the scroll loop on a worker (`input::scroll_at`,
 //!   `capture::capture_rect`, `Stitcher`), show `ScrollHud`, then Annotate the result.
-//! - RegionChosen(Record*): Countdown -> `Recorder::start` + RecordFrame + RecordHud ->
+//! - RegionChosen(Record*): Countdown with `Recorder::prepare` on a worker meanwhile ->
+//!   countdown closed -> `Recorder::begin` + RecordFrame + RecordHud (no countdown:
+//!   `Recorder::start`) ->
 //!   on stop, TrimWindow -> TrimDone -> `record::trim` / `record::to_gif` on a worker ->
 //!   history + toast.
 //! - RegionChosen(Ocr): OCR the region on a worker, copy text, toast with preview.
@@ -919,9 +921,23 @@ struct PendingRecord {
     gif: bool,
 }
 
+/// The recorder opened during the countdown (`Recorder::prepare`).
+enum Prep {
+    /// Still opening on a worker.
+    Waiting,
+    Ready(Box<Recorder>),
+}
+
 enum Rec {
     Idle,
-    Countdown(PendingRecord),
+    /// The countdown shows while the recorder opens its devices; it begins recording when the
+    /// countdown has closed (`begin_at`).
+    Countdown {
+        pending: PendingRecord,
+        prep: Prep,
+        /// Set when the countdown window has closed: recording begins at this time.
+        begin_at: Option<Instant>,
+    },
     /// Recorder is being created on a worker.
     Starting {
         pending: PendingRecord,
@@ -1071,6 +1087,17 @@ fn fmt_duration(d: Duration) -> String {
         format!("{}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
     } else {
         format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// Capture frame rate of a recording. A GIF job is sampled down to the GIF frame rate on
+/// export, so it records at twice that (at least 30 FPS) instead of the MP4 rate: less to
+/// capture, convert and encode, and still smooth when saved as MP4 from the trim window.
+fn record_fps(rc: &stinkshot_core::config::Recording, gif: bool) -> u32 {
+    if gif {
+        (rc.gif_fps.clamp(1, 50) * 2).max(30).clamp(5, 120)
+    } else {
+        rc.fps.clamp(5, 120)
     }
 }
 
@@ -1503,7 +1530,7 @@ impl Shell {
                 }
             }
             // Not recording yet: do not start under the shutdown.
-            Rec::Countdown(_) | Rec::Starting { .. } => self.record_cancel(),
+            Rec::Countdown { .. } | Rec::Starting { .. } => self.record_cancel(),
             _ => {}
         }
         let _ = END_SESSION.compare_exchange(
@@ -2307,7 +2334,19 @@ impl Shell {
                 });
             }
             // A recording that has not begun must not begin under the exit.
-            Rec::Countdown(_) => self.countdown = None,
+            Rec::Countdown { pending, prep, .. } => {
+                self.countdown = None;
+                match prep {
+                    Prep::Ready(rec) => workers::cancel_recorder(&self.env(), *rec),
+                    // Cancelled when it arrives (`recorder_started`).
+                    Prep::Waiting => {
+                        self.rec = Rec::Starting {
+                            pending,
+                            cancel: true,
+                        }
+                    }
+                }
+            }
             Rec::Starting { pending, .. } => {
                 self.rec = Rec::Starting {
                     pending,
@@ -2405,8 +2444,18 @@ impl Shell {
                 };
                 let secs = self.shared.config.recording.countdown_seconds;
                 if secs > 0 {
+                    // The recorder opens its devices while the countdown runs and begins
+                    // the moment the countdown window is gone.
+                    let Some(opts) = self.record_options(&pending) else {
+                        return;
+                    };
                     self.countdown = Some(Slot::new(Countdown::new(secs, rect)));
-                    self.rec = Rec::Countdown(pending);
+                    self.rec = Rec::Countdown {
+                        pending,
+                        prep: Prep::Waiting,
+                        begin_at: None,
+                    };
+                    workers::prepare_recorder(&self.env(), opts);
                     self.touch();
                 } else {
                     self.begin_recording(pending);
@@ -2431,7 +2480,7 @@ impl Shell {
                 };
                 self.begin_overlay(OverlayMode::SelectRegion(purpose));
             }
-            Rec::Countdown(_) => self.record_cancel(),
+            Rec::Countdown { .. } => self.record_cancel(),
             Rec::Active { .. } => self.record_stop(),
             _ => self.notify(
                 tr!("shell.busy.recording"),
@@ -2441,7 +2490,21 @@ impl Shell {
         }
     }
 
+    /// Start recording right away (no countdown).
     fn begin_recording(&mut self, pending: PendingRecord) {
+        let Some(opts) = self.record_options(&pending) else {
+            return;
+        };
+        self.rec = Rec::Starting {
+            pending,
+            cancel: false,
+        };
+        workers::start_recorder(&self.env(), opts);
+    }
+
+    /// Recorder options for `pending` from the settings; None (after telling the user) when
+    /// there is nowhere to write the recording.
+    fn record_options(&mut self, pending: &PendingRecord) -> Option<RecordOptions> {
         let rc = self.shared.config.recording.clone();
         let output = match workers::temp_recording_path(&self.shared.history) {
             Ok(p) => p,
@@ -2453,13 +2516,13 @@ impl Shell {
                 );
                 self.notify(tr!("shell.record.start_failed"), body, true);
                 self.rec = Rec::Idle;
-                return;
+                return None;
             }
         };
-        let opts = RecordOptions {
+        Some(RecordOptions {
             region: pending.rect,
             output,
-            fps: rc.fps.clamp(5, 120),
+            fps: record_fps(&rc, pending.gif),
             bitrate_kbps: rc.bitrate_kbps.max(500),
             system_audio: rc.system_audio,
             microphone: rc.microphone,
@@ -2473,12 +2536,7 @@ impl Shell {
             show_keys: rc.show_keys,
             include_cursor: self.shared.config.capture.include_cursor,
             accent: self.shared.accent,
-        };
-        self.rec = Rec::Starting {
-            pending,
-            cancel: false,
-        };
-        workers::start_recorder(&self.env(), opts);
+        })
     }
 
     fn record_summary(&self, gif: bool, fps: u32) -> String {
@@ -2500,8 +2558,19 @@ impl Shell {
 
     fn record_cancel(&mut self) {
         match std::mem::replace(&mut self.rec, Rec::Idle) {
-            Rec::Countdown(_) => {
+            Rec::Countdown { pending, prep, .. } => {
                 self.countdown = None;
+                match prep {
+                    // Nothing was written yet: cancelling deletes the empty file.
+                    Prep::Ready(rec) => workers::cancel_recorder(&self.env(), *rec),
+                    // Still opening: cancelled when it arrives (`recorder_started`).
+                    Prep::Waiting => {
+                        self.rec = Rec::Starting {
+                            pending,
+                            cancel: true,
+                        }
+                    }
+                }
                 self.touch();
             }
             Rec::Starting { pending, .. } => {
@@ -2622,20 +2691,51 @@ impl Shell {
 
     fn tick_recording(&mut self) {
         self.tick_delay();
-        // Countdown -> start.
-        if let Rec::Countdown(p) = &self.rec {
+        // Countdown -> close it -> begin.
+        if let Rec::Countdown { begin_at, .. } = &mut self.rec
+            && begin_at.is_none()
+        {
             let done = self
                 .countdown
                 .as_ref()
                 .map(|c| c.s.finished())
                 .unwrap_or(true);
             if done {
-                let pending = p.clone();
                 self.countdown = None;
+                // A countdown hidden from captures cannot be in the recording; otherwise
+                // give its window time to leave the screen (the recorder then waits for a
+                // picture captured after `begin`).
+                let gap = if self.shared.config.general.hide_from_captures {
+                    Duration::ZERO
+                } else {
+                    DELAY_CLOSE_GAP
+                };
+                *begin_at = Some(Instant::now() + gap);
                 self.touch();
-                self.begin_recording(pending);
             } else {
                 wake::wake_after(Duration::from_millis(100));
+            }
+        }
+        if let Rec::Countdown {
+            begin_at: Some(at), ..
+        } = &self.rec
+        {
+            let at = *at;
+            if Instant::now() < at {
+                wake::wake_after(at.saturating_duration_since(Instant::now()));
+            } else if let Rec::Countdown { pending, prep, .. } =
+                std::mem::replace(&mut self.rec, Rec::Idle)
+            {
+                match prep {
+                    Prep::Ready(rec) => self.activate_recording(*rec, pending),
+                    // Still opening: it begins when it arrives (`recorder_started`).
+                    Prep::Waiting => {
+                        self.rec = Rec::Starting {
+                            pending,
+                            cancel: false,
+                        }
+                    }
+                }
             }
         }
         // Live recorder: status, toggles.
@@ -2932,53 +3032,46 @@ impl Shell {
     }
 
     fn recorder_started(&mut self, result: Result<Recorder, String>) {
-        let Rec::Starting { pending, cancel } = std::mem::replace(&mut self.rec, Rec::Idle) else {
-            if let Ok(rec) = result {
-                workers::cancel_recorder(&self.env(), rec);
+        let (pending, cancel) = match std::mem::replace(&mut self.rec, Rec::Idle) {
+            Rec::Starting { pending, cancel } => (pending, cancel),
+            // Opened during the countdown: it begins once the countdown has closed.
+            Rec::Countdown {
+                pending,
+                prep: Prep::Waiting,
+                begin_at,
+            } => {
+                match result {
+                    Ok(rec) => {
+                        self.rec = Rec::Countdown {
+                            pending,
+                            prep: Prep::Ready(Box::new(rec)),
+                            begin_at,
+                        };
+                        // `tick_recording` may be waiting for it already.
+                        self.touch();
+                    }
+                    Err(e) => {
+                        // No point counting down to a recording that cannot start.
+                        self.countdown = None;
+                        let body =
+                            report_str("recorder start", &e, tr!("shell.record.start_failed.body"));
+                        self.notify(tr!("shell.record.start_failed"), body, true);
+                        self.touch();
+                    }
+                }
+                return;
             }
-            return;
+            other => {
+                self.rec = other;
+                if let Ok(rec) = result {
+                    workers::cancel_recorder(&self.env(), rec);
+                }
+                return;
+            }
         };
         match result {
             Ok(rec) if cancel => workers::cancel_recorder(&self.env(), rec),
-            Ok(rec) => {
-                let rc = &self.shared.config.recording;
-                let toggles = HudToggles {
-                    mic: rc.microphone,
-                    system: rc.system_audio,
-                    webcam: rc.webcam,
-                    overlays: rc.show_clicks || rc.show_keys,
-                };
-                let summary = self.record_summary(pending.gif, rec.fps());
-                let wanted_fps = rc.fps;
-                if !pending.gif && rec.fps() < wanted_fps {
-                    self.notify(
-                        tr!("shell.record.at_60"),
-                        tr!("shell.record.needs_hw", fps = wanted_fps),
-                        false,
-                    );
-                }
-                let stop_key = crate::hotkeys::display(if pending.gif {
-                    &self.shared.config.hotkeys.record_gif
-                } else {
-                    &self.shared.config.hotkeys.record_mp4
-                });
-                self.record_frame = Some(Slot::new(RecordFrame::new(pending.rect)));
-                let mut hud = RecordHud::new(pending.rect, summary, toggles);
-                // Sources off at start were never opened; the HUD must not offer them. The
-                // microphone is the exception: with an audio track it can join mid-recording.
-                let available = HudToggles {
-                    overlays: true,
-                    mic: toggles.mic || rec.can_add_mic(),
-                    ..toggles
-                };
-                hud.set_context(available, stop_key);
-                self.record_hud = Some(Slot::new(hud));
-                self.rec = Rec::Active {
-                    rec: Box::new(rec),
-                    pending,
-                };
-                self.touch();
-            }
+            Ok(rec) => self.activate_recording(rec, pending),
             Err(e) => {
                 let body = report_str("recorder start", &e, tr!("shell.record.start_failed.body"));
                 if !cancel {
@@ -2986,6 +3079,49 @@ impl Shell {
                 }
             }
         }
+    }
+
+    /// Begin recording with `rec` (a no-op for one that began already) and show the frame
+    /// and HUD.
+    fn activate_recording(&mut self, rec: Recorder, pending: PendingRecord) {
+        rec.begin();
+        let rc = &self.shared.config.recording;
+        let toggles = HudToggles {
+            mic: rc.microphone,
+            system: rc.system_audio,
+            webcam: rc.webcam,
+            overlays: rc.show_clicks || rc.show_keys,
+        };
+        let summary = self.record_summary(pending.gif, rec.fps());
+        let wanted_fps = rc.fps;
+        if !pending.gif && rec.fps() < wanted_fps {
+            self.notify(
+                tr!("shell.record.at_60"),
+                tr!("shell.record.needs_hw", fps = wanted_fps),
+                false,
+            );
+        }
+        let stop_key = crate::hotkeys::display(if pending.gif {
+            &self.shared.config.hotkeys.record_gif
+        } else {
+            &self.shared.config.hotkeys.record_mp4
+        });
+        self.record_frame = Some(Slot::new(RecordFrame::new(pending.rect)));
+        let mut hud = RecordHud::new(pending.rect, summary, toggles);
+        // Sources off at start were never opened; the HUD must not offer them. The
+        // microphone is the exception: with an audio track it can join mid-recording.
+        let available = HudToggles {
+            overlays: true,
+            mic: toggles.mic || rec.can_add_mic(),
+            ..toggles
+        };
+        hud.set_context(available, stop_key);
+        self.record_hud = Some(Slot::new(hud));
+        self.rec = Rec::Active {
+            rec: Box::new(rec),
+            pending,
+        };
+        self.touch();
     }
 
     fn exported(&mut self, x: workers::Exported) {
@@ -3817,6 +3953,23 @@ mod tests {
         assert!(mp4.contains(&format!("{} FPS", rc.fps)));
         // The rate in use, not the setting, when 120 FPS fell back to 60.
         assert!(record_summary(&rc, false, 60).contains("60 FPS"));
+    }
+
+    #[test]
+    fn gif_jobs_record_at_twice_the_gif_rate() {
+        let mut rc = stinkshot_core::config::Recording {
+            fps: 60,
+            ..Default::default()
+        };
+        assert_eq!(record_fps(&rc, false), 60);
+        rc.gif_fps = 10;
+        assert_eq!(record_fps(&rc, true), 30);
+        rc.gif_fps = 25;
+        assert_eq!(record_fps(&rc, true), 50);
+        rc.gif_fps = 200;
+        assert_eq!(record_fps(&rc, true), 100);
+        rc.fps = 500;
+        assert_eq!(record_fps(&rc, false), 120);
     }
 
     fn saved(item: Option<ItemId>, path: Option<&str>, copied: bool) -> workers::CaptureSaved {

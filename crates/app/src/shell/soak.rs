@@ -74,7 +74,7 @@ fn rect_of(hwnd: Hwnd) -> Option<PxRect> {
 fn rec_name(rec: &Rec) -> &'static str {
     match rec {
         Rec::Idle => "idle",
-        Rec::Countdown(_) => "countdown",
+        Rec::Countdown { .. } => "countdown",
         Rec::Starting { .. } => "starting",
         Rec::Active { .. } => "active",
         Rec::Stopping(_) => "stopping",

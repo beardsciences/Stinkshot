@@ -1,12 +1,13 @@
 //! MP4 H.264 + AAC writer on top of IMFSinkWriter.
 
 use std::path::Path;
+use std::sync::Mutex;
 
 use anyhow::{Context, Result};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::core::{GUID, HSTRING, Interface};
 
-use crate::mf::{make_sample, pack};
+use crate::mf::{FramePool, make_sample, pack};
 pub use crate::portable::encoder::*;
 
 /// Implemented on this OS (the stand-ins say false).
@@ -22,6 +23,8 @@ pub struct Encoder {
     pub fps: u32,
     /// The MFT doing the work is a hardware encoder.
     pub hardware: bool,
+    /// Reused NV12 buffers (see `FramePool`).
+    frames: Mutex<FramePool>,
 }
 
 // The sink writer is free threaded; callers serialise access with a mutex anyway.
@@ -156,13 +159,68 @@ impl Encoder {
                 encoder_name,
                 fps: vp.fps,
                 hardware: is_hw,
+                frames: Mutex::new(FramePool::new(
+                    vp.width as usize * vp.height as usize * 3 / 2,
+                )),
             })
         }
     }
 
+    /// Write a frame from a separate NV12 buffer (copied; tests).
+    #[cfg(test)]
     pub fn write_video(&self, nv12: &[u8], pts_hns: i64, dur_hns: i64) -> Result<()> {
-        let sample = make_sample(nv12, pts_hns, dur_hns)?;
+        self.write_video_with(pts_hns, dur_hns, |dst, _| {
+            if nv12.len() < dst.len() {
+                anyhow::bail!(
+                    "NV12 frame too small ({} < {} bytes)",
+                    nv12.len(),
+                    dst.len()
+                );
+            }
+            dst.copy_from_slice(&nv12[..dst.len()]);
+            Ok(())
+        })
+    }
+
+    /// Write a new frame produced straight into the encoder's buffer: `fill(dst, previous)`
+    /// gets the NV12 frame to write (`width*height*3/2` bytes) and the previous frame's
+    /// bytes, if any.
+    pub fn write_video_with(
+        &self,
+        pts_hns: i64,
+        dur_hns: i64,
+        fill: impl FnOnce(&mut [u8], Option<&[u8]>) -> Result<()>,
+    ) -> Result<()> {
+        let sample = self
+            .frames
+            .lock()
+            .map_err(|_| anyhow::anyhow!("frame pool lock poisoned"))?
+            .fill(pts_hns, dur_hns, fill)?;
         unsafe { self.writer.WriteSample(self.video_stream, &sample) }.context("WriteSample(video)")
+    }
+
+    /// Write the previous frame again (no copy: the sample shares its buffer). False before
+    /// the first frame.
+    pub fn repeat_video(&self, pts_hns: i64, dur_hns: i64) -> Result<bool> {
+        let sample = self
+            .frames
+            .lock()
+            .map_err(|_| anyhow::anyhow!("frame pool lock poisoned"))?
+            .repeat(pts_hns, dur_hns)?;
+        match sample {
+            Some(s) => {
+                unsafe { self.writer.WriteSample(self.video_stream, &s) }
+                    .context("WriteSample(video)")?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Video buffers allocated so far (tests).
+    #[cfg(test)]
+    pub fn frame_buffers(&self) -> usize {
+        self.frames.lock().map(|p| p.allocated()).unwrap_or(0)
     }
 
     /// `pcm` is 48 kHz stereo signed 16-bit little endian.

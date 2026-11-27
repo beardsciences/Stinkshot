@@ -31,6 +31,19 @@ impl Encoder {
         match self._never {}
     }
 
+    pub fn write_video_with(
+        &self,
+        _pts_hns: i64,
+        _dur_hns: i64,
+        _fill: impl FnOnce(&mut [u8], Option<&[u8]>) -> Result<()>,
+    ) -> Result<()> {
+        match self._never {}
+    }
+
+    pub fn repeat_video(&self, _pts_hns: i64, _dur_hns: i64) -> Result<bool> {
+        match self._never {}
+    }
+
     pub fn write_audio(&self, _pcm: &[u8], _pts_hns: i64, _dur_hns: i64) -> Result<()> {
         match self._never {}
     }

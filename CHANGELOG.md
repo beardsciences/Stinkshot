@@ -9,6 +9,15 @@ write entries for people who use Stinkshot, not for people who read the diff.
 
 ## [Unreleased]
 
+### Changed
+
+- Recording starts the moment the countdown ends: the microphone, webcam and screen capture
+  open while it counts down. Esc during the countdown still cancels without leaving a file.
+- Recording uses much less CPU per frame, most of all at 4K and 120 FPS.
+- GIF recordings capture at twice the GIF frame rate (at least 30 FPS) instead of the MP4 rate,
+  which is lighter. Saving one as MP4 from the trim window keeps that rate.
+- Trimming a recording is faster.
+
 ### Security
 
 - Show Key Presses no longer shows typed text: only shortcuts (with Ctrl, Alt or Win) and keys

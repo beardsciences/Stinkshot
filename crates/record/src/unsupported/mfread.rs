@@ -25,10 +25,36 @@ pub struct Reader {
     _never: std::convert::Infallible,
 }
 
+/// One decoded NV12 frame (never exists on this OS).
+pub struct Nv12Frame<'a> {
+    pub pts_hns: i64,
+    pub dur_hns: i64,
+    _never: std::convert::Infallible,
+    _data: std::marker::PhantomData<&'a [u8]>,
+}
+
+impl Nv12Frame<'_> {
+    pub fn copy_to(&self, _dst: &mut [u8], _w: usize, _h: usize) -> Result<()> {
+        match self._never {}
+    }
+}
+
 impl Reader {
     /// Not supported on this OS yet; always an error.
     pub fn open(_path: &Path, _video: bool, _audio: bool) -> Result<Reader> {
         Err(stinkshot_platform::unsupported("reading video files"))
+    }
+
+    /// Not supported on this OS yet; always an error.
+    pub fn open_as(_path: &Path, _video: Option<VideoOut>, _audio: bool) -> Result<Reader> {
+        Err(stinkshot_platform::unsupported("reading video files"))
+    }
+
+    pub fn read_video_nv12<T>(
+        &mut self,
+        _f: impl FnOnce(&Nv12Frame<'_>) -> Result<T>,
+    ) -> Result<Option<T>> {
+        match self._never {}
     }
 
     pub fn seek(&self, _hns: i64) -> Result<()> {

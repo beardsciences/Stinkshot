@@ -757,6 +757,20 @@ pub fn start_recorder(env: &Env, opts: RecordOptions) {
     );
 }
 
+/// Open the recorder without starting it (`Recorder::prepare`), during the countdown.
+/// Answers with `WorkerMsg::RecorderStarted` like `start_recorder`.
+pub fn prepare_recorder(env: &Env, opts: RecordOptions) {
+    job_recovering(
+        env,
+        "recorder-prepare",
+        move |env| {
+            let r = Recorder::prepare(opts).map_err(|e| format!("{e:#}"));
+            env.send(WorkerMsg::RecorderStarted(r));
+        },
+        || WorkerMsg::RecorderStarted(Err("The recorder task crashed.".into())),
+    );
+}
+
 pub fn stop_recorder(env: &Env, rec: Recorder) {
     job_recovering(
         env,
