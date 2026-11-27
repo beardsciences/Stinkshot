@@ -3872,6 +3872,7 @@ version = "0.1.6"
 dependencies = [
  "accesskit_windows",
  "anyhow",
+ "bytemuck",
  "chrono",
  "clap",
  "eframe",

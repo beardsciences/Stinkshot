@@ -410,36 +410,118 @@ fn tex_options() -> TextureOptions {
     }
 }
 
+/// One tile of an opaque image. Opaque RGBA bytes are already `Color32` (premultiplied ==
+/// straight), so rows are copied as is; alpha is forced to 255 as `Color32::from_rgb` did.
+fn opaque_tile(img: &Rgba, r: PxRect) -> ColorImage {
+    let (w, h) = (r.w as usize, r.h as usize);
+    let stride = img.width as usize * 4;
+    let mut pixels: Vec<Color32> = Vec::with_capacity(w * h);
+    for y in r.y as usize..r.y as usize + h {
+        let at = y * stride + r.x as usize * 4;
+        pixels.extend_from_slice(bytemuck::cast_slice(&img.data[at..at + w * 4]));
+    }
+    for p in bytemuck::cast_slice_mut::<Color32, [u8; 4]>(&mut pixels) {
+        p[3] = 255;
+    }
+    ColorImage {
+        size: [w, h],
+        source_size: Vec2::new(w as f32, h as f32),
+        pixels,
+    }
+}
+
+/// Most threads `prepare_tiles` uses.
+const TILE_THREADS: usize = 4;
+
+/// Texture-ready tiles of `img` (`opaque`: every pixel is opaque, as a frozen screen is),
+/// converted on up to `TILE_THREADS` threads.
+pub fn prepare_tiles(img: &Rgba, opaque: bool) -> Vec<(PxRect, ColorImage)> {
+    let rects = tile_rects(img.width, img.height);
+    let convert = |r: PxRect| {
+        if opaque {
+            opaque_tile(img, r)
+        } else {
+            color_image(img, r)
+        }
+    };
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(TILE_THREADS)
+        .min(rects.len());
+    if threads <= 1 {
+        return rects.into_iter().map(|r| (r, convert(r))).collect();
+    }
+    // Interleaved, so the full tiles of a row are spread over the threads and the narrow
+    // edge tiles do not all land on one.
+    let mut done: Vec<(usize, ColorImage)> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..threads)
+            .map(|t| {
+                let (rects, convert) = (&rects, &convert);
+                s.spawn(move || {
+                    (t..rects.len())
+                        .step_by(threads)
+                        .map(|i| (i, convert(rects[i])))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
+    });
+    done.sort_by_key(|(i, _)| *i);
+    rects
+        .into_iter()
+        .zip(done)
+        .map(|(r, (_, ci))| (r, ci))
+        .collect()
+}
+
+/// Tiles being prepared on a worker thread (`prepare_tiles`), started before the window
+/// exists so the conversion overlaps window creation instead of delaying the first paint.
+pub struct TilePrep {
+    thread: Option<std::thread::JoinHandle<Vec<(PxRect, ColorImage)>>>,
+    /// The image being converted (kept so `upload_prepared` can tell it is still the one).
+    source: Arc<Rgba>,
+}
+
+impl TilePrep {
+    pub fn start(img: Arc<Rgba>, opaque: bool) -> Self {
+        let source = img.clone();
+        let thread = std::thread::Builder::new()
+            .name("overlay-tiles".into())
+            .spawn(move || prepare_tiles(&img, opaque))
+            .inspect_err(|e| log::warn!("tile preparation thread: {e}"))
+            .ok();
+        Self { thread, source }
+    }
+
+    /// The prepared tiles (waits for them); None when the thread could not start or failed.
+    pub fn take(&mut self) -> Option<Vec<(PxRect, ColorImage)>> {
+        self.thread.take()?.join().ok()
+    }
+}
+
 impl TiledTexture {
     pub fn upload(ctx: &Context, name: &str, img: &Rgba, opaque: bool) -> Self {
-        let mut tiles = Vec::new();
-        for (i, r) in tile_rects(img.width, img.height).into_iter().enumerate() {
-            let ci = if opaque {
-                // Opaque frozen pixels: premultiplied == straight, skip the alpha math.
-                let stride = img.width as usize * 4;
-                let mut pixels = Vec::with_capacity((r.w * r.h) as usize);
-                for y in r.y as usize..(r.y + r.h) as usize {
-                    let row = &img.data
-                        [y * stride + r.x as usize * 4..y * stride + (r.x + r.w) as usize * 4];
-                    pixels.extend(
-                        row.chunks_exact(4)
-                            .map(|p| Color32::from_rgb(p[0], p[1], p[2])),
-                    );
-                }
-                ColorImage {
-                    size: [r.w as usize, r.h as usize],
-                    source_size: Vec2::new(r.w as f32, r.h as f32),
-                    pixels,
-                }
-            } else {
-                color_image(img, r)
-            };
-            tiles.push((
-                r,
-                ctx.load_texture(format!("{name}-{i}"), ci, tex_options()),
-            ));
+        Self::from_tiles(ctx, name, prepare_tiles(img, opaque))
+    }
+
+    /// Upload tiles a `TilePrep` made from `img`, or convert `img` here if there are none
+    /// (or they were made from another image).
+    pub fn upload_prepared(
+        ctx: &Context,
+        name: &str,
+        prep: Option<TilePrep>,
+        img: &Rgba,
+        opaque: bool,
+    ) -> Self {
+        let prep = prep.filter(|p| std::ptr::eq(&*p.source, img));
+        match prep.and_then(|mut p| p.take()) {
+            Some(tiles) => Self::from_tiles(ctx, name, tiles),
+            None => Self::upload(ctx, name, img, opaque),
         }
-        Self { tiles }
     }
 
     /// Upload tiles the worker already converted.
@@ -507,6 +589,89 @@ mod tests {
             }
         }
         assert_eq!(tile_rects(0, 10).len(), 0);
+    }
+
+    /// A made-up image with varied pixels and alpha (the opaque path must still say 255).
+    fn noise(w: u32, h: u32) -> Rgba {
+        let mut img = Rgba::new(w, h);
+        for (i, b) in img.data.iter_mut().enumerate() {
+            *b = (i.wrapping_mul(2_654_435_761) >> 7) as u8;
+        }
+        img
+    }
+
+    #[test]
+    fn opaque_tiles_match_per_pixel_conversion() {
+        let img = noise(2100, 30);
+        let r = PxRect::new(2048, 3, 52, 20);
+        let ci = opaque_tile(&img, r);
+        assert_eq!(ci.size, [52, 20]);
+        let stride = img.width as usize * 4;
+        for y in 0..20usize {
+            for x in 0..52usize {
+                let o = (r.y as usize + y) * stride + (r.x as usize + x) * 4;
+                let p = &img.data[o..o + 4];
+                assert_eq!(ci.pixels[y * 52 + x], Color32::from_rgb(p[0], p[1], p[2]));
+            }
+        }
+    }
+
+    #[test]
+    fn prepared_tiles_are_in_order_and_complete() {
+        let img = noise(4200, 2100);
+        for opaque in [true, false] {
+            let tiles = prepare_tiles(&img, opaque);
+            let rects = tile_rects(img.width, img.height);
+            assert_eq!(tiles.len(), rects.len());
+            for ((r, ci), want) in tiles.iter().zip(&rects) {
+                assert_eq!(r, want);
+                let serial = if opaque {
+                    opaque_tile(&img, *r)
+                } else {
+                    color_image(&img, *r)
+                };
+                assert_eq!(ci.size, serial.size);
+                assert!(ci.pixels == serial.pixels, "tile {r:?} opaque={opaque}");
+            }
+        }
+        let mut prep = TilePrep::start(Arc::new(img), true);
+        assert_eq!(prep.take().map(|t| t.len()), Some(6));
+        assert!(prep.take().is_none());
+    }
+
+    /// `cargo test -p stinkshot --release tile_prep_speed -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn tile_prep_speed() {
+        let img = noise(6400, 2160);
+        let stride = img.width as usize * 4;
+        let t = Instant::now();
+        // The old conversion: per pixel, on one thread.
+        let old: Vec<ColorImage> = tile_rects(img.width, img.height)
+            .into_iter()
+            .map(|r| {
+                let mut pixels = Vec::with_capacity((r.w * r.h) as usize);
+                for y in r.y as usize..(r.y + r.h) as usize {
+                    let row = &img.data
+                        [y * stride + r.x as usize * 4..y * stride + (r.x + r.w) as usize * 4];
+                    pixels.extend(
+                        row.chunks_exact(4)
+                            .map(|p| Color32::from_rgb(p[0], p[1], p[2])),
+                    );
+                }
+                ColorImage {
+                    size: [r.w as usize, r.h as usize],
+                    source_size: Vec2::new(r.w as f32, r.h as f32),
+                    pixels,
+                }
+            })
+            .collect();
+        let old_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let t = Instant::now();
+        let new = prepare_tiles(&img, true);
+        let new_ms = t.elapsed().as_secs_f64() * 1000.0;
+        assert!(old.iter().zip(&new).all(|(a, (_, b))| a.pixels == b.pixels));
+        println!("6400x2160 opaque tiles: per pixel {old_ms:.1} ms, prepare_tiles {new_ms:.1} ms");
     }
 
     #[test]
