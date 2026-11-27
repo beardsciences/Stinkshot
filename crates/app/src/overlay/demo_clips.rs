@@ -522,15 +522,147 @@ fn demo_windows(path: &Path) -> Vec<WinInfo> {
         .collect()
 }
 
+/// A surface in its own "window" over the demo desktop (the `record` clip): its own context
+/// and target, with the desktop under it painted first, so its pixels are copied into the
+/// frame as they are (no blending).
+struct Win {
+    ctx: Context,
+    rig: Rig,
+    /// Top-left in frame px.
+    at: (u32, u32),
+    bg: Option<egui::ColorImage>,
+    tex: Option<egui::TextureHandle>,
+}
+
+impl Win {
+    fn new(setup: &Gpu, shared: &Shared, desktop: &Rgba, at_pt: Pos2, size_pt: Vec2) -> Win {
+        let at = (
+            (at_pt.x * ppp()).round() as u32,
+            (at_pt.y * ppp()).round() as u32,
+        );
+        let (w, h) = (
+            (size_pt.x * ppp()).round() as u32,
+            (size_pt.y * ppp()).round() as u32,
+        );
+        let mut px = Vec::with_capacity((w * h * 4) as usize);
+        for y in at.1..at.1 + h {
+            let s = ((y * desktop.width + at.0) * 4) as usize;
+            px.extend_from_slice(&desktop.data[s..s + (w * 4) as usize]);
+        }
+        let ctx = Context::default();
+        theme::install(&ctx, &shared.fonts, shared.dark, color32(shared.accent));
+        Win {
+            ctx,
+            rig: Rig::new(&setup.device, &setup.queue, w, h),
+            at,
+            bg: Some(egui::ColorImage::from_rgba_unmultiplied(
+                [w as usize, h as usize],
+                &px,
+            )),
+            tex: None,
+        }
+    }
+
+    /// The window's rect in frame points.
+    fn rect_pt(&self) -> Rect {
+        Rect::from_min_size(
+            Pos2::new(self.at.0 as f32, self.at.1 as f32) / ppp(),
+            Vec2::new(self.rig.w as f32, self.rig.h as f32) / ppp(),
+        )
+    }
+
+    /// One frame: the frame-wide input moved into the window's coordinates.
+    fn run(
+        &mut self,
+        t: f64,
+        f: &Frame,
+        icon: CursorIcon,
+        mut show: impl FnMut(&Context),
+    ) -> (Vec<u8>, CursorIcon) {
+        let r = self.rect_pt();
+        let off = r.min.to_vec2();
+        let events = f
+            .events
+            .iter()
+            .cloned()
+            .map(|e| match e {
+                Event::PointerMoved(p) => Event::PointerMoved(p - off),
+                Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers,
+                } => Event::PointerButton {
+                    pos: pos - off,
+                    button,
+                    pressed,
+                    modifiers,
+                },
+                e => e,
+            })
+            .collect();
+        let raw = input(r.size(), t, events, f.modifiers);
+        let (bg, tex) = (&mut self.bg, &mut self.tex);
+        let pos = f.pos - off;
+        let out = self.ctx.run_ui(raw, |ui| {
+            let ctx = ui.ctx().clone();
+            paint_desktop(&ctx, bg, tex, r.size());
+            show(&ctx);
+            paint_cursor(&ctx, pos, icon);
+        });
+        let icon = out.platform_output.cursor_icon;
+        (self.rig.render(&self.ctx, out), icon)
+    }
+
+    /// Copies the window's pixels into a frame `frame_w` px wide.
+    fn blit(&self, px: &[u8], frame: &mut [u8], frame_w: u32) {
+        let row = (self.rig.w * 4) as usize;
+        for y in 0..self.rig.h {
+            let d = (((self.at.1 + y) * frame_w + self.at.0) * 4) as usize;
+            let s = (y * self.rig.w * 4) as usize;
+            frame[d..d + row].copy_from_slice(&px[s..s + row]);
+        }
+    }
+}
+
+type Gpu = egui_wgpu::WgpuSetupExisting;
+
+/// The desktop picture under everything else (uploaded on the first frame).
+fn paint_desktop(
+    ctx: &Context,
+    img: &mut Option<egui::ColorImage>,
+    tex: &mut Option<egui::TextureHandle>,
+    size_pt: Vec2,
+) {
+    if let Some(img) = img.take() {
+        *tex = Some(ctx.load_texture("demo-desktop", img, egui::TextureOptions::NEAREST));
+    }
+    if let Some(tex) = tex.as_ref() {
+        ctx.layer_painter(LayerId::background()).image(
+            tex.id(),
+            Rect::from_min_size(Pos2::ZERO, size_pt),
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
+}
+
+/// Windows OCR, local. Every surface gets it, as on a PC with an OCR language (the usual
+/// install): History searches the text in captures, and the editor's Copy Text and Find
+/// Sensitive Info are enabled instead of greyed out.
 fn shared_for(history: &Path, fonts: Arc<Fonts>) -> Shared {
     let mut config = Config::default();
     config.capture.snap_to_elements = false;
+    let ocr = stinkshot_platform::ocr::WindowsOcr::new()
+        .ok()
+        .map(|o| Arc::new(o) as Arc<dyn stinkshot_platform::ocr::OcrEngine>);
+    assert!(ocr.is_some(), "no OCR language installed");
     Shared {
         config,
         config_dirty: false,
         history: Arc::new(stinkshot_history::History::open(history).expect("history")),
         fonts,
-        ocr: None,
+        ocr,
         outbox: Vec::new(),
         dark: true,
         accent: ACCENT,
@@ -578,6 +710,328 @@ fn overlay_in(
 
 fn key(k: Key) -> Step {
     Step::Key(k, Modifiers::NONE)
+}
+
+/// `STINKSHOT_DEMO_PTS` holds `name=x,y;...` pointer targets in physical px of the surface
+/// (tuning aid; the defaults in the scripts are the published takes).
+fn pt(name: &str, x: f32, y: f32) -> (f32, f32) {
+    let env = std::env::var("STINKSHOT_DEMO_PTS").unwrap_or_default();
+    for kv in env.split(';') {
+        if let Some((k, v)) = kv.split_once('=')
+            && k == name
+        {
+            let mut it = v.split(',').map(|n| n.parse::<f32>().unwrap());
+            return (it.next().unwrap(), it.next().unwrap());
+        }
+    }
+    (x, y)
+}
+
+/// Screen recording: the countdown over a region, the recording HUD (elapsed time, a pause,
+/// Stop), then the Trim window on what was recorded (the region's frames, written to an MP4
+/// under `<dir>/record/` so the filmstrip and preview decode a real file). Every surface is
+/// the app's own, each drawn as its own window over the demo desktop. Script px, scale 1.
+fn record_clip(setup: &Gpu, dir: &Path, desktop: &Rgba, mut shared: Shared) {
+    use crate::record_ui::{Countdown, HudToggles, RecordFrame, RecordHud, TrimWindow};
+    use crate::state::{Command, Surface};
+    // The dashboard window.
+    let region = PxRect::new(882, 288, 936, 554);
+    let region_pt = Rect::from_min_size(
+        Pos2::new(region.x as f32, region.y as f32) / PPP,
+        Vec2::new(region.w as f32, region.h as f32) / PPP,
+    );
+    let (fw, fh) = (desktop.width, desktop.height);
+    let screen_pt = Vec2::new(fw as f32, fh as f32) / ppp();
+    // Countdown: 220 pt, centred on the region.
+    let cd_size = Vec2::splat(220.0);
+    let mut cd_win = Win::new(
+        setup,
+        &shared,
+        desktop,
+        region_pt.center() - cd_size / 2.0,
+        cd_size,
+    );
+    // Dashed frame: the region plus 4 pt on every side.
+    let fr_rect = region_pt.expand(4.0);
+    let mut fr_win = Win::new(setup, &shared, desktop, fr_rect.min, fr_rect.size());
+    // HUD: 352 x 72 pt, centred 10 pt under the frame.
+    let hud_size = Vec2::new(352.0, 72.0);
+    let mut hud_win = Win::new(
+        setup,
+        &shared,
+        desktop,
+        Pos2::new(
+            region_pt.center().x - hud_size.x / 2.0,
+            fr_rect.bottom() + 10.0,
+        ),
+        hud_size,
+    );
+    // Trim: 560 x 580 pt, centred on the desktop.
+    let trim_size = Vec2::new(560.0, 580.0);
+    let mut trim_win = Win::new(
+        setup,
+        &shared,
+        desktop,
+        ((screen_pt - trim_size) / 2.0).to_pos2(),
+        trim_size,
+    );
+
+    let mut frame_s = RecordFrame::new(region);
+    let summary = crate::l10n::tr!(
+        "shell.hud.mp4",
+        fps = 60,
+        audio = crate::l10n::tr!("shell.hud.mic_system")
+    );
+    let mut hud = RecordHud::new(
+        region,
+        summary,
+        HudToggles {
+            mic: true,
+            system: true,
+            webcam: false,
+            overlays: true,
+        },
+    );
+    let mut countdown: Option<Countdown> = None;
+    let mut trim: Option<TrimWindow> = None;
+
+    let rec_dir = dir.join("record");
+    std::fs::create_dir_all(&rec_dir).unwrap();
+    // Named as the app names recordings (capture.filename_pattern), on a fixed date.
+    let source = rec_dir.join("Stinkshot_2026-11-26_10-42-17.mp4");
+    let k = scale();
+    let (rx, ry) = ((region.x as f32 * k) as u32, (region.y as f32 * k) as u32);
+    let (rw, rh) = (
+        ((region.w as f32 * k) as u32) & !1,
+        ((region.h as f32 * k) as u32) & !1,
+    );
+    let mut recording: Option<Child> = None;
+
+    let pause = pt("r-pause", 1227.0, 896.0);
+    let stop = pt("r-stop", 1548.0, 896.0);
+    let t_in = pt("r-in", 570.0, 825.0);
+    let t_out = pt("r-out", 1350.0, 825.0);
+    let t_play = pt("r-play", 1311.0, 723.0);
+    let t_mp4 = pt("r-mp4", 1222.0, 980.0);
+    let click = |p: (f32, f32), secs: f32| [Step::Move(p.0, p.1, secs), Step::Down, Step::Up];
+    let mut steps = vec![
+        // The countdown's logo frames load (not recorded).
+        Step::Wait(1.2),
+        Step::Record,
+        Step::Wait(3.1),
+        // Recording: the pointer goes over the chart.
+        Step::Move(1180.0, 560.0, 0.8),
+        Step::Wait(0.3),
+        Step::Move(1560.0, 520.0, 0.9),
+        Step::Wait(0.5),
+    ];
+    steps.extend(click(pause, 0.8));
+    steps.extend([Step::Wait(1.3), Step::Snap("record-paused")]);
+    steps.extend([Step::Down, Step::Up, Step::Wait(0.3)]);
+    steps.extend([Step::Move(1600.0, 640.0, 0.7), Step::Wait(0.6)]);
+    steps.extend(click(stop, 0.7));
+    // Trim: the filmstrip loads, the in and out points move, a preview, then Save MP4.
+    steps.extend([
+        Step::Wait(2.4),
+        Step::Move(t_in.0, t_in.1, 0.7),
+        Step::Drag(t_in.0 + 150.0, t_in.1, 0.7),
+        Step::Wait(0.2),
+        Step::Move(t_out.0, t_out.1, 0.6),
+        Step::Drag(t_out.0 - 120.0, t_out.1, 0.6),
+        Step::Wait(0.2),
+    ]);
+    steps.extend(click(t_play, 0.6));
+    steps.extend([Step::Wait(1.6), Step::Snap("record-trim")]);
+    steps.extend(click(t_mp4, 0.7));
+    steps.push(Step::Wait(2.2));
+
+    let tl = timeline((1560.0, 1060.0), &steps);
+    let record_from = tl.record_from.unwrap();
+    let mut enc = ffmpeg(&dir.join("record.mkv"), fw, fh);
+    let mut base = Rig::new(&setup.device, &setup.queue, fw, fh);
+    let base_ctx = Context::default();
+    theme::install(
+        &base_ctx,
+        &shared.fonts,
+        shared.dark,
+        color32(shared.accent),
+    );
+    let mut desk_img = Some(egui::ColorImage::from_rgba_unmultiplied(
+        [fw as usize, fh as usize],
+        &desktop.data,
+    ));
+    let mut desk_tex: Option<egui::TextureHandle> = None;
+    let mut icon = CursorIcon::Default;
+    let (mut rec_frames, mut paused) = (0u64, false);
+    let mut saving: Option<f32> = None;
+    let stills = dir.join("stills");
+    let t0 = Instant::now();
+    let tick = Duration::from_secs_f32(1.0 / FPS);
+    for (i, f) in tl.frames.iter().enumerate() {
+        let due = t0 + tick * i as u32;
+        if let Some(wait) = due.checked_duration_since(Instant::now()) {
+            std::thread::sleep(wait);
+        }
+        let t = i as f64 / f64::from(FPS);
+        // Windows shown this frame, topmost last: (window, pixels, casts a shadow).
+        let mut shown: Vec<(&Win, Vec<u8>, bool)> = Vec::new();
+        let mut next_icon = CursorIcon::Default;
+        if i < record_from {
+            // Warm-up: the logo frames load into the countdown's context.
+            cd_win.run(t, f, icon, |ctx| {
+                let _ = crate::logo_anim::orb_at(ctx, 0.0);
+            });
+        } else if recording.is_none()
+            && trim.is_none()
+            && !countdown.as_ref().is_some_and(|c| c.finished())
+        {
+            let c = countdown.get_or_insert_with(|| Countdown::new(3, region));
+            let (px, ic) = cd_win.run(t, f, icon, |ctx| {
+                let _ = c.show(ctx, &mut shared);
+            });
+            if cd_win.rect_pt().contains(f.pos) {
+                next_icon = ic;
+            }
+            shown.push((&cd_win, px, false));
+        } else if let Some(tw) = trim.as_mut() {
+            if let Some(p) = saving.as_mut() {
+                *p = (*p + 1.0 / (1.4 * FPS)).min(1.0);
+                tw.set_progress(Some(*p));
+            }
+            let (px, ic) = trim_win.run(t, f, icon, |ctx| {
+                let _ = tw.show(ctx, &mut shared);
+            });
+            if trim_win.rect_pt().contains(f.pos) {
+                next_icon = ic;
+            }
+            shown.push((&trim_win, px, true));
+        } else {
+            if recording.is_none() {
+                let exe = std::env::var("STINKSHOT_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
+                recording = Some(
+                    Proc::new(exe)
+                        .args(["-y", "-hide_banner", "-loglevel", "error", "-f", "rawvideo"])
+                        .args(["-pix_fmt", "rgba", "-s", &format!("{rw}x{rh}")])
+                        .args(["-r", "30", "-i", "-"])
+                        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18"])
+                        .arg(&source)
+                        .stdin(Stdio::piped())
+                        .spawn()
+                        .expect("start ffmpeg (set STINKSHOT_FFMPEG)"),
+                );
+            }
+            if !paused {
+                rec_frames += 1;
+            }
+            hud.update_status(stinkshot_record::Status {
+                elapsed: Duration::from_secs_f64(rec_frames as f64 / f64::from(FPS)),
+                paused,
+                frames: rec_frames,
+                dropped: 0,
+                error: None,
+            });
+            let (px, ic) = fr_win.run(t, f, icon, |ctx| {
+                let _ = frame_s.show(ctx, &mut shared);
+            });
+            if fr_win.rect_pt().contains(f.pos) {
+                next_icon = ic;
+            }
+            shown.push((&fr_win, px, false));
+            let (px, ic) = hud_win.run(t, f, icon, |ctx| {
+                let _ = hud.show(ctx, &mut shared);
+            });
+            if hud_win.rect_pt().contains(f.pos) {
+                next_icon = ic;
+            }
+            shown.push((&hud_win, px, true));
+        }
+        let commands = std::mem::take(&mut shared.outbox);
+        if saving.is_none()
+            && commands
+                .iter()
+                .any(|c| matches!(c, Command::TrimDone { .. }))
+        {
+            saving = Some(0.0);
+        }
+
+        // The desktop, the windows' shadows and the pointer, then the windows' own pixels.
+        let shadows: Vec<Rect> = shown
+            .iter()
+            .filter(|w| w.2)
+            .map(|w| w.0.rect_pt())
+            .collect();
+        let raw = input(screen_pt, t, Vec::new(), f.modifiers);
+        let out = base_ctx.run_ui(raw, |ui| {
+            let ctx = ui.ctx().clone();
+            paint_desktop(&ctx, &mut desk_img, &mut desk_tex, screen_pt);
+            let painter = ctx.layer_painter(LayerId::background());
+            for r in &shadows {
+                painter.add(
+                    egui::epaint::Shadow {
+                        offset: [0, 6],
+                        blur: 24,
+                        spread: 0,
+                        color: Color32::from_black_alpha(90),
+                    }
+                    .as_shape(*r, 8.0),
+                );
+            }
+            paint_cursor(&ctx, f.pos, icon);
+        });
+        let mut px = base.render(&base_ctx, out);
+        for (w, wpx, _) in &shown {
+            w.blit(wpx, &mut px, fw);
+        }
+        drop(shown);
+        icon = next_icon;
+        if i >= record_from {
+            enc.stdin
+                .as_mut()
+                .unwrap()
+                .write_all(&px)
+                .expect("ffmpeg stdin");
+        }
+        if let Some(rec) = recording.as_mut()
+            && !paused
+        {
+            let stdin = rec.stdin.as_mut().unwrap();
+            for y in ry..ry + rh {
+                let s = ((y * fw + rx) * 4) as usize;
+                stdin
+                    .write_all(&px[s..s + (rw * 4) as usize])
+                    .expect("ffmpeg stdin");
+            }
+        }
+        if let Some(name) = f.snap {
+            std::fs::create_dir_all(&stills).unwrap();
+            image::RgbaImage::from_raw(fw, fh, px)
+                .unwrap()
+                .save(stills.join(format!("{name}.png")))
+                .expect("save still");
+        }
+        for c in commands {
+            match c {
+                Command::RecordPause => paused = true,
+                Command::RecordResume => paused = false,
+                Command::RecordStop if trim.is_none() => {
+                    let mut rec = recording.take().expect("recording");
+                    drop(rec.stdin.take());
+                    assert!(
+                        rec.wait().unwrap().success(),
+                        "ffmpeg failed for the recording"
+                    );
+                    let info = stinkshot_record::probe(&source).expect("probe the recording");
+                    trim = Some(TrimWindow::new(source.clone(), info, false));
+                }
+                _ => {}
+            }
+        }
+    }
+    drop(enc.stdin.take());
+    assert!(
+        enc.wait().unwrap().success(),
+        "ffmpeg failed for record.mkv"
+    );
 }
 
 #[test]
@@ -772,11 +1226,6 @@ fn demo_clips() {
         // The History window at its default 1280x820 pt.
         let mut hrig = Rig::new(&setup.device, &setup.queue, sz(1920), sz(1230));
         let mut shared = shared_for(&dir.join("history"), fonts.clone());
-        // Windows OCR, local; with an engine present History searches the text in captures.
-        shared.ocr = stinkshot_platform::ocr::WindowsOcr::new()
-            .ok()
-            .map(|o| Arc::new(o) as _);
-        assert!(shared.ocr.is_some(), "no OCR language installed");
         let mut w = crate::history_ui::HistoryWindow::new(&shared);
         let probe = want("history-probe");
         let sx: f32 = std::env::var("STINKSHOT_DEMO_SEARCH_X")
@@ -802,7 +1251,9 @@ fn demo_clips() {
                 Step::Wait(1.0),
                 Step::Type(" hits", 0.12),
                 Step::Wait(0.4),
-                Step::Move(700.0, 400.0, 0.7),
+                // Off the result (hovering it would cover its corner with Delete and Star)
+                // and out of the site's crop.
+                Step::Move(760.0, 640.0, 0.7),
                 Step::Wait(1.6),
             ]
         };
@@ -823,20 +1274,6 @@ fn demo_clips() {
         );
     }
 
-    // Positions: `STINKSHOT_DEMO_PTS` holds `name=x,y;...` overrides in physical px of the
-    // surface (tuning aid; the defaults below are the published takes).
-    let pts_env = std::env::var("STINKSHOT_DEMO_PTS").unwrap_or_default();
-    let pt = |name: &str, x: f32, y: f32| -> (f32, f32) {
-        for kv in pts_env.split(';') {
-            if let Some((k, v)) = kv.split_once('=')
-                && k == name
-            {
-                let mut it = v.split(',').map(|n| n.parse::<f32>().unwrap());
-                return (it.next().unwrap(), it.next().unwrap());
-            }
-        }
-        (x, y)
-    };
     // Overlay clips that start from a region already selected (not recorded), like
     // `annotate`. `setup` adjusts the shared state first (recent picks, config).
     let region_clip = |rig: &mut Rig,
@@ -989,11 +1426,7 @@ fn demo_clips() {
             Step::Move(1000.0, 1000.0, 0.6),
             Step::Wait(1.6),
         ];
-        region_clip(&mut rig, "sensitive", chat, &steps, &|sh: &mut Shared| {
-            sh.ocr = stinkshot_platform::ocr::WindowsOcr::new()
-                .ok()
-                .map(|o| Arc::new(o) as _);
-        });
+        region_clip(&mut rig, "sensitive", chat, &steps, &none);
     }
 
     if want("picker") {
@@ -1084,6 +1517,15 @@ fn demo_clips() {
         );
     }
 
+    if want("record") {
+        record_clip(
+            &setup,
+            &dir,
+            &desktop,
+            shared_for(&empty_history, fonts.clone()),
+        );
+    }
+
     if want("stills") || want("probe") {
         // Verification shots of the popup surfaces (menus, combo dropdowns, tooltips). Each
         // surface gets its own rig at its default size.
@@ -1144,9 +1586,6 @@ fn demo_clips() {
 
         // History.
         let mut shared = shared_for(&dir.join("history"), fonts.clone());
-        shared.ocr = stinkshot_platform::ocr::WindowsOcr::new()
-            .ok()
-            .map(|o| Arc::new(o) as _);
         let mut hw = crate::history_ui::HistoryWindow::new(&shared);
         let mut steps = vec![Step::Wait(2.0), Step::Snap("history-idle")];
         if !probe {
@@ -1357,9 +1796,6 @@ fn demo_clips() {
         for (theme, dark) in [("dark", true), ("light", false)] {
             let mut shared = shared_for(&dir.join("history"), fonts.clone());
             shared.dark = dark;
-            shared.ocr = stinkshot_platform::ocr::WindowsOcr::new()
-                .ok()
-                .map(|o| Arc::new(o) as _);
             let mut hw = crate::history_ui::HistoryWindow::new(&shared);
             still(
                 format!("site-history-{theme}"),
@@ -1465,9 +1901,6 @@ fn demo_clips() {
             let mut shared = shared_for(&dir.join("history"), fonts.clone());
             shared.dark = dark;
             shared.config = Config::default();
-            shared.ocr = stinkshot_platform::ocr::WindowsOcr::new()
-                .ok()
-                .map(|o| Arc::new(o) as _);
             let mut hw = crate::history_ui::HistoryWindow::new(&shared);
             shot(
                 format!("shots-history-{theme}"),
