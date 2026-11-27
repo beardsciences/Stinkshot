@@ -11,9 +11,12 @@
   default settings) and writes:
 
     -OutDir (default <site repo>\media-staging, git-ignored, not served)
-      video\           the site's clips and posters
+      video\           the site's clips and posters: <clip>-1200 for every clip, plus
+                       <clip>-800 (800x500, tight on the tool) for the tool-grid clips and
+                       record, and <clip>-m-720 (720x660 phone crop) for select and annotate
       img\             the Settings crops the site shows (tools\crop_shots.py)
       shots\           whole-window pictures, dark and light, with shots.json
+      og.png           the site's Open Graph picture (1200x630)
       media-source.json  version and commit they were rendered from
     -StoreDir (default dist\store\listing, or listing-<Lang> with -Lang)
       01-*.png ...     Microsoft Store screenshots, 2560x1440 PNG
@@ -127,19 +130,13 @@ Run git @('-C', $repo, 'worktree', 'add', '--detach', $src, $commit)
 try {
     # The harness is test-only and not part of the media's sources (media.json excludes it),
     # so the current one is laid over the commit: older releases get the newer sets. The app
-    # code that gets rendered is still exactly the commit's.
+    # code that gets rendered is still exactly the commit's. overlay/mod.rs declares the
+    # harness (cfg(test)) from 0.1.6 on.
     $harness = 'crates\app\src\overlay\demo_clips.rs'
-    $theirs = Join-Path $src $harness
-    $had = Test-Path $theirs
-    Copy-Item (Join-Path $repo $harness) $theirs -Force
-    if (-not $had) {
-        $modPath = Join-Path $src 'crates\app\src\overlay\mod.rs'
-        $mod = [IO.File]::ReadAllText($modPath)
-        if ($mod -notmatch 'mod demo_clips;') {
-            $mod = $mod -replace '(?m)^mod beautify_panel;\r?$', "mod beautify_panel;`n#[cfg(test)]`nmod demo_clips;"
-            [IO.File]::WriteAllText($modPath, $mod)
-        }
+    if ((Get-Content -Raw (Join-Path $src 'crates\app\src\overlay\mod.rs')) -notmatch '(?m)^mod demo_clips;') {
+        Fail "$Ref predates the demo harness (no 'mod demo_clips;' in overlay/mod.rs): render 0.1.6 or later"
     }
+    Copy-Item (Join-Path $repo $harness) (Join-Path $src $harness) -Force
     foreach ($f in $Overlay) {
         Write-Host "  overlay $f (from this checkout, not $Ref)" -ForegroundColor Yellow
         Copy-Item (Join-Path $repo $f) (Join-Path $src $f) -Force
@@ -162,7 +159,7 @@ try {
     foreach ($n in 'CARGO_TARGET_DIR', 'CARGO_BUILD_JOBS', 'STINKSHOT_DEMO_DIR', 'STINKSHOT_FFMPEG', 'STINKSHOT_DEMO_ONLY', 'STINKSHOT_DEMO_SCALE', 'STINKSHOT_DEMO_HOME', 'STINKSHOT_DEMO_STORE', 'STINKSHOT_DEMO_LANG', 'STINKSHOT_PROFILE') {
         $saved[$n] = [Environment]::GetEnvironmentVariable($n)
     }
-    $clips = @('select', 'annotate', 'redact', 'history', 'steps', 'magnify', 'measure', 'picker', 'beautify', 'sensitive', 'multi')
+    $clips = @('select', 'annotate', 'redact', 'history', 'steps', 'magnify', 'measure', 'picker', 'beautify', 'sensitive', 'multi', 'record')
     if ($Only) { $clips = @($Only.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
     if ($ShotsOnly) { $clips = @() }
     $sets = @($clips) + 'shots'
@@ -224,22 +221,46 @@ try {
             beautify  = "scale=1200:-2:$lanczos"
             multi     = "scale=1200:-2:$lanczos"
             redact    = 'crop=1200:540:100:640'
-            history   = "crop=1920:840:0:0,scale=1200:-2:$lanczos"
+            history   = "crop=1040:480:360:20,scale=1200:-2:$lanczos"
             sensitive = "crop=1720:500:100:640,scale=1200:-2:$lanczos"
+            record    = "scale=1200:-2:$lanczos"
+        }
+        # Extra framings beside <clip>-1200: <clip>-800 is 800x500 tight on the tool's action
+        # (the site's tool grid and phones), <clip>-m-720 a 720x660 phone crop like the
+        # Settings recording-m crop.
+        $tight = @{
+            steps    = "crop=960:600:870:280,scale=800:-2:$lanczos"
+            magnify  = "crop=960:600:870:280,scale=800:-2:$lanczos"
+            measure  = "crop=960:600:880:260,scale=800:-2:$lanczos"
+            picker   = "crop=1200:750:720:330,scale=800:-2:$lanczos"
+            beautify = "crop=1200:750:720:40,scale=800:-2:$lanczos"
+            multi    = "crop=1200:750:600:240,scale=800:-2:$lanczos"
+            record   = "crop=1440:900:430:150,scale=800:-2:$lanczos"
+        }
+        $mobile = @{
+            select   = "crop=1080:990:840:180,scale=720:-2:$lanczos"
+            annotate = "crop=1080:990:840:180,scale=720:-2:$lanczos"
+        }
+        # Poster time in seconds where the last frame is not the best picture (default: last).
+        $posterAt = @{ history = 3.1 }
+        function Encode([string]$master, [string]$vf, [string]$name, [string]$clip) {
+            Run $Ffmpeg @('-y', '-hide_banner', '-loglevel', 'error', '-i', $master,
+                '-vf', "$vf,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
+                '-c:v', 'libx264', '-preset', 'veryslow', '-tune', 'animation', '-crf', "$Crf", '-g', '300',
+                '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+                '-movflags', '+faststart', '-an', (Join-Path $video "$name.mp4"))
+            # Poster, also what reduced-motion visitors see.
+            $seek = if ($posterAt.ContainsKey($clip)) { @('-ss', "$($posterAt[$clip])") } else { @('-sseof', '-0.2') }
+            Run $Ffmpeg (@('-y', '-hide_banner', '-loglevel', 'error') + $seek + @('-i', $master,
+                '-frames:v', '1', '-vf', $vf, '-c:v', 'libwebp', '-quality', '80', (Join-Path $video "$name.webp")))
         }
         foreach ($c in $clips) {
             if (-not $filters.ContainsKey($c)) { Fail "no framing defined for clip '$c'" }
             $master = Join-Path $demo "$c.mkv"
             if (-not (Test-Path $master)) { Fail "the harness did not write $master" }
-            Run $Ffmpeg @('-y', '-hide_banner', '-loglevel', 'error', '-i', $master,
-                '-vf', "$($filters[$c]),scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
-                '-c:v', 'libx264', '-preset', 'veryslow', '-tune', 'animation', '-crf', "$Crf", '-g', '300',
-                '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
-                '-movflags', '+faststart', '-an', (Join-Path $video "$c-1200.mp4"))
-            # Poster: the last frame, also what reduced-motion visitors see.
-            Run $Ffmpeg @('-y', '-hide_banner', '-loglevel', 'error', '-sseof', '-0.2', '-i', $master,
-                '-frames:v', '1', '-vf', $filters[$c], '-c:v', 'libwebp', '-quality', '80',
-                (Join-Path $video "$c-1200.webp"))
+            Encode $master $filters[$c] "$c-1200" $c
+            if ($tight.ContainsKey($c)) { Encode $master $tight[$c] "$c-800" $c }
+            if ($mobile.ContainsKey($c)) { Encode $master $mobile[$c] "$c-m-720" $c }
             Write-Host "  $c"
         }
     }
@@ -255,6 +276,14 @@ try {
         '--site-out', (Join-Path $OutDir 'shots'), '--store-out', $StoreDir,
         '--version', $Version, '--commit', $commit)
 
+    Step 'Open Graph picture'
+    $ogFont = Join-Path $SiteDir 'site\fonts\schibsted-grotesk-var.woff2'
+    $ogArgs = @('-I', (Join-Path $repo 'scripts\demo-clips\og_image.py'),
+        '--still', (Join-Path $demo 'stills\shots-history-light.png'),
+        '--logo', (Join-Path $repo 'docs\logo-256.png'), '--out', (Join-Path $OutDir 'og.png'))
+    if (Test-Path $ogFont) { $ogArgs += @('--font', $ogFont) } else { Write-Host "  $ogFont not found: Segoe UI instead" -ForegroundColor Yellow }
+    Run $py $ogArgs
+
     # update-site.ps1 publishes only a complete set rendered from the release commit.
     $source = [ordered]@{
         note        = 'Written by scripts/site-media.ps1 in the app repo. tools/update-site.ps1 publishes video/ and img/ from here.'
@@ -263,6 +292,8 @@ try {
         ref         = $Ref
         rendered    = (Get-Date -Format 'yyyy-MM-ddTHH:mm:ssK')
         complete    = (-not $ShotsOnly -and -not $Only)
+        # Site-root files beside video/ and img/ (the page's Open Graph picture).
+        root_files  = @('og.png')
     }
     [IO.File]::WriteAllText((Join-Path $OutDir 'media-source.json'), (($source | ConvertTo-Json) + "`n"), (New-Object System.Text.UTF8Encoding($false)))
 } finally {
