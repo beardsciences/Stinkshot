@@ -585,7 +585,11 @@ impl Surface for RecordHud {
         let error = self.status.as_ref().and_then(|s| s.error.clone());
         let dropped = self.status.as_ref().map(|s| s.dropped).unwrap_or(0);
         let time = ctx.input(|i| i.time);
-        if !paused {
+        // The pulsing dot needs about 10 frames a second. Every frame here repaints every
+        // open surface (the recording frame too), so without animations the dot holds still
+        // and the clock follows the shell's 200 ms status updates instead.
+        let pulse = !paused && crate::logo_anim::animations_on();
+        if pulse {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
         let mut toggles = self.toggles;
@@ -621,8 +625,10 @@ impl Surface for RecordHud {
             // Record dot + elapsed.
             let blink = if paused {
                 0.35
-            } else {
+            } else if pulse {
                 0.55 + 0.45 * ((time * 3.0).sin() as f32 * 0.5 + 0.5)
+            } else {
+                1.0
             };
             ui.painter().circle_filled(
                 pos2(x + 11.0, mid_y),
