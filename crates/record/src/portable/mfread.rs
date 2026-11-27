@@ -3,6 +3,16 @@
 // `crop_bgra` is only called by the Windows decoder so far.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+/// What a video file reader decodes video to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoOut {
+    /// RGB32 through the video processor, read as BGRA (`read_video`).
+    Bgra,
+    /// NV12 as the decoder produces it (`read_video_nv12`): no color conversion, for
+    /// re-encoding.
+    Nv12,
+}
+
 pub struct VideoFrame {
     pub pts_hns: i64,
     pub dur_hns: i64,

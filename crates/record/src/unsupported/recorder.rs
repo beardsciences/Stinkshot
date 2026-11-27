@@ -19,6 +19,15 @@ impl Recorder {
         Err(stinkshot_platform::unsupported("screen recording"))
     }
 
+    /// Not supported on this OS yet; always an error.
+    pub fn prepare(_opts: RecordOptions) -> Result<Recorder> {
+        Err(stinkshot_platform::unsupported("screen recording"))
+    }
+
+    pub fn begin(&self) {
+        match self._never {}
+    }
+
     pub fn capture_backend(&self) -> &'static str {
         match self._never {}
     }

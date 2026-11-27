@@ -29,6 +29,17 @@ impl Timeline {
         }
     }
 
+    /// A timeline that has not started: paused with nothing elapsed until it is replaced by
+    /// `Timeline::new` (`Recorder::begin`).
+    pub fn pending(now: Instant) -> Self {
+        Self {
+            start: now,
+            paused_at: Some(now),
+            paused_total: Duration::ZERO,
+            last_seen: None,
+        }
+    }
+
     /// Called by the recording workers on every loop pass. The monotonic clock keeps
     /// running while the PC sleeps, so a jump since the previous call is treated as paused
     /// time: the recording continues where it stopped instead of gaining hours of held
@@ -187,6 +198,17 @@ mod tests {
             tl.elapsed_at(t0 + Duration::from_secs(1)),
             Duration::from_secs(1)
         );
+    }
+
+    #[test]
+    fn pending_timeline_stands_still_and_ignores_gaps() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut tl = Timeline::pending(t0);
+        assert!(tl.is_paused());
+        tl.observe(t0);
+        assert_eq!(tl.observe(t0 + s(30)), None);
+        assert_eq!(tl.elapsed_at(t0 + s(31)), Duration::ZERO);
     }
 
     #[test]

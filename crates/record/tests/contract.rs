@@ -74,6 +74,8 @@ mod shape {
     #[test]
     fn recorder() {
         let _: fn(RecordOptions) -> anyhow::Result<Recorder> = Recorder::start;
+        let _: fn(RecordOptions) -> anyhow::Result<Recorder> = Recorder::prepare;
+        let _: fn(&Recorder) = Recorder::begin;
         let _: fn(&Recorder) -> &'static str = Recorder::capture_backend;
         let _: fn(&Recorder) -> u32 = Recorder::fps;
         let _: fn(&Recorder) = Recorder::pause;

@@ -12,8 +12,8 @@ use stinkshot_platform::input::{InputEvent, InputHook, MouseButton};
 use tiny_skia::Pixmap;
 
 use crate::audio::{self, Source};
-use crate::capture::{Capturer, DisplayLost};
-use crate::convert::bgra_to_nv12;
+use crate::capture::{Capturer, CursorDraw, CursorTracker, DisplayLost};
+use crate::convert::{bgra_to_nv12, bgra_to_nv12_rect};
 use crate::dsp::{OUT_RATE, SourceQueue, mix, to_pcm16};
 use crate::encoder::{Encoder, VideoParams};
 use crate::mf::{MfGuard, MfSession, TimerResolution, sleep_until};
@@ -43,9 +43,20 @@ const DISK_RESERVE_BYTES: u64 = 300 * 1024 * 1024;
 const DISK_CHECK_EVERY: Duration = Duration::from_secs(3);
 /// Most audio handed to the encoder in one sample (one second of output frames).
 const MAX_AUDIO_WRITE_FRAMES: usize = OUT_RATE as usize;
+/// How long before a frame is due its picture is copied for reading (`Capturer::precopy`):
+/// enough for the GPU to finish a 4K copy, short enough to keep the picture current.
+const PRECOPY_LEAD: Duration = Duration::from_millis(4);
+/// A precopy up to this old is used at the deadline (later changes go to the next frame).
+const PRECOPY_MAX_AGE: Duration = Duration::from_millis(12);
+/// After `begin`, a monitor that delivers no new picture for this long keeps the one it
+/// had: the screen is static (WGC sends nothing until something changes), so that picture
+/// is current. A change (such as the countdown window closing) arrives well within it.
+const SETTLE_AFTER_BEGIN: Duration = Duration::from_millis(100);
 
 struct Shared {
     stop: AtomicBool,
+    /// `Recorder::begin` was called: the recording clock runs.
+    begun: AtomicBool,
     audio_stop: AtomicBool,
     paused: AtomicBool,
     mic_muted: AtomicBool,
@@ -95,7 +106,9 @@ impl Shared {
 
 pub struct Recorder {
     shared: Arc<Shared>,
-    enc: Arc<Mutex<Encoder>>,
+    /// Taken (finalized and released) when the recording ends, before the file is moved or
+    /// deleted: the sink writer holds the file open.
+    enc: Option<Arc<Mutex<Encoder>>>,
     video: Option<JoinHandle<()>>,
     mixer: Option<JoinHandle<()>>,
     captures: Vec<JoinHandle<()>>,
@@ -124,8 +137,25 @@ fn temp_sibling(output: &Path) -> PathBuf {
     output.with_file_name(format!("{stem}.recording.tmp.mp4"))
 }
 
+/// Joins a device-opening thread of `Recorder::prepare`.
+fn joined<T>(h: std::thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> {
+    h.join()
+        .unwrap_or_else(|p| Err(anyhow!("device setup panicked: {}", panic_text(&*p))))
+}
+
 impl Recorder {
+    /// Open everything and start recording now (`prepare` + `begin`).
     pub fn start(opts: crate::RecordOptions) -> Result<Recorder> {
+        let rec = Self::prepare(opts)?;
+        rec.begin();
+        Ok(rec)
+    }
+
+    /// Open the devices, the encoder and the screen capture without starting the
+    /// recording: nothing is written until `begin`. The app calls this when its countdown
+    /// starts, so the recording begins the moment the countdown ends. `cancel` (or drop)
+    /// before `begin` deletes the empty file.
+    pub fn prepare(opts: crate::RecordOptions) -> Result<Recorder> {
         let _timer = TimerResolution::new();
         let mf_guard = MfGuard::new()?;
         let width = (opts.region.w.max(0) as u32) & !1;
@@ -153,6 +183,7 @@ impl Recorder {
         let want_audio = opts.system_audio || opts.microphone;
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
+            begun: AtomicBool::new(false),
             audio_stop: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             mic_muted: AtomicBool::new(false),
@@ -164,11 +195,11 @@ impl Recorder {
             dropped: AtomicU64::new(0),
             low_disk: AtomicBool::new(false),
             error: Mutex::new(None),
-            timeline: Mutex::new(Timeline::new(Instant::now())),
+            // Stands still until `begin`.
+            timeline: Mutex::new(Timeline::pending(Instant::now())),
             late_mic: Mutex::new(None),
         });
 
-        // Audio sources first: failing to open a requested device fails the recording.
         let mut guard = StartGuard {
             shared: shared.clone(),
             captures: Vec::new(),
@@ -176,40 +207,11 @@ impl Recorder {
             temp: temp_path.clone(),
             armed: true,
         };
-        let mut sys_q = None;
-        let mut mic_q = None;
-        if opts.system_audio {
-            let q = Arc::new(Mutex::new(SourceQueue::default()));
-            // capture threads watch audio_stop through a dedicated Arc<AtomicBool>
-            match spawn_audio(Source::Loopback, &q, &shared) {
-                Ok(h) => {
-                    guard.captures.push(h);
-                    sys_q = Some(q);
-                }
-                Err(e) => return Err(e.context("system audio capture")),
-            }
-        }
-        if opts.microphone {
-            let q = Arc::new(Mutex::new(SourceQueue::default()));
-            match spawn_audio(Source::Microphone(opts.mic_device.clone()), &q, &shared) {
-                Ok(h) => {
-                    guard.captures.push(h);
-                    mic_q = Some(q);
-                }
-                Err(e) => return Err(e.context("microphone capture")),
-            }
-        }
-
         let webcam_latest: Arc<Mutex<Option<WebcamFrame>>> = Arc::new(Mutex::new(None));
-        let webcam = match &opts.webcam {
-            Some(w) => match Webcam::start(w.device.as_deref(), webcam_latest.clone()) {
-                Ok(c) => Some(c),
-                Err(e) => return Err(e.context("webcam")),
-            },
-            None => None,
-        };
 
-        // Video thread: owns capture + encoder creation so COM objects live on one MTA thread.
+        // Video thread first (encoder and screen capture are the slowest part); it owns
+        // capture + encoder creation so COM objects live on one MTA thread. The audio
+        // sources and the webcam open meanwhile, below.
         let (init_tx, init_rx) = mpsc::channel::<InitResult>();
         guard.video = Some({
             let shared = shared.clone();
@@ -239,6 +241,60 @@ impl Recorder {
                 })
                 .context("spawn video thread")?
         });
+
+        // Audio sources and the webcam, each on its own thread (each waits for its device
+        // to open). A requested device that cannot be opened fails the recording.
+        let open_audio = |source: Source| -> Result<(JoinHandle<()>, Arc<Mutex<SourceQueue>>)> {
+            let q = Arc::new(Mutex::new(SourceQueue::default()));
+            spawn_audio(source, &q, &shared).map(|h| (h, q))
+        };
+        let open_audio = &open_audio;
+        let (sys, mic, cam) = std::thread::scope(|s| {
+            let sys = opts
+                .system_audio
+                .then(|| s.spawn(move || open_audio(Source::Loopback)));
+            let mic = opts.microphone.then(|| {
+                let device = opts.mic_device.clone();
+                s.spawn(move || open_audio(Source::Microphone(device)))
+            });
+            let cam = opts.webcam.as_ref().map(|w| {
+                let latest = webcam_latest.clone();
+                s.spawn(move || Webcam::start(w.device.as_deref(), latest))
+            });
+            (sys.map(joined), mic.map(joined), cam.map(joined))
+        });
+        let mut failure: Option<anyhow::Error> = None;
+        let mut take_audio = |r: Option<Result<_>>, what: &str| match r {
+            Some(Ok((h, q))) => {
+                guard.captures.push(h);
+                Some(q)
+            }
+            Some(Err(e)) => {
+                if failure.is_none() {
+                    failure = Some(anyhow::Error::context(e, what.to_string()));
+                }
+                None
+            }
+            None => None,
+        };
+        let sys_q = take_audio(sys, "system audio capture");
+        let mic_q = take_audio(mic, "microphone capture");
+        let webcam = match cam {
+            Some(Ok(c)) => Some(c),
+            Some(Err(e)) => {
+                if failure.is_none() {
+                    failure = Some(e.context("webcam"));
+                }
+                None
+            }
+            None => None,
+        };
+        if let Some(e) = failure {
+            // The guard stops and joins every worker and removes the temp file.
+            drop(webcam);
+            return Err(e);
+        }
+
         let (enc, encoder_name, capture_backend, fps) =
             match init_rx.recv_timeout(Duration::from_secs(30)) {
                 Ok(Ok(v)) => v,
@@ -273,11 +329,11 @@ impl Recorder {
         let captures = std::mem::take(&mut guard.captures);
         let video = guard.video.take();
         log::info!(
-            "recording started: {width}x{height} @ {fps} fps, encoder {encoder_name}, capture {capture_backend}"
+            "recording ready: {width}x{height} @ {fps} fps, encoder {encoder_name}, capture {capture_backend}"
         );
         Ok(Recorder {
             shared,
-            enc,
+            enc: Some(enc),
             video,
             mixer,
             captures,
@@ -308,7 +364,25 @@ impl Recorder {
         self.fps
     }
 
+    /// Start the recording clock (after `prepare`; later calls do nothing). The first frame
+    /// is a picture the screen capture delivered after this call (or, for a monitor whose
+    /// screen does not change, its current one).
+    pub fn begin(&self) {
+        if self.shared.begun.load(Ordering::Acquire) {
+            return;
+        }
+        if let Ok(mut t) = self.shared.timeline.lock() {
+            *t = Timeline::new(Instant::now());
+        }
+        // After the timeline: the workers treat the recording as paused until they see it.
+        self.shared.begun.store(true, Ordering::Release);
+        log::info!("recording started");
+    }
+
     pub fn pause(&self) {
+        if !self.shared.begun.load(Ordering::Acquire) {
+            return;
+        }
         if let Ok(mut t) = self.shared.timeline.lock() {
             t.pause(Instant::now());
         }
@@ -316,6 +390,9 @@ impl Recorder {
     }
 
     pub fn resume(&self) {
+        if !self.shared.begun.load(Ordering::Acquire) {
+            return;
+        }
         if let Ok(mut t) = self.shared.timeline.lock() {
             t.resume(Instant::now());
         }
@@ -411,6 +488,21 @@ impl Recorder {
             let _ = h.join();
         }
         self.webcam = None;
+        // A WGC retry skipped at start runs now, in the background, for the next recording.
+        crate::capture::run_wgc_probe_if_due();
+    }
+
+    /// Finalize the encoder and release it (and with it the file). The workers are joined
+    /// by then, so this is the last reference.
+    fn finalize_encoder(&mut self) -> Result<()> {
+        let Some(enc) = self.enc.take() else {
+            return Ok(());
+        };
+        // A worker that panicked while writing poisons the lock; what was written is still
+        // worth finalizing.
+        let r = enc.lock().unwrap_or_else(|p| p.into_inner()).finalize();
+        drop(enc);
+        r
     }
 
     /// Finalize the file. Blocks until the writer flushes (call from a worker thread).
@@ -419,13 +511,7 @@ impl Recorder {
         self.finished = true;
         let frames = self.shared.frames.load(Ordering::Relaxed);
         let err = self.shared.error.lock().ok().and_then(|e| e.clone());
-        // A worker that panicked while writing poisons the lock; what was written is still
-        // worth finalizing.
-        let fin = self
-            .enc
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .finalize();
+        let fin = self.finalize_encoder();
         if frames == 0 {
             let _ = std::fs::remove_file(&self.temp_path);
             return Err(anyhow!(
@@ -469,12 +555,15 @@ impl Recorder {
     fn abort(&mut self) {
         self.teardown();
         self.finished = true;
-        let _ = self
-            .enc
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .finalize();
-        let _ = std::fs::remove_file(&self.temp_path);
+        let _ = self.finalize_encoder();
+        if let Err(e) = std::fs::remove_file(&self.temp_path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!(
+                "could not delete the cancelled recording {}: {e}",
+                self.temp_path.display()
+            );
+        }
     }
 }
 
@@ -629,10 +718,7 @@ fn video_thread(
         .lock()
         .map(|e| e.encoder_name.clone())
         .unwrap_or_default();
-    // The recording clock starts now.
-    if let Ok(mut t) = shared.timeline.lock() {
-        *t = Timeline::new(Instant::now());
-    }
+    // The recording clock starts with `Recorder::begin`.
     if init_tx
         .send(Ok((enc.clone(), name, cap.backend_name, fps)))
         .is_err()
@@ -738,13 +824,20 @@ fn video_loop(
         log::warn!("no UI font found; key chips will not be drawn");
     }
     let mut pixmap = Pixmap::new(w as u32, h as u32).context("overlay pixmap")?;
-    let mut nv12 = vec![0u8; w * h * 3 / 2];
+    // A frame was written (so `repeat_video` has something to repeat).
     let mut have_picture = false;
-    // The stage holds a picture newer than `nv12`. Sticky: a frame that arrives at a poll
-    // with no frame due (between deadlines, or while paused) must still be converted at the
-    // next deadline; otherwise a single screen update (one typed character) could be lost
-    // until the next change, and a resume would show the picture from before the pause.
-    let mut stage_dirty = false;
+    // What the last written frame shows: the canvas generation it was converted from (None:
+    // convert again, e.g. after a new capturer), whether click/key/webcam overlays were drawn
+    // on it (it must be redrawn clean once they end), and where the pointer was drawn.
+    // Comparing generations replaces a "new picture" flag: a picture that arrives at a poll
+    // with no frame due (between deadlines, or while paused) is still converted at the next
+    // deadline, so a single screen update (one typed character) is never lost and a resume
+    // never shows the picture from before the pause.
+    let mut shown_gen: Option<u64> = None;
+    let mut shown_overlay = false;
+    let mut shown_cursor: Option<CursorDraw> = None;
+    let mut cursor = CursorTracker::new();
+    let mut cursor_pixels: Vec<u8> = Vec::new();
     let (ev_tx, ev_rx) = mpsc::channel();
     let mut hook: Option<InputHook> = None;
     let mut hook_failed = false;
@@ -754,6 +847,8 @@ fn video_loop(
     let mut was_paused = false;
     let mut disk_checked = Instant::now();
     let disk_reserve = disk_reserve();
+    // `Recorder::begin` has been seen (until then nothing is written).
+    let mut begun = false;
 
     while !shared.stop.load(Ordering::Relaxed) {
         let now = Instant::now();
@@ -792,8 +887,16 @@ fn video_loop(
             overlay.clear();
         }
 
+        if !begun && shared.begun.load(Ordering::Acquire) {
+            // The recording proper starts: the first frame must be captured from now on
+            // (not, say, the countdown window that was on screen until just before).
+            begun = true;
+            cap.restart_frames();
+            start_wall = now;
+            shown_gen = None;
+        }
         let (elapsed, paused) = match shared.timeline.lock() {
-            Ok(t) => (t.elapsed_at(now), t.is_paused()),
+            Ok(t) => (t.elapsed_at(now), t.is_paused() || !begun),
             Err(_) => bail!("timeline lock poisoned"),
         };
         if paused != was_paused {
@@ -843,6 +946,9 @@ fn video_loop(
                         log::info!("recording: screen capture restarted ({})", new.backend_name);
                         *cap = new;
                         start_wall = Instant::now();
+                        // Generations restart with the new capturer.
+                        shown_gen = None;
+                        shown_cursor = None;
                         continue;
                     }
                     None if shared.stop.load(Ordering::Relaxed) => break,
@@ -851,14 +957,18 @@ fn video_loop(
             }
             Err(e) => return Err(e),
         };
-        stage_dirty |= stats.new_frames > 0;
         shared
             .dropped
             .fetch_add(stats.dropped as u64, Ordering::Relaxed);
 
-        let ready = cap.has_all_frames()
-            || (cap.has_any_frame() && now.duration_since(start_wall) > Duration::from_secs(1));
-        if !ready && now.duration_since(start_wall) > FIRST_FRAME_TIMEOUT {
+        let since_start = now.duration_since(start_wall);
+        // Every monitor delivered a picture since the start (since `begin` once begun); or
+        // the screen is static and what the capture holds is current; or, after a second,
+        // whatever there is (a monitor that never delivers must not hold up the rest).
+        let ready = cap.all_fresh()
+            || (begun && since_start >= SETTLE_AFTER_BEGIN && cap.has_all_frames())
+            || (cap.has_any_frame() && since_start > Duration::from_secs(1));
+        if !ready && begun && since_start > FIRST_FRAME_TIMEOUT {
             bail!("the screen capture delivered no frames");
         }
 
@@ -870,59 +980,162 @@ fn video_loop(
                 let overlay_live = overlay.is_active(elapsed, clicks, keys);
                 let webcam_live =
                     show_webcam && webcam_latest.lock().map(|g| g.is_some()).unwrap_or(false);
-                let cursor_live = cap.needs_cursor_overlay();
-                if stage_dirty || overlay_live || webcam_live || cursor_live || !have_picture {
-                    let mapped = match cap.map() {
+                let pointer = if cap.needs_cursor_overlay() {
+                    cursor.current(cap.region(), w, h)
+                } else {
+                    None
+                };
+                let fresh = shown_gen != Some(cap.latest_gen());
+                let pts = pts_hns(due.start, fps);
+                let dur = pts_hns(due.start + 1, fps) - pts;
+                let mut wrote = false;
+                if overlay_live || webcam_live {
+                    // Click/key overlays and the webcam are drawn on a full copy of the frame.
+                    let mapped = match cap.read(PRECOPY_MAX_AGE) {
                         Ok(m) => m,
                         // The capture device is gone: the next poll reports it too and
                         // takes the restart path above. These frames are skipped.
                         Err(e) if e.is::<DisplayLost>() => continue,
                         Err(e) => return Err(e),
                     };
-                    if overlay_live || webcam_live || cursor_live {
-                        let dst = pixmap.data_mut();
-                        let src = mapped.bytes(h);
-                        for y in 0..h {
-                            dst[y * w * 4..(y + 1) * w * 4].copy_from_slice(
-                                &src[y * mapped.stride..y * mapped.stride + w * 4],
-                            );
-                        }
-                        drop(mapped);
-                        cap.composite_cursor(pixmap.data_mut(), w, h);
-                        overlay.render(&mut pixmap, elapsed, accent, clicks, keys, fonts.as_ref());
-                        if webcam_live
-                            && let Some(wc) = &webcam_enabled
-                            && let Ok(g) = webcam_latest.lock()
-                            && let Some(frame) = g.as_ref()
-                        {
-                            let s = ui_scale(h as u32);
-                            let d = bubble_diameter(wc.diameter, w, h);
-                            let (x, y) = webcam_origin(
-                                wc.corner,
-                                d as i32,
-                                w as i32,
-                                h as i32,
-                                (24.0 * s) as i32,
-                            );
-                            draw_webcam_bubble(&mut pixmap, frame, x, y, d, s);
-                        }
-                        bgra_to_nv12(pixmap.data(), w * 4, w, h, &mut nv12);
-                    } else {
-                        bgra_to_nv12(mapped.bytes(h), mapped.stride, w, h, &mut nv12);
+                    let dst = pixmap.data_mut();
+                    let src = mapped.bytes(h);
+                    for y in 0..h {
+                        dst[y * w * 4..(y + 1) * w * 4]
+                            .copy_from_slice(&src[y * mapped.stride..y * mapped.stride + w * 4]);
                     }
-                    have_picture = true;
-                    stage_dirty = false;
+                    shown_gen = Some(mapped.generation);
+                    drop(mapped);
+                    if let Some(p) = &pointer {
+                        cursor.blend_full(p, pixmap.data_mut(), w);
+                    }
+                    overlay.render(&mut pixmap, elapsed, accent, clicks, keys, fonts.as_ref());
+                    if webcam_live
+                        && let Some(wc) = &webcam_enabled
+                        && let Ok(g) = webcam_latest.lock()
+                        && let Some(frame) = g.as_ref()
+                    {
+                        let s = ui_scale(h as u32);
+                        let d = bubble_diameter(wc.diameter, w, h);
+                        let (x, y) = webcam_origin(
+                            wc.corner,
+                            d as i32,
+                            w as i32,
+                            h as i32,
+                            (24.0 * s) as i32,
+                        );
+                        draw_webcam_bubble(&mut pixmap, frame, x, y, d, s);
+                    }
+                    let picture = pixmap.data();
+                    enc.lock()
+                        .map_err(|_| anyhow!("encoder lock poisoned"))?
+                        .write_video_with(pts, dur, |dst, _| {
+                            bgra_to_nv12(picture, w * 4, w, h, dst);
+                            Ok(())
+                        })?;
+                    shown_overlay = true;
+                    shown_cursor = None;
+                    wrote = true;
+                } else if fresh || shown_overlay || !have_picture {
+                    // A new picture: convert it straight into the encoder's buffer and draw
+                    // the pointer over its own small area.
+                    let mapped = match cap.read(PRECOPY_MAX_AGE) {
+                        Ok(m) => m,
+                        Err(e) if e.is::<DisplayLost>() => continue,
+                        Err(e) => return Err(e),
+                    };
+                    let (src, stride) = (mapped.bytes(h), mapped.stride);
+                    enc.lock()
+                        .map_err(|_| anyhow!("encoder lock poisoned"))?
+                        .write_video_with(pts, dur, |dst, _| {
+                            bgra_to_nv12(src, stride, w, h, dst);
+                            if let Some(p) = &pointer {
+                                draw_pointer(
+                                    &cursor,
+                                    p,
+                                    src,
+                                    stride,
+                                    &mut cursor_pixels,
+                                    dst,
+                                    w,
+                                    h,
+                                );
+                            }
+                            Ok(())
+                        })?;
+                    shown_gen = Some(mapped.generation);
+                    shown_overlay = false;
+                    shown_cursor = pointer;
+                    wrote = true;
+                } else if pointer != shown_cursor {
+                    // Only the pointer moved or changed: the last frame with the pointer's
+                    // old and new areas redrawn from the same picture.
+                    let mapped = match cap.read_shown() {
+                        Ok(m) => m,
+                        Err(e) if e.is::<DisplayLost>() => continue,
+                        Err(e) => return Err(e),
+                    };
+                    let (src, stride) = (mapped.bytes(h), mapped.stride);
+                    let old = shown_cursor;
+                    enc.lock()
+                        .map_err(|_| anyhow!("encoder lock poisoned"))?
+                        .write_video_with(pts, dur, |dst, prev| {
+                            match prev {
+                                Some(p) => dst.copy_from_slice(p),
+                                None => bgra_to_nv12(src, stride, w, h, dst),
+                            }
+                            if let Some(o) = &old {
+                                let (x, y, rw, rh) = o.rect;
+                                if rw > 0 && rh > 0 {
+                                    bgra_to_nv12_rect(
+                                        &src[y * stride + x * 4..],
+                                        stride,
+                                        o.rect,
+                                        dst,
+                                        w,
+                                        h,
+                                    );
+                                }
+                            }
+                            if let Some(p) = &pointer {
+                                draw_pointer(
+                                    &cursor,
+                                    p,
+                                    src,
+                                    stride,
+                                    &mut cursor_pixels,
+                                    dst,
+                                    w,
+                                    h,
+                                );
+                            }
+                            Ok(())
+                        })?;
+                    shown_cursor = pointer;
+                    wrote = true;
                 }
                 let guard = enc.lock().map_err(|_| anyhow!("encoder lock poisoned"))?;
-                for idx in due {
-                    let pts = pts_hns(idx, fps);
-                    let dur = pts_hns(idx + 1, fps) - pts;
-                    guard.write_video(&nv12, pts, dur)?;
+                if wrote {
+                    have_picture = true;
                     shared.frames.fetch_add(1, Ordering::Relaxed);
+                }
+                // Nothing new, or frames the loop was late for: the last frame again.
+                for idx in due.start + wrote as u64..due.end {
+                    let pts = pts_hns(idx, fps);
+                    if guard.repeat_video(pts, pts_hns(idx + 1, fps) - pts)? {
+                        shared.frames.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
             }
             let ahead = sched.next_deadline().saturating_sub(elapsed);
-            deadline_wall = now + ahead;
+            if ahead <= PRECOPY_LEAD {
+                // Copy the newest picture now so it can be read at the deadline without
+                // waiting for the GPU.
+                cap.precopy();
+                deadline_wall = now + ahead;
+            } else {
+                deadline_wall = now + ahead - PRECOPY_LEAD;
+            }
         }
         sleep_until(deadline_wall.min(Instant::now() + Duration::from_millis(10)));
     }
@@ -939,12 +1152,33 @@ fn video_loop(
             let guard = enc.lock().map_err(|_| anyhow!("encoder lock poisoned"))?;
             for idx in due {
                 let pts = pts_hns(idx, fps);
-                guard.write_video(&nv12, pts, pts_hns(idx + 1, fps) - pts)?;
-                shared.frames.fetch_add(1, Ordering::Relaxed);
+                if guard.repeat_video(pts, pts_hns(idx + 1, fps) - pts)? {
+                    shared.frames.fetch_add(1, Ordering::Relaxed);
+                }
             }
         }
     }
     Ok(())
+}
+
+/// Draw the pointer `p` over the clean picture `src` into its area of the NV12 frame `dst`.
+#[allow(clippy::too_many_arguments)]
+fn draw_pointer(
+    cursor: &CursorTracker,
+    p: &CursorDraw,
+    src: &[u8],
+    stride: usize,
+    scratch: &mut Vec<u8>,
+    dst: &mut [u8],
+    w: usize,
+    h: usize,
+) {
+    let (_, _, rw, rh) = p.rect;
+    if rw == 0 || rh == 0 {
+        return;
+    }
+    cursor.render_rect(p, src, stride, scratch);
+    bgra_to_nv12_rect(scratch, rw * 4, p.rect, dst, w, h);
 }
 
 /// Build a new capturer for `region` after the display changed, trying for a short while:
