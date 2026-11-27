@@ -138,6 +138,10 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.capture.loupe.desc" => {
             "Coordenadas y color bajo el puntero mientras seleccionas."
         }
+        "settings.capture.key_hints" => "Mostrar atajos",
+        "settings.capture.key_hints.desc" => {
+            "Muestra los atajos en la barra superior mientras seleccionas."
+        }
         "settings.capture.open_editor" => {
             "Abrir en el editor las capturas de ventana y de pantalla completa"
         }
@@ -150,18 +154,10 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.capture.after_region.window" => "Abrir el editor con Enter",
         "settings.capture.after_region.instant" => "Abrir el editor de inmediato",
         "settings.capture.window" => "Captura de ventana",
-        "settings.capture.corners" => "Esquinas redondeadas",
-        "settings.capture.corners.desc" => {
-            "Conserva las esquinas reales de Windows 11, transparentes en PNG."
+        "settings.capture.beautify_window" => "Embellecer capturas de ventana",
+        "settings.capture.beautify_window.desc" => {
+            "Las enmarca con los ajustes de Embellecer del editor."
         }
-        "settings.capture.shadow" => "Sombra",
-        "settings.capture.frame" => "Marco con fondo",
-        "settings.capture.frame.desc" => {
-            "Coloca la ventana sobre un fondo de color para compartirla."
-        }
-        "settings.capture.padding" => "Margen",
-        "settings.capture.padding.desc" => "Espacio alrededor de la ventana.",
-        "settings.capture.padding_color" => "Color del margen",
         "settings.capture.saving" => "Al guardar",
         "settings.capture.format" => "Formato de imagen",
         "settings.capture.format.desc" => {

@@ -770,3 +770,56 @@ annotations), Edit in Window button with three regions, and repeat-last-region a
   Free drags on empty space are unchanged.
 - Not verified live (no synthetic input): text box drag and wrap, the OCR word selection and
   Copy Text on a real capture, tied resize on the taskbar.
+
+## Editor UX pass (Nov 26 2026)
+
+- **Last tool**: `[editor] last_tool` keeps the tool picked last (button or letter key; Esc
+  and automatic switches do not count, Measure and Select Text are never kept). The editor
+  opens with it; the region overlay starts with Select and switches to it once a region is
+  selected (not for a keyboard starting box or while adding regions). V gets the region's
+  handles back, and the hint bar says so ("V Adjust Region") while a drawing tool is on.
+  Space+drag still moves the region with any tool. Saved on finish and on cancel.
+- **Mode strip**: before a region exists the hint bar leads with Region | Window | Full
+  Screen | Scrolling | Record | GIF | Copy Text (tooltips name each mode's hotkey). Modes
+  switch in place on the frozen screen: Scrolling, Record and GIF become `Kind::Select`,
+  Window snaps to whole windows only (`window_only`, no UIA), Full Screen selects the monitor
+  under the pointer, Copy Text (`ocr_mode`) reads the region as soon as it is picked
+  (`pending_finish`, run after input handling). Window and Full Screen use the frozen pixels,
+  so a window capture from the strip has no Beautify Window Captures frame and no
+  transparent corners. Copy Text from the hotkey (`Select(Ocr)`) keeps its own path, since
+  the shell only keeps the frozen screen for that one.
+- **More menu** in the action bar (screen overlay only): Scroll Capture This Area and Record
+  This Area push `Command::RegionChosen` with the selected region, the same entry point the
+  region-only overlay uses; the shell was not changed. Annotations are not part of either.
+- **Hint bar fade**: the keys (and the frame, when nothing else is in it) fade to 15 % while
+  the selection or a drag comes within 48 pt of the bar; moving the pointer near also fades
+  it unless the mode strip is there (the pointer may be going for it). Status text and the
+  strip stay solid. Settings > Capture > Show Key Hints turns the keys off.
+- **Beautify**: opening the panel or changing any control turns Apply on Export on
+  (`beautify_panel::auto_apply`); its toggle turns it off. Corners show whole px.
+  Settings > Capture > Window Capture is one Beautify Window Captures toggle
+  (`capture.beautify_window`): window captures get the editor's Beautify frame. Old files:
+  a padded frame maps to the toggle on, and its padding, color, shadow and corners become
+  the Beautify defaults only while those are untouched; shadow-only maps to off; the old keys
+  are dropped (`Config::migrate_window_frame`). `window_rounded_corners` stays (config only,
+  on): the real Windows 11 corners are part of the window.
+- **Accessibility**: `theme::widgets::{small_button, swatch_button, toggle_named}` name
+  hand-painted controls ("Color, #E63C3C", "Stroke Width, 4 px", palette and width swatches,
+  option buttons, panel close buttons, Beautify swatches and toggles, Find Sensitive Info rows
+  as check boxes) and draw the focus ring.
+- **No OCR language**: Find Sensitive Info is enabled anyway and its panel explains, like the
+  Codes and Text panel, with an Add Language link to `ms-settings:regionlanguage`. In the
+  full-screen overlay Settings opens behind the frozen screen (a notice says it opened).
+- **Shortcut sheet**: one Shift+Drag row and one Redo row, at most 4 columns, wider gaps.
+- **Icons**: Spotlight (dimmed field, clear circle), Beautify (picture card on a backdrop),
+  Magnifier Inset (circle, lead line, inset box), Add Regions (two regions and a plus),
+  Select Text (highlighted line and I-beam). The Blur / Pixelate / Solid Box split button
+  was not done: a flyout hides two of three one-click tools for little width saved.
+- Not done: per-monitor UI scaling on mixed-DPI desktops (the overlay uses one ppp). The way
+  to do it: draw each monitor's chrome (bars, hint bar, panels, popups) in its own scale by
+  wrapping those Areas in a `Ui` with a per-monitor zoom (`ctx.set_zoom_factor` per area is
+  global, so it needs a scaled layer transform per monitor, `ctx.set_transform_layer`), and
+  map pointer input back through the same transform.
+
+Renders: `overlay/pseudo_shots.rs` has `modes`, `modes_scroll`, `hints_faded*`, `more` and
+`icons` scenes for these.

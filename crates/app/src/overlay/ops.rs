@@ -57,6 +57,46 @@ impl Overlay {
         self.popup = None;
     }
 
+    /// The user picked a tool (button or key): like `set_tool`, and the result is the tool
+    /// the next capture starts with.
+    pub(super) fn pick_tool(&mut self, t: Tool) {
+        self.set_tool(t);
+        if self.tool.remembered() {
+            self.last_tool = self.tool;
+        }
+    }
+
+    /// Make `t` the active tool (never toggles it off like a second click does).
+    pub(super) fn start_with_tool(&mut self, t: Tool) {
+        if self.tool == t {
+            return;
+        }
+        self.tool = Tool::Select;
+        self.set_tool(t);
+    }
+
+    /// The tool a newly selected region starts with: the last one picked, except while
+    /// adding regions (tools combine them) or for a keyboard starting box, which the arrow
+    /// keys still move and size.
+    pub(super) fn region_tool(&self, keyboard: bool) -> Tool {
+        if keyboard || self.adding_region || self.add_regions || !self.extra_regions.is_empty() {
+            Tool::Select
+        } else {
+            self.last_tool
+        }
+    }
+
+    pub(super) fn persist_last_tool(&self, shared: &mut Shared) {
+        let key = match self.last_tool {
+            Tool::Select => String::new(),
+            t => t.config_key().to_string(),
+        };
+        if shared.config.editor.last_tool != key {
+            shared.config.editor.last_tool = key;
+            shared.config_dirty = true;
+        }
+    }
+
     /// Remember `color` / `width` for the active drawing tool.
     fn remember_tool_style(&mut self) {
         if self.tool.has_style() {
@@ -575,6 +615,96 @@ impl Overlay {
         Some(best.0)
     }
 
+    // ---------------------------------------------------------------- capture modes
+
+    /// The mode strip's state, or None when it does not show: only before a region is
+    /// selected, on the screen (not in the editor or the color picker).
+    pub(super) fn mode_strip(&self, shared: &Shared) -> Option<ui::ModeStrip> {
+        let shows = match self.kind {
+            Kind::Capture => !self.windowed,
+            Kind::Select(p) => p != RegionPurpose::PickColor,
+            Kind::Annotate => false,
+        };
+        if !shows || self.sel.is_some() || self.help_open || self.finishing.is_some() {
+            return None;
+        }
+        let h = &shared.config.hotkeys;
+        Some(ui::ModeStrip {
+            active: self.capture_mode(),
+            ocr: shared.ocr.is_some(),
+            tips: ui::CaptureMode::ALL
+                .iter()
+                .map(|m| m.tip(m.hotkey(h)))
+                .collect(),
+        })
+    }
+
+    pub(super) fn capture_mode(&self) -> ui::CaptureMode {
+        use ui::CaptureMode as M;
+        match self.kind {
+            Kind::Select(RegionPurpose::Scrolling) => M::Scrolling,
+            Kind::Select(RegionPurpose::RecordMp4) => M::Record,
+            Kind::Select(RegionPurpose::RecordGif) => M::Gif,
+            Kind::Select(RegionPurpose::Ocr) => M::CopyText,
+            _ if self.ocr_mode => M::CopyText,
+            _ if self.window_only => M::Window,
+            _ => M::Region,
+        }
+    }
+
+    /// Switch what selecting a region does, in place (the frozen screen stays).
+    pub(super) fn set_mode(&mut self, m: ui::CaptureMode, shared: &mut Shared) {
+        use ui::CaptureMode as M;
+        if self.sel.is_some() || matches!(self.kind, Kind::Annotate) {
+            return;
+        }
+        // Copy Text opened from its hotkey already reads the region; keep that.
+        if m == M::CopyText && matches!(self.kind, Kind::Select(RegionPurpose::Ocr)) {
+            return;
+        }
+        self.window_only = m == M::Window;
+        self.ocr_mode = m == M::CopyText;
+        self.hover = None;
+        self.snap_sig = None;
+        self.snap_req = None;
+        self.drag = Drag::None;
+        self.kind = match m {
+            M::Scrolling => Kind::Select(RegionPurpose::Scrolling),
+            M::Record => Kind::Select(RegionPurpose::RecordMp4),
+            M::Gif => Kind::Select(RegionPurpose::RecordGif),
+            M::Region | M::Window | M::FullScreen | M::CopyText => Kind::Capture,
+        };
+        if m == M::FullScreen {
+            // The whole monitor under the pointer (where it was before it went to the strip).
+            let p = self
+                .last_pointer
+                .map(|(x, y)| (x as i32, y as i32))
+                .unwrap_or(self.cursor_local);
+            let (mon, _) = self.monitor_at(p);
+            self.accept_region(mon, shared);
+        }
+    }
+
+    /// The More menu's region actions apply: the screen overlay with a region.
+    pub(super) fn region_actions(&self) -> bool {
+        matches!(self.kind, Kind::Capture) && !self.windowed && self.annotate_meta.is_none()
+    }
+
+    /// More menu: hand the selected region to scrolling capture or recording, as if it had
+    /// been picked in that mode. Annotations are not part of either.
+    pub(super) fn region_to(&mut self, purpose: RegionPurpose, shared: &mut Shared) {
+        self.popup = None;
+        if !self.region_actions() || self.finishing.is_some() {
+            return;
+        }
+        self.commit_text();
+        self.combine_regions();
+        let Some(sel) = self.sel else { return };
+        self.persist_prefs(shared);
+        self.persist_beautify(shared);
+        self.finish_region(shared, purpose, sel);
+    }
+
     // ---------------------------------------------------------------- accepting / finishing
 
     pub(super) fn accept_region(&mut self, r: PxRect, shared: &mut Shared) {
@@ -590,9 +720,21 @@ impl Overlay {
             return;
         }
         let adding = self.adding_region;
+        let tool = self.region_tool(keyboard);
+        // Copy Text from the mode strip: the region is read right away (a keyboard starting
+        // box waits for Enter).
+        if self.ocr_mode && !keyboard && matches!(self.kind, Kind::Capture) {
+            self.set_sel(r);
+            self.drag = Drag::None;
+            self.pending_finish = Some(FinishAction::CopyText);
+            return;
+        }
         self.set_sel(r);
         self.adding_region = false;
         self.set_tool(Tool::Select);
+        if !adding {
+            self.start_with_tool(tool);
+        }
         self.drag = Drag::None;
         // Open Editor Window Right Away: unfreeze as soon as the region exists (a region
         // added with Shift waits for Enter, so several can be combined first, and so does
@@ -642,6 +784,7 @@ impl Overlay {
         if dirty {
             shared.config_dirty = true;
         }
+        self.persist_last_tool(shared);
     }
 
     fn remember_region(&self, shared: &mut Shared, virtual_rect: PxRect) {
@@ -913,7 +1056,7 @@ impl Overlay {
     ) {
         for a in actions {
             match a {
-                UiAction::Tool(t) => self.set_tool(t),
+                UiAction::Tool(t) => self.pick_tool(t),
                 UiAction::Finish(f) => self.finish(ctx, shared, f),
                 UiAction::Cancel => self.cancel(shared),
                 UiAction::Color(c) => {
@@ -965,6 +1108,8 @@ impl Overlay {
                     self.exact_open = false;
                 }
                 UiAction::CloseExact => self.exact_open = false,
+                UiAction::Mode(m) => self.set_mode(m, shared),
+                UiAction::RegionTo(p) => self.region_to(p, shared),
                 UiAction::TogglePopup(p) => {
                     self.picking = false;
                     self.popup = if self.popup == Some(p) { None } else { Some(p) };

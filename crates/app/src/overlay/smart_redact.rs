@@ -62,6 +62,8 @@ enum Phase {
     Scanning(Receiver<Result<Vec<Finding>, String>>),
     Review(Review),
     Empty(Instant),
+    /// No OCR language: the panel says so and links to Windows' language settings.
+    NoOcr,
 }
 
 pub struct Review {
@@ -76,6 +78,7 @@ pub enum PanelView<'a> {
     Scanning,
     Empty,
     Review(&'a Review),
+    NoOcr,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -85,6 +88,8 @@ pub enum SmartAction {
     Style(RedactStyle),
     Apply,
     Close,
+    /// Add Language: open Windows' language settings.
+    AddLanguage,
 }
 
 /// Grow `r` by the word padding and clip it to `w` x `h`.
@@ -142,7 +147,7 @@ pub enum PanelKey {
 /// confirming the dialog never copies the findings in the clear. See smart-redact.md.
 pub fn panel_key(view: Option<&PanelView>, enter: bool) -> PanelKey {
     match view {
-        None | Some(PanelView::Empty) => PanelKey::Pass,
+        None | Some(PanelView::Empty) | Some(PanelView::NoOcr) => PanelKey::Pass,
         Some(PanelView::Review(r)) if enter && r.on.iter().any(|o| *o) => PanelKey::Apply,
         Some(_) => PanelKey::Swallow,
     }
@@ -189,7 +194,13 @@ impl Overlay {
             return;
         }
         let Some(engine) = shared.ocr.clone() else {
-            self.flash_notice(no_ocr_notice());
+            // The panel explains it and offers Add Language.
+            self.commit_text();
+            self.popup = None;
+            self.smart = Some(SmartRedact {
+                base: self.ensure_base(),
+                phase: Phase::NoOcr,
+            });
             return;
         };
         self.commit_text();
@@ -254,7 +265,7 @@ impl Overlay {
                     self.smart = None;
                 }
             }
-            Phase::Review(_) => {}
+            Phase::Review(_) | Phase::NoOcr => {}
         }
     }
 
@@ -263,6 +274,7 @@ impl Overlay {
             Phase::Scanning(_) => PanelView::Scanning,
             Phase::Empty(_) => PanelView::Empty,
             Phase::Review(r) => PanelView::Review(r),
+            Phase::NoOcr => PanelView::NoOcr,
         })
     }
 
@@ -308,6 +320,10 @@ impl Overlay {
             }
             SmartAction::Close => self.smart = None,
             SmartAction::Apply => self.redact_selected(shared),
+            SmartAction::AddLanguage => {
+                super::panels::open_language_settings();
+                self.flash_notice(tr!("overlay.notice.language_settings"));
+            }
         }
     }
 
@@ -399,11 +415,7 @@ pub fn button_tip(ocr: bool) -> String {
     if ocr {
         tr!("overlay.redact.tip", key = keys::FIND_SENSITIVE.label)
     } else {
-        format!(
-            "{}\n{}",
-            no_ocr_notice(),
-            crate::l10n::tr!("shell.ocr.none.body")
-        )
+        no_ocr_notice().to_string()
     }
 }
 
@@ -413,6 +425,7 @@ const PANEL_W: f32 = 300.0;
 pub fn panel_height(view: &PanelView) -> f32 {
     match view {
         PanelView::Scanning | PanelView::Empty => 44.0,
+        PanelView::NoOcr => 96.0,
         PanelView::Review(r) => 120.0 + 34.0 * r.findings.len().min(6) as f32,
     }
 }
@@ -473,6 +486,17 @@ pub fn panel(
                         });
                     }
                     PanelView::Review(r) => review(ui, r, pal, accent, dark, out),
+                    PanelView::NoOcr => {
+                        ui.set_width(PANEL_W);
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                        if super::panels::header(ui, tr!("overlay.redact.no_ocr"), pal) {
+                            out.push(SmartAction::Close);
+                        }
+                        super::panels::caption(ui, tr!("overlay.scan.no_ocr"), pal);
+                        if super::panels::link(ui, tr!("overlay.ocr.add_language")) {
+                            out.push(SmartAction::AddLanguage);
+                        }
+                    }
                 });
         });
 }
@@ -499,21 +523,7 @@ fn review(
             .color(pal.text),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let close = ui.add_sized(
-                Vec2::splat(22.0),
-                egui::Label::new("").sense(Sense::click()),
-            );
-            theme::widgets::paint_icon(
-                ui.painter(),
-                close.rect.shrink(4.0),
-                theme::Icon::Close,
-                if close.hovered() {
-                    pal.text
-                } else {
-                    pal.text_secondary
-                },
-            );
-            if close.on_hover_text(tr!("overlay.close")).clicked() {
+            if super::panels::close_button(ui, pal) {
                 out.push(SmartAction::Close);
             }
         });
@@ -528,6 +538,18 @@ fn review(
             for (i, f) in r.findings.iter().enumerate() {
                 let (rect, resp) =
                     ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
+                crate::a11y::describe_with(
+                    &resp,
+                    egui::accesskit::Role::CheckBox,
+                    Some(r.on[i]),
+                    || {
+                        tr!(
+                            "overlay.a11y.finding",
+                            kind = kind_label(f.kind),
+                            preview = f.preview.as_str()
+                        )
+                    },
+                );
                 if resp.hovered() {
                     hovered = Some(i);
                     ui.painter()

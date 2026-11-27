@@ -453,6 +453,19 @@ pub struct Overlay {
     color_btn: Rect,
     width_btn: Rect,
     prefs_dirty: bool,
+    /// The tool the user picked last (`[editor] last_tool`): the editor opens with it and a
+    /// new region switches to it.
+    last_tool: Tool,
+    /// Mode strip: Window picks whole windows only (no element snapping).
+    window_only: bool,
+    /// Mode strip: Copy Text in the screen overlay; a selected region is read at once.
+    ocr_mode: bool,
+    /// A finish to run once input handling is done (Copy Text after a region in `ocr_mode`).
+    pending_finish: Option<FinishAction>,
+    /// Where the hint bar was drawn last frame (points), for fading it when things come near.
+    hint_rect: Option<Rect>,
+    /// The action bar's More button, for anchoring its menu.
+    more_btn: Rect,
     /// Last pointer position, canvas px and screen px.
     last_pointer: Option<(f32, f32)>,
     last_screen: Option<(f32, f32)>,
@@ -856,6 +869,12 @@ impl Overlay {
             color_btn: Rect::NOTHING,
             width_btn: Rect::NOTHING,
             prefs_dirty: false,
+            last_tool: Tool::from_last(&cfg.last_tool),
+            window_only: false,
+            ocr_mode: false,
+            pending_finish: None,
+            hint_rect: None,
+            more_btn: Rect::NOTHING,
             last_pointer: None,
             last_screen: None,
             renderer: None,
@@ -948,8 +967,12 @@ impl Overlay {
                 let base = Arc::new(base);
                 o.orig = Some(base.clone());
                 o.base = Some(base);
+                // A fresh pointer starts selected so Del removes it; otherwise the tool used
+                // last is ready.
                 if let Some(id) = fresh_cursor {
                     o.auto_select_cursor(id);
+                } else {
+                    o.start_with_tool(o.last_tool);
                 }
             }
         }
@@ -1713,7 +1736,7 @@ impl Overlay {
             self.copy_shapes();
             return;
         }
-        if k.enter && !k.copy_event && self.enter_opens_window() {
+        if k.enter && !k.copy_event && !self.ocr_mode && self.enter_opens_window() {
             self.open_in_window(shared);
             return;
         }
@@ -1727,7 +1750,12 @@ impl Overlay {
                 }
                 _ => {
                     if self.sel.is_some() {
-                        self.finish(ctx, shared, FinishAction::Copy);
+                        let action = if self.ocr_mode {
+                            FinishAction::CopyText
+                        } else {
+                            FinishAction::Copy
+                        };
+                        self.finish(ctx, shared, action);
                     } else if let Some(h) = self.hover {
                         self.accept_region(h, shared);
                     }
@@ -1806,7 +1834,7 @@ impl Overlay {
                 self.toggle_eyedropper();
             }
             if let Some(t) = k.tool {
-                self.set_tool(t);
+                self.pick_tool(t);
             }
             if let Some(idx) = k.palette
                 && let Some(c) = self.palette.get(idx).copied()
@@ -2033,8 +2061,9 @@ impl Overlay {
     }
 
     fn cancel(&mut self, shared: &mut Shared) {
-        // Beautify choices are remembered even when the capture is dropped.
+        // Beautify choices and the last tool are remembered even when the capture is dropped.
         self.persist_beautify(shared);
+        self.persist_last_tool(shared);
         shared.outbox.push(Command::Cancelled);
         self.closed = true;
     }
@@ -2400,6 +2429,74 @@ mod editor_tests {
         let mut o = Overlay::with_config(req, &config, fonts);
         o.set_sel(PxRect::new(0, 0, 200, 150));
         o
+    }
+
+    #[test]
+    fn last_tool_is_remembered_and_restored() {
+        assert_eq!(Tool::from_last(""), Tool::Select);
+        assert_eq!(Tool::from_last("rect"), Tool::Rect);
+        assert_eq!(Tool::from_last("nonsense"), Tool::Select);
+        // One-off look-ups are never restored, even from a hand-edited file.
+        assert_eq!(Tool::from_last("measure"), Tool::Select);
+        assert_eq!(Tool::from_last("select_text"), Tool::Select);
+
+        let mut o = overlay(white());
+        assert_eq!(o.last_tool, Tool::Select);
+        o.pick_tool(Tool::Arrow);
+        assert_eq!(o.last_tool, Tool::Arrow);
+        o.pick_tool(Tool::Measure);
+        assert_eq!(o.tool, Tool::Measure);
+        assert_eq!(o.last_tool, Tool::Arrow, "Measure is not kept");
+        // Esc and automatic switches go through set_tool and leave the memory alone.
+        o.set_tool(Tool::Select);
+        assert_eq!(o.last_tool, Tool::Arrow);
+        // A new region starts with it; a keyboard starting box and added regions keep Select.
+        assert_eq!(o.region_tool(false), Tool::Arrow);
+        assert_eq!(o.region_tool(true), Tool::Select);
+        o.add_regions = true;
+        assert_eq!(o.region_tool(false), Tool::Select);
+        o.add_regions = false;
+        // Starting with the tool that is already active never toggles it off.
+        o.start_with_tool(Tool::Arrow);
+        o.start_with_tool(Tool::Arrow);
+        assert_eq!(o.tool, Tool::Arrow);
+        // Clicking the active tool again turns it off, and Select is what is remembered.
+        o.pick_tool(Tool::Arrow);
+        assert_eq!(o.tool, Tool::Select);
+        assert_eq!(o.last_tool, Tool::Select);
+    }
+
+    #[test]
+    fn editor_opens_with_the_last_tool() {
+        let mut config = stinkshot_core::config::Config::default();
+        config.editor.last_tool = "highlighter".into();
+        let fonts = Arc::new(Fonts::load_system().unwrap());
+        let screen = white();
+        let frozen = Frozen {
+            bounds: PxRect::new(0, 0, screen.width as i32, screen.height as i32),
+            image: screen,
+            cursor: PxPoint { x: 0, y: 0 },
+            cursor_shot: None,
+            cursor_drawn: false,
+        };
+        let base = Rgba::filled(50, 40, [0, 0, 0, 255]);
+        let req = OverlayRequest {
+            mode: OverlayMode::Annotate {
+                doc: Doc::new(base.width, base.height),
+                base,
+                mode: "window",
+                editing: None,
+                source: Default::default(),
+            },
+            frozen,
+            windows: Vec::new(),
+            layers: Vec::new(),
+            notice: None,
+            from_tray_click: false,
+        };
+        let o = Overlay::with_config(req, &config, fonts);
+        assert_eq!(o.tool, Tool::Highlighter);
+        assert_eq!(o.last_tool, Tool::Highlighter);
     }
 
     const RED: [u8; 3] = [200, 0, 0];

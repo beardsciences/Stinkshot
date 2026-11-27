@@ -145,6 +145,19 @@ impl Tool {
                 | Tool::SelectText
         )
     }
+
+    /// Picking this tool becomes the tool the next capture starts with. Measure and Select
+    /// Text are one-off look-ups that add nothing to the picture, so they are not kept.
+    pub fn remembered(self) -> bool {
+        !matches!(self, Tool::Measure | Tool::SelectText)
+    }
+
+    /// The tool a capture starts with from `[editor] last_tool` (Select when unknown).
+    pub fn from_last(key: &str) -> Tool {
+        Tool::from_config_key(key)
+            .filter(|t| t.remembered())
+            .unwrap_or(Tool::Select)
+    }
 }
 
 /// Handle identity on a selected shape.

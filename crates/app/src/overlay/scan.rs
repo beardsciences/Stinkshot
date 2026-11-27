@@ -48,6 +48,8 @@ pub enum CopyTarget {
 pub enum ScanAction {
     Copy(CopyTarget),
     Close,
+    /// Add Language: open Windows' language settings.
+    AddLanguage,
 }
 
 /// What the panel shows this frame.
@@ -203,6 +205,10 @@ impl Overlay {
     pub(super) fn apply_scan_action(&mut self, a: ScanAction) {
         match a {
             ScanAction::Close => self.scan = None,
+            ScanAction::AddLanguage => {
+                panels::open_language_settings();
+                self.flash_notice(tr!("overlay.notice.language_settings"));
+            }
             ScanAction::Copy(target) => {
                 let Some(s) = self.scan.as_mut() else { return };
                 let ScanPhase::Ready(r) = &s.phase else {
@@ -365,7 +371,12 @@ fn ready(
     }
     ui.separator();
     match &r.text {
-        None if !ocr => panels::caption(ui, tr!("overlay.scan.no_ocr"), pal),
+        None if !ocr => {
+            panels::caption(ui, tr!("overlay.scan.no_ocr"), pal);
+            if panels::link(ui, tr!("overlay.ocr.add_language")) {
+                out.push(ScanAction::AddLanguage);
+            }
+        }
         None => {}
         Some(t) if t.is_empty() && r.ocr_failed => {
             panels::caption(ui, tr!("overlay.scan.ocr_failed"), pal)

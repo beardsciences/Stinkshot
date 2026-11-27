@@ -55,6 +55,19 @@ fn aspect_label(a: Aspect) -> &'static str {
     }
 }
 
+/// The panel's result: changing any control (not just the Apply on Export toggle) turns
+/// applying on, so no control is ever inert.
+pub fn auto_apply(before: &Beautify, mut after: Beautify) -> Beautify {
+    let same_controls = Beautify {
+        enabled: before.enabled,
+        ..after.clone()
+    } == *before;
+    if !same_controls {
+        after.enabled = true;
+    }
+    after
+}
+
 /// The settings scaled to a thumbnail (padding and corners shrink with it).
 pub fn scaled(b: &Beautify, k: f32) -> Beautify {
     Beautify {
@@ -78,6 +91,8 @@ impl Overlay {
         self.smart = None;
         self.scan = None;
         self.beautify_open = true;
+        // Opening the panel means framing: Apply on Export turns on (its toggle turns it off).
+        self.beautify.enabled = true;
     }
 
     pub(super) fn close_beautify(&mut self, shared: &mut Shared) {
@@ -185,7 +200,7 @@ pub fn panel_height() -> f32 {
 
 fn swatch(ui: &mut egui::Ui, a: [u8; 4], b: [u8; 4], selected: bool, tip: &str) -> bool {
     let (dark, accent) = theme::current(ui.ctx());
-    let (r, resp) = ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::click());
+    let (r, resp) = theme::widgets::swatch_button(ui, Vec2::splat(26.0), tip, Some(selected));
     let inner = r.shrink(3.0);
     if a == b {
         ui.painter().rect_filled(inner, 5.0, paint::color32(a));
@@ -209,9 +224,6 @@ fn swatch(ui: &mut egui::Ui, a: [u8; 4], b: [u8; 4], selected: bool, tip: &str) 
     };
     ui.painter()
         .rect_stroke(inner, 5.0, stroke, egui::StrokeKind::Outside);
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
     resp.on_hover_text(tip).clicked()
 }
 
@@ -251,10 +263,14 @@ pub fn panel(
                             .color(pal.text),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        theme::widgets::toggle(ui, &mut v.enabled);
+                        theme::widgets::toggle_named(
+                            ui,
+                            &mut v.enabled,
+                            tr!("overlay.beautify.apply"),
+                        );
                     });
                 });
-                ui.add_enabled_ui(v.enabled, |ui| {
+                {
                     // Preview.
                     let box_size = Vec2::new(PANEL_W, PREVIEW_H as f32);
                     let (r, _) = ui.allocate_exact_size(box_size, egui::Sense::hover());
@@ -338,6 +354,8 @@ pub fn panel(
                         );
                         ui.add(
                             egui::Slider::new(&mut v.corner_radius, 0.0..=48.0)
+                                .step_by(1.0)
+                                .fixed_decimals(0)
                                 .suffix(tr!("overlay.px_suffix")),
                         );
                     });
@@ -348,7 +366,11 @@ pub fn panel(
                                 .color(pal.text),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            theme::widgets::toggle(ui, &mut v.shadow);
+                            theme::widgets::toggle_named(
+                                ui,
+                                &mut v.shadow,
+                                tr!("overlay.beautify.shadow"),
+                            );
                         });
                     });
                     panels::caption(ui, tr!("overlay.beautify.aspect"), pal);
@@ -362,9 +384,10 @@ pub fn panel(
                     if let Some(n) = note {
                         ui.label(RichText::new(n).size(12.0).color(pal.text_secondary));
                     }
-                });
+                }
             });
         });
+    let v = auto_apply(b, v);
     if v != *b {
         out.push(BeautifyAction::Set(v));
     }
@@ -373,6 +396,31 @@ pub fn panel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_a_control_turns_apply_on() {
+        let off = Beautify::default();
+        assert!(!off.enabled);
+        // Nothing changed: stays off.
+        assert_eq!(auto_apply(&off, off.clone()), off);
+        // Any control: on.
+        let padded = Beautify {
+            padding: 10,
+            ..off.clone()
+        };
+        assert!(auto_apply(&off, padded).enabled);
+        let square = Beautify {
+            aspect: Aspect::Square,
+            ..off.clone()
+        };
+        assert!(auto_apply(&off, square).enabled);
+        // The toggle alone turns it off, and off it stays.
+        let on = Beautify {
+            enabled: true,
+            ..off.clone()
+        };
+        assert!(!auto_apply(&on, off.clone()).enabled);
+    }
 
     #[test]
     fn thumbnail_settings_scale() {

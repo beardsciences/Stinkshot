@@ -86,6 +86,9 @@ impl Overlay {
                 self.content_image();
             }
             self.update_render();
+            if let Some(a) = self.pending_finish.take() {
+                self.finish(ctx, shared, a);
+            }
         }
         if self.closed {
             return SurfaceStatus::Close;
@@ -1051,7 +1054,13 @@ impl Overlay {
                 ("Enter", tr!("overlay.hint.copy")),
                 (keys::SAVE.label, tr!("overlay.hint.save")),
                 (keys::UNDO.label, tr!("overlay.hint.undo")),
-                (tr!("overlay.keys.k.arrows"), tr!("overlay.hint.nudge")),
+                // A drawing tool starts active (the one used last): V gets the region's
+                // handles back.
+                if self.tool == Tool::Select {
+                    (tr!("overlay.keys.k.arrows"), tr!("overlay.hint.nudge"))
+                } else {
+                    ("V", tr!("overlay.hint.adjust_region"))
+                },
                 esc,
                 help,
             ],
@@ -1163,21 +1172,71 @@ impl Overlay {
             ))
         } else if let Kind::Select(p) = self.kind {
             Some(hover::purpose_label(p).into())
+        } else if self.ocr_mode && self.sel.is_none() {
+            Some(hover::purpose_label(RegionPurpose::Ocr).into())
+        } else if self.window_only && self.sel.is_none() {
+            Some(tr!("overlay.notice.pick_window").into())
         } else {
             None
         };
-        let items = self.hint_items();
-        ui::hint_bar(
-            ctx,
-            Pos2::new(
-                (ref_mon.x as f32 + ref_mon.w as f32 / 2.0) * k,
-                ref_mon.y as f32 * k + 18.0,
-            ),
-            leading.as_deref(),
-            &items,
-            pal,
-            accent,
+        let items = if shared.config.capture.show_key_hints {
+            self.hint_items()
+        } else {
+            Vec::new()
+        };
+        let strip = self.mode_strip(shared);
+        // The strip takes room: the wheel and Enter are on the shortcut sheet (?) anyway.
+        let mut items = items;
+        if strip.is_some() {
+            let wheel = tr!("overlay.keys.k.wheel");
+            items.retain(|(k, _)| *k != wheel && *k != "Enter");
+        }
+        // Fade the keys while the pointer or the selection comes near the bar.
+        let dragging = !matches!(self.drag, Drag::None | Drag::Ignore);
+        // The editor's picture is the selection and never moves toward the bar: there only
+        // the pointer counts.
+        let sel_pt = (!matches!(self.kind, Kind::Annotate))
+            .then(|| self.preview_rect(inp.shift).or(self.sel))
+            .flatten()
+            .map(|r| self.canvas_rect_screen(r))
+            .map(|r| {
+                Rect::from_min_size(
+                    Pos2::new(r.x as f32 * k, r.y as f32 * k),
+                    Vec2::new(r.w as f32 * k, r.h as f32 * k),
+                )
+            });
+        let pointer_pt = inp.spos.map(|(x, y)| Pos2::new(x * k, y * k));
+        let fade_target = match self.hint_rect {
+            Some(bar)
+                if ui::hint_should_fade(bar, pointer_pt, sel_pt, dragging, strip.is_some()) =>
+            {
+                ui::HINT_FADED
+            }
+            _ => 1.0,
+        };
+        let fade = ctx.animate_value_with_time(
+            egui::Id::unique("stinkshot-ov-hint-fade"),
+            fade_target,
+            0.12,
         );
+        self.hint_rect = if leading.is_some() || !items.is_empty() || strip.is_some() {
+            Some(ui::hint_bar(
+                ctx,
+                Pos2::new(
+                    (ref_mon.x as f32 + ref_mon.w as f32 / 2.0) * k,
+                    ref_mon.y as f32 * k + 18.0,
+                ),
+                leading.as_deref(),
+                &items,
+                strip.as_ref(),
+                fade,
+                pal,
+                accent,
+                actions,
+            ))
+        } else {
+            None
+        };
         // Screen readers: speak the mode, tool and region size whenever they change.
         crate::a11y::live_status(ctx, || self.announcement(leading.as_deref(), &items));
 
@@ -1352,10 +1411,14 @@ impl Overlay {
                     beautify_on: self.beautify.enabled,
                     edit_window: (!self.windowed).then(|| self.enter_opens_window()),
                     editing: self.editing_item(),
+                    more: self.region_actions(),
+                    more_open: self.popup == Some(Popup::More),
                 },
                 lifted,
                 actions,
             );
+            self.more_btn = act_rect.more_btn;
+            let act_rect = act_rect.rect;
             self.bar_sizes = (lay.rect.size(), act_rect.size());
             self.color_btn = lay.color_btn;
             self.width_btn = lay.width_btn;
@@ -1457,6 +1520,7 @@ impl Overlay {
                 Some(Popup::Width) => {
                     ui::width_popup(ctx, self.width_btn, screen, width, pal, accent, actions)
                 }
+                Some(Popup::More) => ui::more_popup(ctx, self.more_btn, screen, pal, actions),
                 None => {}
             }
 

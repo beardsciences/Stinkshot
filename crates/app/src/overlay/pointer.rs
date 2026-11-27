@@ -376,9 +376,10 @@ impl Overlay {
         let mut rects: Vec<PxRect> = Vec::new();
         let mut labels: Vec<stinkshot_platform::uia::ElementLabel> = Vec::new();
         let uia = target.as_ref().and_then(|t| t.uia);
+        // Window mode (mode strip) snaps to whole windows only.
         if let (Some(s), true, Some(t)) = (
             &self.snapper,
-            shared.config.capture.snap_to_elements,
+            shared.config.capture.snap_to_elements && !self.window_only,
             target.as_ref().filter(|t| t.uia.is_some()),
         ) {
             if self.snap_req != Some(abs) {
