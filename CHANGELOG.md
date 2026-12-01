@@ -9,7 +9,37 @@ write entries for people who use Stinkshot, not for people who read the diff.
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-01
+
+### Added
+
+- Help for bug reports: Settings > About > Detailed Logging adds more detail to the log for
+  24 hours, and Save Diagnostics puts one text file on your Desktop with the version, Windows,
+  graphics cards, monitors, settings and log. It has no images or window titles, and nothing is
+  sent anywhere: you read it and attach it yourself. Also `stinkshot diagnostics`.
+- Capture modes before you select: Region, Window, Full Screen, Scrolling, Record, GIF and
+  Copy Text sit in a strip on the frozen screen, so you can switch without starting over.
+- The editor remembers your last drawing tool.
+- The action bar's More menu can start a scrolling capture or a recording of the selected
+  area.
+- History search results show the matching text with your search words highlighted, and
+  History can have its own hotkey.
+- Trim window: I and O set the start and end at the playhead, and Tab moves between them.
+- The tour ends with a Try a Capture button.
+
 ### Changed
+
+- Microsoft Store version: Take Over PrintScreen works without changing the Windows
+  "Print screen key opens screen capture" setting, and settings live in the app's own Store
+  folder.
+- The key hints at the bottom of the screen fade while you work near them (Settings > Capture
+  > Show Key Hints).
+- Beautify: changing a control turns on Apply on Export. The window capture frame settings are
+  one Beautify Window Captures switch now; your old choice carries over.
+- Spanish: dates, times and numbers follow the language and your Windows clock format.
+- The recording countdown and other waits show the spinning logo.
+- The region overlay opens and captures finish faster.
+- Editor controls have names for screen readers.
 
 - Recording starts the moment the countdown ends: the microphone, webcam and screen capture
   open while it counts down. Esc during the countdown still cancels without leaving a file.
@@ -17,6 +47,14 @@ write entries for people who use Stinkshot, not for people who read the diff.
 - GIF recordings capture at twice the GIF frame rate (at least 30 FPS) instead of the MP4 rate,
   which is lighter. Saving one as MP4 from the trim window keeps that rate.
 - Trimming a recording is faster.
+
+### Fixed
+
+- On some PCs with several monitors, the monitor under the mouse turned black during region
+  selection. Stinkshot now notices a black picture from the graphics driver and takes that
+  monitor a slower, reliable way instead.
+- Recording a very small area failed with an encoder error. Areas under 34 pixels now say the
+  selection is too small.
 
 ### Security
 
@@ -275,7 +313,8 @@ Tagged in the repository; no downloads were published.
 - No upload targets, accounts or telemetry. The update check is the only network request and
   is off by default.
 
-[Unreleased]: https://code.mccullough.dev/christian/stinkshot/compare/v0.1.6...main
+[Unreleased]: https://code.mccullough.dev/christian/stinkshot/compare/v0.1.7...main
+[0.1.7]: https://code.mccullough.dev/christian/stinkshot/compare/v0.1.6...v0.1.7
 [0.1.6]: https://code.mccullough.dev/christian/stinkshot/compare/v0.1.5...v0.1.6
 [0.1.5]: https://code.mccullough.dev/christian/stinkshot/compare/v0.1.4...v0.1.5
 [0.1.4]: https://code.mccullough.dev/christian/stinkshot/compare/v0.1.3...v0.1.4
