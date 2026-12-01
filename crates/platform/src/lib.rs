@@ -53,6 +53,7 @@ mod portable {
     pub(crate) mod ocr;
     pub(crate) mod quick_overlay;
     pub(crate) mod snip;
+    pub(crate) mod sysinfo;
     pub(crate) mod system;
     pub(crate) mod text_selection;
     pub(crate) mod uia;
@@ -84,6 +85,8 @@ pub mod ocr;
 pub mod quick_overlay;
 #[cfg_attr(not(windows), path = "unsupported/snip.rs")]
 pub mod snip;
+#[cfg_attr(not(windows), path = "unsupported/sysinfo.rs")]
+pub mod sysinfo;
 #[cfg_attr(not(windows), path = "unsupported/system.rs")]
 pub mod system;
 #[cfg_attr(not(windows), path = "unsupported/text_selection.rs")]

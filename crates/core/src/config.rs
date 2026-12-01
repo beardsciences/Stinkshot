@@ -44,6 +44,8 @@ pub struct General {
     /// The version that last ran with this config, for the "Updated to" toast. Empty before
     /// 0.1.3 wrote it.
     pub last_version: String,
+    /// Detailed Logging (Settings > About) is on until this time, unix seconds. None: off.
+    pub detailed_logging_until: Option<i64>,
 }
 
 /// Hotkey strings use the `global-hotkey` crate's format, e.g. "PrintScreen",
@@ -265,6 +267,7 @@ impl Default for General {
             hide_from_captures: true,
             tour_seen: false,
             last_version: String::new(),
+            detailed_logging_until: None,
         }
     }
 }

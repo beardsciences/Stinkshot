@@ -593,6 +593,7 @@ fn run_app(
         }
     }
     crate::l10n::apply(&config.general.language);
+    apply_detailed_logging(config.general.detailed_logging_until);
     timing::point(format_args!("config loaded"));
 
     // OCR engine creation touches COM; do it on a scratch thread so the UI thread's apartment
@@ -1695,6 +1696,7 @@ impl Shell {
             Command::OpenSettings => self.open_settings(None),
             Command::OpenSettingsAt(section) => self.open_settings(Some(section)),
             Command::OpenTour => self.open_tour(),
+            Command::SaveDiagnostics => self.save_diagnostics(),
             Command::RetryHotkeys => {
                 self.hotkeys.retry_now();
                 self.tick_hotkeys(true);
@@ -2239,6 +2241,33 @@ impl Shell {
         }
         self.history_win = Some(Slot::new(HistoryWindow::new(&self.shared)));
         self.touch();
+    }
+
+    fn save_diagnostics(&mut self) {
+        match crate::diagnostics::save(&self.shared.config) {
+            Ok(path) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if let Err(e) = stinkshot_platform::system::reveal_in_explorer(&path) {
+                    log::debug!("show diagnostics file: {e:#}");
+                }
+                self.notify(
+                    tr!("shell.diagnostics.saved"),
+                    tr!("shell.diagnostics.saved.body").replace("{name}", &name),
+                    false,
+                );
+            }
+            Err(e) => {
+                let body = report(
+                    "saving diagnostics",
+                    &e,
+                    tr!("shell.diagnostics.failed.body"),
+                );
+                self.notify(tr!("shell.diagnostics.failed"), body, true);
+            }
+        }
     }
 
     fn open_tour(&mut self) {
@@ -3493,6 +3522,12 @@ impl Shell {
         if old.general.start_with_windows != new.general.start_with_windows {
             self.apply_autostart();
         }
+        if old.general.detailed_logging_until != new.general.detailed_logging_until {
+            apply_detailed_logging(new.general.detailed_logging_until);
+            if new.general.detailed_logging_until.is_none() {
+                log::info!("detailed logging off");
+            }
+        }
         window_util::set_hide_from_capture(new.general.hide_from_captures);
         stinkshot_platform::clipboard::set_allow_history(new.privacy.clipboard_history);
         if old.hotkeys != new.hotkeys {
@@ -3658,6 +3693,17 @@ impl Shell {
     }
 
     fn housekeeping(&mut self) {
+        // Detailed Logging ends by itself in the logger; this clears the setting so Settings
+        // shows it off and the next start does not turn it back on.
+        if self.shared.config.general.detailed_logging_until.is_some()
+            && !crate::logger::detailed_active(
+                self.shared.config.general.detailed_logging_until,
+                crate::logger::now_unix(),
+            )
+        {
+            self.shared.config.general.detailed_logging_until = None;
+            self.shared.config_dirty = true;
+        }
         // Every few seconds, not every frame: it reads the registry and, for the Windows
         // accent, activates a WinRT object. Also with a fixed theme: the accent, the contrast
         // theme and the text size can still follow Windows.
@@ -3947,6 +3993,34 @@ impl eframe::App for Shell {
         self.hotkeys.shutdown();
         self.tray = None;
         log::info!("Stinkshot exited");
+    }
+}
+
+/// Set the logger to the Detailed Logging setting. When it is on, the log gets the PC facts
+/// (OS, GPUs, displays) right away, so a log sent on its own still says what it came from.
+fn apply_detailed_logging(until: Option<i64>) {
+    let on = crate::logger::detailed_active(until, crate::logger::now_unix());
+    crate::logger::set_detailed_until(until);
+    if on {
+        let until_text = until
+            .and_then(|u| chrono::DateTime::from_timestamp(u, 0))
+            .map(|t| {
+                t.with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_default();
+        log::info!(
+            "detailed logging on until {until_text}; Stinkshot {}{}
+{}",
+            env!("CARGO_PKG_VERSION"),
+            if crate::update::store_build() {
+                " (Store)"
+            } else {
+                ""
+            },
+            stinkshot_platform::sysinfo::collect().to_text().trim_end()
+        );
     }
 }
 

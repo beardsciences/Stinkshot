@@ -5,8 +5,8 @@ use std::cell::{Cell, RefCell};
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Registry::{
-    HKEY_CURRENT_USER, REG_DWORD, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegDeleteKeyValueW,
-    RegGetValueW, RegSetKeyValueW,
+    HKEY, HKEY_CURRENT_USER, REG_DWORD, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
 use windows::core::PCWSTR;
 
@@ -76,6 +76,11 @@ pub(crate) fn from_wide(buf: &[u16]) -> String {
 }
 
 pub(crate) fn reg_get_dword(subkey: &str, name: &str) -> Option<u32> {
+    reg_get_dword_in(HKEY_CURRENT_USER, subkey, name)
+}
+
+/// `reg_get_dword` under another root key (HKLM for system facts).
+pub(crate) fn reg_get_dword_in(root: HKEY, subkey: &str, name: &str) -> Option<u32> {
     let sk = wide(subkey);
     let nm = wide(name);
     let mut data: u32 = 0;
@@ -83,7 +88,7 @@ pub(crate) fn reg_get_dword(subkey: &str, name: &str) -> Option<u32> {
     // SAFETY: pointers reference live locals; size matches the buffer.
     let r = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            root,
             PCWSTR(sk.as_ptr()),
             PCWSTR(nm.as_ptr()),
             RRF_RT_REG_DWORD,
@@ -114,13 +119,18 @@ pub(crate) fn reg_set_dword(subkey: &str, name: &str, value: u32) -> anyhow::Res
 }
 
 pub(crate) fn reg_get_string(subkey: &str, name: &str) -> Option<String> {
+    reg_get_string_in(HKEY_CURRENT_USER, subkey, name)
+}
+
+/// `reg_get_string` under another root key (HKLM for system facts).
+pub(crate) fn reg_get_string_in(root: HKEY, subkey: &str, name: &str) -> Option<String> {
     let sk = wide(subkey);
     let nm = wide(name);
     let mut size: u32 = 0;
     // SAFETY: first call only queries the required size.
     let r = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            root,
             PCWSTR(sk.as_ptr()),
             PCWSTR(nm.as_ptr()),
             RRF_RT_REG_SZ,
@@ -137,7 +147,7 @@ pub(crate) fn reg_get_string(subkey: &str, name: &str) -> Option<String> {
     // SAFETY: buffer is at least `size2` bytes.
     let r = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            root,
             PCWSTR(sk.as_ptr()),
             PCWSTR(nm.as_ptr()),
             RRF_RT_REG_SZ,

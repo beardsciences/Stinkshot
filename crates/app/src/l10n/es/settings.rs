@@ -330,6 +330,16 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.about.log.desc" => "Incluye stinkshot.log al reportar un problema.",
         "settings.about.open_log" => "Mostrar registro",
         "settings.about.log_failed" => "No se pudo mostrar el registro",
+        "settings.about.detailed" => "Registro detallado",
+        "settings.about.detailed.desc" => {
+            "Añade más detalle al registro para ayudar a resolver un problema. Se apaga a las 24 horas."
+        }
+        "settings.about.detailed.on" => "Activado hasta {time}. Se apaga solo.",
+        "settings.about.diagnostics" => "Diagnóstico",
+        "settings.about.diagnostics.desc" => {
+            "Guarda el registro y los datos del PC en un archivo de texto para enviarlo con un reporte. Sin imágenes ni títulos de ventanas."
+        }
+        "settings.about.diagnostics.save" => "Guardar diagnóstico",
         "settings.about.report" => "Reportar un problema",
         "settings.about.report.desc" => "Abre la lista de problemas en el navegador.",
         "settings.about.report.open" => "Ver problemas",

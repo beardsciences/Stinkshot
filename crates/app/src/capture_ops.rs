@@ -68,9 +68,9 @@ pub fn capture_window_image(cfg: &Config, win: &WinInfo, cursor: bool) -> anyhow
             include_cursor: cursor,
         },
     )
-    // The title can name a document or a site: debug level only, never in the error text
-    // (which is logged as a warning).
-    .inspect_err(|_| log::debug!("capture of window \"{}\" failed", win.title))
+    // The handle, never the title: a title can name a document or a site, and debug logs end
+    // up in diagnostics reports.
+    .inspect_err(|_| log::debug!("capture of window {:#x} failed", win.hwnd))
     .context("capture window")?;
     let img = match window_fx(cfg, win) {
         Some(fx) => frame::apply_window_fx(&img, &fx),

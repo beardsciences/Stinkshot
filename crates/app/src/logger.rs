@@ -1,15 +1,66 @@
 //! File logger at `%APPDATA%\Stinkshot\stinkshot.log` (`logger::path`, profile-aware), rotated to `stinkshot.log.1` at 5 MB.
 //! In debug builds with a console, warnings and errors are mirrored to stderr.
+//!
+//! Detailed Logging (Settings > About) raises the level to debug until a set time
+//! (`set_detailed_until`). Records above the base level are dropped by the logger itself once
+//! that time has passed, so it switches itself off even if the app never repaints.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 
 use log::{LevelFilter, Log, Metadata, Record};
 
 const MAX_BYTES: u64 = 5 * 1024 * 1024;
+
+/// How long Detailed Logging stays on after it is turned on.
+pub const DETAILED_HOURS: i64 = 24;
+
+/// The level without Detailed Logging (`LevelFilter as usize`): info, or what
+/// `STINKSHOT_LOG` asked for.
+static BASE_LEVEL: AtomicUsize = AtomicUsize::new(LevelFilter::Info as usize);
+/// Unix seconds until which Detailed Logging is on; 0 when off.
+static DETAILED_UNTIL: AtomicI64 = AtomicI64::new(0);
+
+fn base_level() -> LevelFilter {
+    match BASE_LEVEL.load(Ordering::Relaxed) {
+        0 => LevelFilter::Off,
+        1 => LevelFilter::Error,
+        2 => LevelFilter::Warn,
+        3 => LevelFilter::Info,
+        4 => LevelFilter::Debug,
+        _ => LevelFilter::Trace,
+    }
+}
+
+/// Whether Detailed Logging set to end at `until` (unix seconds) is on at `now`.
+pub fn detailed_active(until: Option<i64>, now: i64) -> bool {
+    until.is_some_and(|u| now < u)
+}
+
+pub fn now_unix() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+/// Turn Detailed Logging on until `until` (unix seconds), or off with None or a past time.
+pub fn set_detailed_until(until: Option<i64>) {
+    let on = detailed_active(until, now_unix());
+    DETAILED_UNTIL.store(if on { until.unwrap_or(0) } else { 0 }, Ordering::Relaxed);
+    let base = base_level();
+    log::set_max_level(if on {
+        base.max(LevelFilter::Debug)
+    } else {
+        base
+    });
+}
+
+/// Whether a record at `level` is written: always up to the base level, debug only while
+/// Detailed Logging is on (`until` in unix seconds, 0 = off).
+fn passes(level: log::Level, base: LevelFilter, until: i64, now: i64) -> bool {
+    level <= base || (until != 0 && now < until && level <= log::Level::Debug)
+}
 
 /// Only the long-running instance rotates (`allow_rotation`). A short-lived process
 /// (`stinkshot quit`, a forwarded command, a headless capture) renaming the file would leave
@@ -72,6 +123,11 @@ impl Log for FileLogger {
 
     fn log(&self, record: &Record) {
         if !self.enabled(record.metadata()) {
+            return;
+        }
+        let until = DETAILED_UNTIL.load(Ordering::Relaxed);
+        if record.level() > base_level() && !passes(record.level(), base_level(), until, now_unix())
+        {
             return;
         }
         let line = format!(
@@ -144,6 +200,7 @@ pub fn init() {
             _ if cfg!(debug_assertions) => LevelFilter::Debug,
             _ => LevelFilter::Info,
         };
+        BASE_LEVEL.store(level as usize, Ordering::Relaxed);
         log::set_max_level(level);
     }
     let default_hook = std::panic::take_hook();
@@ -169,5 +226,18 @@ mod tests {
         assert!(!rotation_due(u64::MAX, false));
         assert!(rotation_due(MAX_BYTES, true));
         assert!(!rotation_due(MAX_BYTES - 1, true));
+    }
+
+    #[test]
+    fn detailed_logging_ends_by_itself() {
+        let base = LevelFilter::Info;
+        assert!(passes(log::Level::Info, base, 0, 100));
+        assert!(!passes(log::Level::Debug, base, 0, 100));
+        assert!(passes(log::Level::Debug, base, 200, 100));
+        assert!(!passes(log::Level::Debug, base, 200, 200));
+        assert!(!passes(log::Level::Trace, base, 200, 100));
+        assert!(detailed_active(Some(200), 100));
+        assert!(!detailed_active(Some(200), 300));
+        assert!(!detailed_active(None, 100));
     }
 }

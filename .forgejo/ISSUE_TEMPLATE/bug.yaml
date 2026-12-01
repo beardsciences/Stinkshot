@@ -35,6 +35,10 @@ body:
   - type: textarea
     id: log
     attributes:
-      label: Log
-      description: Settings > About > Show Log. Paste the lines around the time it happened. Remove anything private.
+      label: Diagnostics
+      description: >-
+        Best: turn on Settings > About > Detailed Logging, make the problem happen again, then
+        click Save Diagnostics and attach the file it puts on your Desktop. It has your version,
+        Windows, GPUs, monitors and log, with no images or window titles; read it first if you
+        like. Or paste the log lines around the time it happened (Show Log).
       render: text

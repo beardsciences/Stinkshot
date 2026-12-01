@@ -136,6 +136,7 @@ stinkshot gif
 stinkshot history
 stinkshot settings [--page NAME]
 stinkshot update
+stinkshot diagnostics
 stinkshot quit
 stinkshot --version
 ```
@@ -148,6 +149,8 @@ stinkshot --version
   whole paragraphs first.
 - `pick-color` picks a color anywhere on screen and copies it.
 - `record` and `gif` toggle: run again to stop.
+- `diagnostics` saves a text file for bug reports to the Desktop: version, Windows, GPUs,
+  displays, settings and the log. No images or window titles; nothing is sent anywhere.
 - `settings --page NAME` opens Settings on a page: general, hotkeys, capture, editor,
   recording, history, privacy, help or about.
 - `update` checks for a newer release and installs it. It needs Check for Updates on in

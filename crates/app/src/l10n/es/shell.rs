@@ -241,6 +241,10 @@ pub fn get(key: &str) -> Option<&'static str> {
             "Tus cambios se aplican hasta que Stinkshot se reinicie."
         }
         "shell.config.save_failed" => "No se pudo guardar la configuración",
+        "shell.diagnostics.saved" => "Diagnóstico guardado",
+        "shell.diagnostics.saved.body" => "Guardado como {name}. Adjúntalo a tu reporte.",
+        "shell.diagnostics.failed" => "No se pudo guardar el diagnóstico",
+        "shell.diagnostics.failed.body" => "No se pudo escribir el archivo.",
         "shell.history_dir.failed.body" => "Stinkshot no pudo usar esa carpeta.",
         "shell.history_dir.failed.tail" => "El historial se queda en la carpeta anterior.",
         "shell.history_dir.failed" => "No se pudo abrir esa carpeta de historial",

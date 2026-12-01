@@ -77,6 +77,8 @@ pub enum Command {
     OpenSettingsAt(crate::settings_ui::Section),
     /// The first-run tour (also Settings > About > Show Tour).
     OpenTour,
+    /// Settings > About > Save Diagnostics: write the report to the Desktop and show it.
+    SaveDiagnostics,
     /// Retry hotkeys another program held at registration (Settings > Hotkeys > Check Again).
     RetryHotkeys,
     /// Re-open a history item in the overlay editor (annotations editable).

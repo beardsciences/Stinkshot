@@ -2710,6 +2710,43 @@ impl SettingsWindow {
                 error: true,
             });
         }
+        let now = crate::logger::now_unix();
+        let until = shared.config.general.detailed_logging_until;
+        let mut detailed = crate::logger::detailed_active(until, now);
+        let detailed_desc = match until.and_then(|u| chrono::DateTime::from_timestamp(u, 0)) {
+            Some(t) if detailed => tr!("settings.about.detailed.on").replace(
+                "{time}",
+                &t.with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d %H:%M")
+                    .to_string(),
+            ),
+            _ => tr!("settings.about.detailed.desc").to_string(),
+        };
+        let was = detailed;
+        toggle_row(
+            ui,
+            tr!("settings.about.detailed"),
+            &detailed_desc,
+            &mut detailed,
+        );
+        if detailed != was {
+            shared.config.general.detailed_logging_until =
+                detailed.then_some(now + crate::logger::DETAILED_HOURS * 3600);
+        }
+        let mut save_diag = false;
+        widgets::setting_row(
+            ui,
+            tr!("settings.about.diagnostics"),
+            tr!("settings.about.diagnostics.desc"),
+            |ui| {
+                if widgets::button(ui, tr!("settings.about.diagnostics.save")).clicked() {
+                    save_diag = true;
+                }
+            },
+        );
+        if save_diag {
+            shared.outbox.push(Command::SaveDiagnostics);
+        }
         let mut report = false;
         widgets::setting_row(
             ui,

@@ -316,6 +316,16 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.about.log.desc" => "Include stinkshot.log when reporting a problem.",
         "settings.about.open_log" => "Show Log",
         "settings.about.log_failed" => "Could Not Show the Log",
+        "settings.about.detailed" => "Detailed Logging",
+        "settings.about.detailed.desc" => {
+            "Adds more detail to the log to help fix a problem. Turns off after 24 hours."
+        }
+        "settings.about.detailed.on" => "On until {time}. Turns off by itself.",
+        "settings.about.diagnostics" => "Diagnostics",
+        "settings.about.diagnostics.desc" => {
+            "Saves the log and PC details as a text file to send with a report. No images or window titles."
+        }
+        "settings.about.diagnostics.save" => "Save Diagnostics",
         "settings.about.report" => "Report a Problem",
         "settings.about.report.desc" => "Opens the issue tracker in your browser.",
         "settings.about.report.open" => "Open Issues",
@@ -635,6 +645,12 @@ pub const KEYS: &[&str] = &[
     "settings.about.log.desc",
     "settings.about.open_log",
     "settings.about.log_failed",
+    "settings.about.detailed",
+    "settings.about.detailed.desc",
+    "settings.about.detailed.on",
+    "settings.about.diagnostics",
+    "settings.about.diagnostics.desc",
+    "settings.about.diagnostics.save",
     "settings.about.report",
     "settings.about.report.desc",
     "settings.about.report.open",

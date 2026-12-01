@@ -129,6 +129,9 @@ enum Sub {
     /// Check for a newer release and install it. Needs Check for Updates on in Settings >
     /// Privacy.
     Update,
+    /// Save a diagnostics report (log, PC and display details) to the Desktop for a bug
+    /// report.
+    Diagnostics,
     /// Ask the running instance to exit and wait for it (used by the installer).
     Quit,
     /// Soak test driver commands (`soak` feature builds only).
@@ -164,6 +167,7 @@ fn command_of(sub: &Sub) -> Command {
             None => Command::OpenSettings,
         },
         Sub::Update => Command::UpdateNow,
+        Sub::Diagnostics => Command::SaveDiagnostics,
         Sub::Quit => Command::Quit,
         #[cfg(feature = "soak")]
         Sub::Soak { args } => Command::Soak(args.clone()),
@@ -435,6 +439,10 @@ mod tests {
         assert!(matches!(
             command_from_args(&args(&["settings"])),
             Some(Command::OpenSettings)
+        ));
+        assert!(matches!(
+            command_from_args(&args(&["diagnostics"])),
+            Some(Command::SaveDiagnostics)
         ));
         assert!(matches!(
             command_from_args(&args(&["settings", "--page", "help"])),
