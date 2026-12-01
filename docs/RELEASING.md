@@ -65,6 +65,11 @@ Key id `A2920B49A99E16A0`, public key
 
 #### Rotating the key
 
+In progress: the next key (id `7E7AD6FEEB5DEDC4`, public key
+`RWTE7V3r/tZ6fvLyh8ogBGNOfoqPVxSLzjtHC927dYv0F7XPXMgCNMA6`, secret key
+`stinkshot-release-next.key` in the key folder) is trusted from 0.1.7 on (step 2 done
+Dec 1 2026). Step 3 is next.
+
 The app trusts every key in `RELEASE_PUBLIC_KEYS` (`crates/app/src/update.rs`), so a new key
 can be introduced while the old one still signs:
 
