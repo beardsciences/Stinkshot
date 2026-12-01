@@ -255,6 +255,81 @@ impl ChordFilter {
     }
 }
 
+// ------------------------------------------------------------------- PrintScreen takeover
+
+/// PrintScreen virtual key.
+pub const VK_SNAPSHOT: u32 = 0x2C;
+
+/// A PrintScreen press as the PrintScreen hook reports it: which of Shift, Ctrl and Alt were
+/// held (bit 0 Shift, bit 1 Ctrl, bit 2 Alt), so `Alt+PrintScreen` and `PrintScreen` can be
+/// bound to different actions.
+pub fn prtsc_combo(shift: bool, ctrl: bool, alt: bool) -> u8 {
+    (shift as u8) | ((ctrl as u8) << 1) | ((alt as u8) << 2)
+}
+
+/// The pure state machine behind the PrintScreen hook (Store build: takes PrtSc without
+/// changing the Windows "Print screen key opens screen capture" setting).
+/// - Only PrtSc events are judged; everything else passes.
+/// - A down is swallowed when its modifier combo is in `wanted` (a bit per `prtsc_combo`
+///   value), Win is not held (Win+PrtSc stays Windows' save-a-screenshot) and pass-through
+///   is off. Its auto-repeats and its up are swallowed with it; only the first down fires.
+/// - An up whose down passed through passes too, so no key is left half-delivered.
+#[derive(Clone, Debug, Default)]
+pub struct PrtScFilter {
+    /// The current press was swallowed (its up must be too).
+    held: bool,
+}
+
+/// What to do with one PrtSc event.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PrtScVerdict {
+    pub swallow: bool,
+    /// A new press to route: its `prtsc_combo` value.
+    pub fire: Option<u8>,
+}
+
+impl PrtScFilter {
+    pub fn new() -> PrtScFilter {
+        PrtScFilter::default()
+    }
+
+    /// `mods` is the modifier state when the event arrived, `wanted` the bound combos.
+    pub fn on_key(
+        &mut self,
+        ev: KeyEvent,
+        mods: Mods,
+        wanted: u8,
+        pass_through: bool,
+    ) -> PrtScVerdict {
+        if ev.vk != VK_SNAPSHOT {
+            return PrtScVerdict::default();
+        }
+        if !ev.down {
+            let swallow = std::mem::take(&mut self.held);
+            return PrtScVerdict {
+                swallow,
+                fire: None,
+            };
+        }
+        if self.held {
+            // Auto-repeat of a press already taken.
+            return PrtScVerdict {
+                swallow: true,
+                fire: None,
+            };
+        }
+        let combo = prtsc_combo(mods.shift, mods.ctrl, mods.alt);
+        if pass_through || mods.win || wanted & (1 << combo) == 0 {
+            return PrtScVerdict::default();
+        }
+        self.held = true;
+        PrtScVerdict {
+            swallow: true,
+            fire: Some(combo),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -647,5 +722,58 @@ mod tests {
             assert_eq!(SnipChord::ALL[c.index()], c);
             assert_eq!(SnipChord::from_vk(c.vk()), Some(c));
         }
+    }
+
+    #[test]
+    fn prtsc_takes_bound_combos_only() {
+        let none = Mods::default();
+        let alt = Mods {
+            alt: true,
+            ..Mods::default()
+        };
+        let win = Mods {
+            win: true,
+            ..Mods::default()
+        };
+        let plain = 1 << prtsc_combo(false, false, false);
+        let mut f = PrtScFilter::new();
+        // Plain PrtSc bound: down fires once, repeats and up are swallowed.
+        let v = f.on_key(K::down(VK_SNAPSHOT), none, plain, false);
+        assert_eq!(
+            v,
+            PrtScVerdict {
+                swallow: true,
+                fire: Some(0)
+            }
+        );
+        let v = f.on_key(K::down(VK_SNAPSHOT), none, plain, false);
+        assert_eq!(
+            v,
+            PrtScVerdict {
+                swallow: true,
+                fire: None
+            }
+        );
+        assert!(f.on_key(K::up(VK_SNAPSHOT), none, plain, false).swallow);
+        // Alt+PrtSc not bound: passes, and so does its up.
+        assert_eq!(
+            f.on_key(K::down(VK_SNAPSHOT), alt, plain, false),
+            PrtScVerdict::default()
+        );
+        assert!(!f.on_key(K::up(VK_SNAPSHOT), alt, plain, false).swallow);
+        // Win+PrtSc is always Windows'.
+        assert!(!f.on_key(K::down(VK_SNAPSHOT), win, 0xFF, false).swallow);
+        assert!(!f.on_key(K::up(VK_SNAPSHOT), win, 0xFF, false).swallow);
+        // Pass-through (Settings recording a shortcut) lets it through.
+        assert!(!f.on_key(K::down(VK_SNAPSHOT), none, plain, true).swallow);
+        assert!(!f.on_key(K::up(VK_SNAPSHOT), none, plain, true).swallow);
+        // Other keys are never judged.
+        assert_eq!(
+            f.on_key(K::down(VK_S), none, 0xFF, false),
+            PrtScVerdict::default()
+        );
+        // Alt+PrtSc bound reports combo 4.
+        let v = f.on_key(K::down(VK_SNAPSHOT), alt, 1 << 4, false);
+        assert_eq!(v.fire, Some(4));
     }
 }

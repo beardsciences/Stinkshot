@@ -23,3 +23,23 @@ impl SnipHook {
         match self._never {}
     }
 }
+
+/// PrintScreen hook stand-in: no PrintScreen setting to work around on this OS.
+pub struct PrtScHook {
+    _never: std::convert::Infallible,
+}
+
+impl PrtScHook {
+    /// Not supported on this OS yet; always an error.
+    pub fn install(_tx: Sender<u8>, _wanted: u8) -> anyhow::Result<PrtScHook> {
+        Err(crate::unsupported("the PrintScreen hook"))
+    }
+
+    pub fn set_wanted(&self, _wanted: u8) {
+        match self._never {}
+    }
+
+    pub fn set_pass_through(&self, _on: bool) {
+        match self._never {}
+    }
+}

@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use stinkshot_platform::snip::{SnipChord, SnipHook};
+use stinkshot_platform::snip::{PrtScHook, SnipChord, SnipHook, prtsc_combo};
 
 use crate::actions::Action;
 use crate::l10n::tr;
@@ -131,6 +131,36 @@ pub enum SnipStatus {
     Active,
     /// The hook could not be installed; the text says why and what to do.
     Unavailable(String),
+}
+
+/// The PrtSc modifier combo (`prtsc_combo`) of a PrintScreen binding: PrtSc with any of
+/// Shift, Ctrl and Alt. None for other keys and for Win+PrtSc (Windows' own screenshot).
+fn prtsc_combo_of(hotkey: &HotKey) -> Option<u8> {
+    use global_hotkey::hotkey::{Code, Modifiers};
+    if hotkey.key != Code::PrintScreen || hotkey.mods.contains(Modifiers::META) {
+        return None;
+    }
+    let m = hotkey.mods;
+    Some(prtsc_combo(
+        m.contains(Modifiers::SHIFT),
+        m.contains(Modifiers::CONTROL),
+        m.contains(Modifiers::ALT),
+    ))
+}
+
+/// The action for each PrtSc combo bound in `cfg` (first binding wins; duplicates are
+/// reported by `reload_entries`).
+fn prtsc_routes(cfg: &stinkshot_core::config::Hotkeys) -> [Option<Action>; 8] {
+    let mut routes = [None; 8];
+    for (action, text) in bindings(cfg) {
+        let Ok(hotkey) = text.trim().parse::<HotKey>() else {
+            continue;
+        };
+        if let Some(c) = prtsc_combo_of(&hotkey) {
+            routes[c as usize].get_or_insert(action);
+        }
+    }
+    routes
 }
 
 /// The action a Snipping Tool chord runs when no Stinkshot hotkey is bound to it.
@@ -319,6 +349,13 @@ pub struct Hotkeys {
     snip_routes: [(SnipChord, Action); 2],
     snip_tx: Sender<SnipChord>,
     snip_rx: Receiver<SnipChord>,
+    /// Store build: the PrintScreen hook that takes PrtSc instead of the Windows setting
+    /// (`system::take_over_printscreen` cannot change it from a package).
+    prtsc: Option<PrtScHook>,
+    /// The action for each PrtSc modifier combo (`prtsc_combo`) the hook takes.
+    prtsc_routes: [Option<Action>; 8],
+    prtsc_tx: Sender<u8>,
+    prtsc_rx: Receiver<u8>,
 }
 
 /// The global-hotkey receiver is process-wide, so exactly one bridge thread exists.
@@ -368,6 +405,7 @@ impl Hotkeys {
             }
         };
         let (snip_tx, snip_rx) = channel();
+        let (prtsc_tx, prtsc_rx) = channel();
         let mut hk = Hotkeys {
             manager,
             registered: Vec::new(),
@@ -387,6 +425,10 @@ impl Hotkeys {
             snip_routes: snip_routes(cfg),
             snip_tx,
             snip_rx,
+            prtsc: None,
+            prtsc_routes: [None; 8],
+            prtsc_tx,
+            prtsc_rx,
         };
         errors.extend(hk.reload(cfg));
         (hk, errors)
@@ -445,6 +487,22 @@ impl Hotkeys {
             }
         }
 
+        // Store build: the hook takes the PrintScreen bindings (before Windows could send the
+        // key to Snipping Tool); they are not registered with Windows while it is on.
+        let hook_prtsc = want_takeover && stinkshot_platform::system::is_packaged();
+        self.prtsc_routes = if hook_prtsc {
+            prtsc_routes(cfg)
+        } else {
+            [None; 8]
+        };
+        self.set_prtsc_hook(hook_prtsc);
+        if hook_prtsc
+            && self.prtsc.is_none()
+            && stinkshot_platform::system::printscreen_opens_snipping()
+        {
+            errors.push(plain(tr!("shell.hotkey.prtsc_failed").to_string()));
+        }
+
         let Some(manager) = &self.manager else {
             return errors;
         };
@@ -476,6 +534,12 @@ impl Hotkeys {
             {
                 // The hook swallows this chord before Windows could deliver it as a hotkey
                 // and routes it to `action` itself (`snip_routes`).
+                claimed.insert(hotkey.id(), action);
+                actions.insert(hotkey.id(), action);
+                continue;
+            }
+            if self.prtsc.is_some() && prtsc_combo_of(&hotkey).is_some() {
+                // The PrintScreen hook takes it (`prtsc_routes`).
                 claimed.insert(hotkey.id(), action);
                 actions.insert(hotkey.id(), action);
                 continue;
@@ -635,6 +699,52 @@ impl Hotkeys {
         }
     }
 
+    /// Install, update or remove the Store build's PrintScreen hook. A failure leaves the
+    /// PrintScreen bindings to RegisterHotKey, which works once the user turns off the
+    /// Windows setting (Settings shows it).
+    fn set_prtsc_hook(&mut self, on: bool) {
+        let wanted = self
+            .prtsc_routes
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.is_some())
+            .fold(0u8, |m, (i, _)| m | (1 << i));
+        if !on || wanted == 0 {
+            if self.prtsc.take().is_some() {
+                log::info!("PrintScreen hook removed");
+            }
+            return;
+        }
+        if let Some(h) = &self.prtsc {
+            h.set_wanted(wanted);
+            h.set_pass_through(false);
+            return;
+        }
+        let (hook_tx, hook_rx) = channel::<u8>();
+        let out = self.prtsc_tx.clone();
+        match PrtScHook::install(hook_tx, wanted) {
+            Ok(h) => {
+                let spawned = std::thread::Builder::new()
+                    .name("prtsc-bridge".into())
+                    .spawn(move || {
+                        while let Ok(c) = hook_rx.recv() {
+                            if out.send(c).is_err() {
+                                break;
+                            }
+                            crate::wake::wake();
+                        }
+                    });
+                if let Err(e) = spawned {
+                    log::error!("cannot start PrintScreen bridge thread: {e}");
+                    return;
+                }
+                log::info!("PrintScreen taken by the keyboard hook");
+                self.prtsc = Some(h);
+            }
+            Err(e) => log::warn!("PrintScreen hook failed: {e:#}"),
+        }
+    }
+
     pub fn snip_status(&self) -> SnipStatus {
         self.snip_status.clone()
     }
@@ -646,6 +756,14 @@ impl Hotkeys {
                 continue;
             }
             if let Some(action) = self.actions.get(&id) {
+                out.push(action.command());
+            }
+        }
+        while let Ok(combo) = self.prtsc_rx.try_recv() {
+            if self.suspended || self.prtsc.is_none() {
+                continue;
+            }
+            if let Some(action) = self.prtsc_routes.get(combo as usize).copied().flatten() {
                 out.push(action.command());
             }
         }
@@ -673,6 +791,9 @@ impl Hotkeys {
         }
         self.suspended = suspended;
         if let Some(h) = &self.snip {
+            h.set_pass_through(suspended);
+        }
+        if let Some(h) = &self.prtsc {
             h.set_pass_through(suspended);
         }
         let Some(m) = &self.manager else { return };
@@ -723,6 +844,7 @@ impl Hotkeys {
     pub fn shutdown(&mut self) {
         self.unregister_all();
         self.set_snip_hook(false);
+        self.prtsc = None;
         if self.took_over_printscreen {
             if let Err(e) = stinkshot_platform::system::take_over_printscreen(false) {
                 log::warn!("could not restore PrintScreen setting: {e:#}");
@@ -920,6 +1042,34 @@ mod tests {
         ));
         assert!(!same_hotkey("", SnipChord::Region.hotkey_string()));
         assert_eq!(display(SnipChord::Region.hotkey_string()), "Shift+Win+S");
+    }
+
+    #[test]
+    fn prtsc_routes_follow_printscreen_bindings() {
+        let mut cfg = stinkshot_core::config::Hotkeys::default();
+        let r = prtsc_routes(&cfg);
+        assert_eq!(
+            r[prtsc_combo(false, false, false) as usize],
+            Some(Action::Region)
+        );
+        assert_eq!(
+            r[prtsc_combo(false, false, true) as usize],
+            Some(Action::Window)
+        );
+        assert_eq!(
+            r[prtsc_combo(false, true, false) as usize],
+            Some(Action::Fullscreen)
+        );
+        assert_eq!(
+            r[prtsc_combo(true, false, false) as usize],
+            Some(Action::RepeatLast)
+        );
+        // Win+PrtSc stays Windows'; non-PrintScreen keys are not taken.
+        cfg.region = "Super+PrintScreen".into();
+        cfg.window = "Control+Alt+KeyW".into();
+        let r = prtsc_routes(&cfg);
+        assert_eq!(r[0], None);
+        assert_eq!(r[4], None);
     }
 
     #[test]

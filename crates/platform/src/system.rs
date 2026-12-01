@@ -119,6 +119,42 @@ pub fn is_packaged() -> bool {
     package_family().is_some()
 }
 
+/// Store build: point `APPDATA` and `LOCALAPPDATA` (for this process and its children) at
+/// the package's own folders, `%LOCALAPPDATA%\Packages\<family>\LocalCache\Roaming` and
+/// `...\Local`. Those are the folders Windows redirects the package's AppData writes to
+/// anyway, so nothing moves; but paths handed to Explorer or shown in Settings are then the
+/// real ones (Explorer runs outside the package and would not find the virtual
+/// `%APPDATA%\Stinkshot`). Does nothing outside a package. Call before any other thread
+/// starts.
+pub fn use_package_data_folders() {
+    let Some(family) = package_family() else {
+        return;
+    };
+    let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) else {
+        return;
+    };
+    let cache = Path::new(&local)
+        .join("Packages")
+        .join(family)
+        .join("LocalCache");
+    if !cache.is_dir() {
+        return;
+    }
+    // SAFETY: called at the top of main, before any other thread exists.
+    unsafe {
+        std::env::set_var("APPDATA", cache.join("Roaming"));
+        std::env::set_var("LOCALAPPDATA", cache.join("Local"));
+    }
+}
+
+/// Whether Windows sends PrintScreen to the Snipping Tool (Settings > Accessibility >
+/// Keyboard). The Store build cannot change that setting (its registry writes are
+/// virtualized) and takes PrtSc with `snip::PrtScHook` instead; this tells whether a failed
+/// hook matters. Missing value: on, the Windows 11 default since 22H2.
+pub fn printscreen_opens_snipping() -> bool {
+    reg_get_dword(KEYBOARD_KEY, PRTSC_VALUE) != Some(0)
+}
+
 /// Store build only: true when Windows started this process through the startup task
 /// (start with Windows). A startup task cannot pass `--tray`, so the caller treats this the
 /// same way. Always false outside a package.
@@ -188,6 +224,11 @@ pub fn autostart_enabled() -> bool {
 /// at startup repairs a takeover a crashed or killed instance left behind. Takes effect
 /// without sign-out on current builds; returns whether a change was made.
 pub fn take_over_printscreen(take: bool) -> anyhow::Result<bool> {
+    // Store build: the package's registry writes are virtualized, so the change would never
+    // reach Windows. The hotkeys take PrtSc with `snip::PrtScHook` instead.
+    if is_packaged() {
+        return Ok(false);
+    }
     let current = reg_get_dword(KEYBOARD_KEY, PRTSC_VALUE);
     let prev_value = prtsc_prev_value();
     let saved = reg_get_dword(APP_KEY, &prev_value);

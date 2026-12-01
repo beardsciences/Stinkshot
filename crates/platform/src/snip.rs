@@ -28,7 +28,7 @@
 
 use std::cell::RefCell;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::Sender;
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
@@ -277,6 +277,197 @@ impl Drop for SnipHook {
                 let _ = j.join();
             } else {
                 log::warn!("Snipping Tool hook thread could not be told to quit");
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------- the PrintScreen hook
+
+/// Thread message carrying a PrtSc press (`wParam` = `prtsc_combo` value).
+const WM_PRTSC: u32 = WM_APP + 0x52;
+
+struct PrtScCtx {
+    filter: PrtScFilter,
+    thread_id: u32,
+    wanted: Arc<AtomicU8>,
+    pass_through: Arc<AtomicBool>,
+}
+
+thread_local! {
+    static PRTSC_CTX: RefCell<Option<PrtScCtx>> = const { RefCell::new(None) };
+}
+
+unsafe extern "system" fn prtsc_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 {
+        // SAFETY: for WH_KEYBOARD_LL, lparam points to a valid KBDLLHOOKSTRUCT during the call.
+        let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        if info.vkCode == VK_SNAPSHOT {
+            let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+            let ev = KeyEvent {
+                vk: info.vkCode,
+                down,
+                time: info.time,
+            };
+            let verdict = PRTSC_CTX.with(|c| {
+                let mut c = c.borrow_mut();
+                let c = c.as_mut()?;
+                let v = c.filter.on_key(
+                    ev,
+                    async_mods(),
+                    c.wanted.load(Ordering::Relaxed),
+                    c.pass_through.load(Ordering::Relaxed),
+                );
+                Some((v, c.thread_id))
+            });
+            if let Some((v, tid)) = verdict {
+                if let Some(combo) = v.fire {
+                    // SAFETY: posting to this hook thread's own queue.
+                    let _ = unsafe {
+                        PostThreadMessageW(tid, WM_PRTSC, WPARAM(combo as usize), LPARAM(0))
+                    };
+                }
+                if v.swallow {
+                    return LRESULT(1);
+                }
+            }
+        }
+    }
+    // SAFETY: standard hook chaining.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// Store build: takes PrintScreen with a `WH_KEYBOARD_LL` hook instead of changing the
+/// Windows "Use the Print screen key to open screen capture" setting, which a packaged app
+/// cannot change (its registry writes are virtualized). Swallows PrtSc only with the
+/// modifier combos set in `set_wanted` (see `PrtScFilter`) and reports each press. Dropping
+/// it removes the hook and joins its thread.
+pub struct PrtScHook {
+    thread_id: u32,
+    join: Option<std::thread::JoinHandle<()>>,
+    wanted: Arc<AtomicU8>,
+    pass_through: Arc<AtomicBool>,
+}
+
+impl PrtScHook {
+    /// Install the hook on a dedicated thread; every press it takes is sent to `tx` as its
+    /// `prtsc_combo` value, from that thread's message loop.
+    pub fn install(tx: Sender<u8>, wanted: u8) -> anyhow::Result<PrtScHook> {
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<anyhow::Result<u32>>();
+        let wanted = Arc::new(AtomicU8::new(wanted));
+        let pass_through = Arc::new(AtomicBool::new(false));
+        let (w, p) = (wanted.clone(), pass_through.clone());
+        let join = std::thread::Builder::new()
+            .name("stinkshot-prtsc-hook".into())
+            .spawn(move || prtsc_thread(tx, ready_tx, w, p))
+            .map_err(|e| anyhow::anyhow!("spawn PrintScreen hook thread: {e}"))?;
+        match ready_rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            Ok(Ok(thread_id)) => Ok(PrtScHook {
+                thread_id,
+                join: Some(join),
+                wanted,
+                pass_through,
+            }),
+            Ok(Err(e)) => {
+                let _ = join.join();
+                Err(e)
+            }
+            Err(e) => Err(anyhow::anyhow!(
+                "PrintScreen hook thread did not start: {e}"
+            )),
+        }
+    }
+
+    /// The modifier combos to take (a bit per `prtsc_combo` value).
+    pub fn set_wanted(&self, wanted: u8) {
+        self.wanted.store(wanted, Ordering::Relaxed);
+    }
+
+    /// Let PrtSc through untouched, e.g. while Settings records a shortcut.
+    pub fn set_pass_through(&self, on: bool) {
+        self.pass_through.store(on, Ordering::Relaxed);
+    }
+}
+
+fn install_prtsc_hook() -> windows::core::Result<HHOOK> {
+    // SAFETY: installs a hook whose procedure lives in this module for the process lifetime.
+    unsafe {
+        let hmod = GetModuleHandleW(None).ok().map(|m| m.into());
+        SetWindowsHookExW(WH_KEYBOARD_LL, Some(prtsc_proc), hmod, 0)
+    }
+}
+
+fn prtsc_thread(
+    tx: Sender<u8>,
+    ready: Sender<anyhow::Result<u32>>,
+    wanted: Arc<AtomicU8>,
+    pass_through: Arc<AtomicBool>,
+) {
+    // SAFETY: trivial query.
+    let thread_id = unsafe { GetCurrentThreadId() };
+    PRTSC_CTX.with(|c| {
+        *c.borrow_mut() = Some(PrtScCtx {
+            filter: PrtScFilter::new(),
+            thread_id,
+            wanted,
+            pass_through,
+        })
+    });
+    let mut hook = match install_prtsc_hook() {
+        Ok(h) => h,
+        Err(e) => {
+            PRTSC_CTX.with(|c| *c.borrow_mut() = None);
+            let _ = ready.send(Err(anyhow::anyhow!("SetWindowsHookExW: {e}")));
+            return;
+        }
+    };
+    // SAFETY: the hook, timer and message queue all belong to this thread.
+    unsafe {
+        let mut msg = MSG::default();
+        let _ = PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE);
+        if ready.send(Ok(thread_id)).is_err() {
+            let _ = UnhookWindowsHookEx(hook);
+            PRTSC_CTX.with(|c| *c.borrow_mut() = None);
+            return;
+        }
+        let timer = SetTimer(None, 0, REFRESH_MS, None);
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            if msg.hwnd.is_invalid() && msg.message == WM_PRTSC {
+                let _ = tx.send(msg.wParam.0 as u8);
+                continue;
+            }
+            if msg.hwnd.is_invalid() && msg.message == WM_TIMER && msg.wParam.0 == timer {
+                // Re-install: undoes a silent removal after a callback timeout.
+                match install_prtsc_hook() {
+                    Ok(fresh) => {
+                        let _ = UnhookWindowsHookEx(hook);
+                        hook = fresh;
+                    }
+                    Err(e) => log::warn!("PrintScreen hook refresh failed: {e}"),
+                }
+                continue;
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if timer != 0 {
+            let _ = KillTimer(None, timer);
+        }
+        let _ = UnhookWindowsHookEx(hook);
+    }
+    PRTSC_CTX.with(|c| *c.borrow_mut() = None);
+}
+
+impl Drop for PrtScHook {
+    fn drop(&mut self) {
+        // SAFETY: posting WM_QUIT to our own hook thread.
+        let posted =
+            unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_ok();
+        if let Some(j) = self.join.take() {
+            if posted {
+                let _ = j.join();
+            } else {
+                log::warn!("PrintScreen hook thread could not be told to quit");
             }
         }
     }

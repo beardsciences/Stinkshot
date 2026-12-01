@@ -29,6 +29,14 @@ pub fn is_packaged() -> bool {
     false
 }
 
+/// Never packaged on this OS: nothing to redirect.
+pub fn use_package_data_folders() {}
+
+/// No Snipping Tool on this OS.
+pub fn printscreen_opens_snipping() -> bool {
+    false
+}
+
 /// Never packaged on this OS.
 pub fn launched_at_startup() -> bool {
     false
