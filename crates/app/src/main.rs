@@ -52,6 +52,8 @@ mod workers;
 
 fn main() -> anyhow::Result<()> {
     restrict_dll_search();
+    // Store build: real paths for the package's AppData, before anything reads them.
+    stinkshot_platform::system::use_package_data_folders();
     // Before `shell::run` reads the profile: the smoke test switches to a temporary one.
     if cli::smoke_test_requested() {
         shell::smoke::run();

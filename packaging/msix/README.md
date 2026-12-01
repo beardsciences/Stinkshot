@@ -12,7 +12,9 @@ The app checks `stinkshot_platform::system::is_packaged()` at run time:
 | Updates | Optional update check, Update Now | The Store. Update check, Update Now and `stinkshot update` are hidden (Store policy 10.2.2: no downloading code to run). |
 | Start with Windows | HKCU Run value | The package's startup task (`StinkshotStartup`). A startup launch counts as `--tray`. |
 | `stinkshot` command | Installer adds the exe | App execution alias `stinkshot.exe` |
-| Settings and History | `%APPDATA%\Stinkshot`, `Pictures\Stinkshot` | Same places (write virtualization is off) |
+| Settings and logs | `%APPDATA%\Stinkshot` | `%LOCALAPPDATA%\Packages\<family>\LocalCache\Roaming\Stinkshot` (write virtualization is on; the app points APPDATA there at start so Explorer sees the real folder) |
+| History | `Pictures\Stinkshot` | Same place |
+| Take Over PrintScreen | Turns off the Windows "Print screen key opens screen capture" setting, restores it when off | A keyboard hook takes PrtSc (and its Shift/Ctrl/Alt variants that are bound); the Windows setting is never changed |
 
 ## Build
 
@@ -66,15 +68,13 @@ Stinkshot is an open-source (GPL-3.0) screenshot and screen recording tool for W
 Source: https://code.mccullough.dev/christian/stinkshot
 
 - runFullTrust: it is a Win32 desktop app (Rust, egui).
-- unvirtualizedResources, with RegistryWriteVirtualization and FileSystemWriteVirtualization
-  disabled:
-  - Settings are a plain TOML file in %APPDATA%\Stinkshot that users can open and edit from
-    Settings > Privacy > Open File. With virtualization, the path shown and the file other
-    editors open would not be the one the app uses.
-  - "Take Over PrintScreen" (Settings > Hotkeys) sets the user's Windows option
-    HKCU\Control Panel\Keyboard\PrintScreenKeyForSnippingEnabled to 0 so PrtSc reaches the
-    app, and restores the previous value when turned off or on quit. With virtualization the
-    change would not reach Windows.
+- No other restricted capabilities. unvirtualizedResources was removed after the
+  Nov 27 2026 certification report; file and registry write virtualization are on. Settings,
+  logs and caches live in the package's own LocalCache folder. The app does not change any
+  Windows setting.
+- Keyboard hook for PrtSc: "Take Over PrintScreen" (Settings > Hotkeys) uses a low-level
+  keyboard hook that acts only on the PrintScreen key (with Shift, Ctrl or Alt when such a
+  shortcut is bound; never Win+PrtSc) and passes every other key through. It records nothing.
 - Keyboard hook: "Replace Snipping Tool" (off by default) uses a low-level keyboard hook that
   only acts on Win+Shift+S, Win+Shift+R and PrtSc and passes every other key through. It
   records nothing.
