@@ -33,6 +33,11 @@ pub fn capture_rect_once(_rect: PxRect, _include_cursor: bool) -> anyhow::Result
     Err(unsupported())
 }
 
+/// No capture session on this OS yet.
+pub fn session_summary() -> Vec<String> {
+    Vec::new()
+}
+
 /// Does nothing on this OS yet (there is no capture session to prepare).
 pub fn warm_up() {}
 

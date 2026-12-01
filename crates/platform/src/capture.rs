@@ -430,6 +430,8 @@ struct OutputDup {
     /// HDR state and SDR white level. With advanced color on, the duplication delivers FP16
     /// scRGB and the shadow texture is FP16 too.
     color: DisplayColor,
+    /// Which source served the last capture of this output, for the log.
+    last_source: Option<String>,
 }
 
 impl OutputDup {
@@ -589,8 +591,25 @@ impl Session {
                         state: ShadowState::new(display_power::epoch()),
                         image_at: None,
                         color,
+                        last_source: None,
                     });
                 }
+            }
+            for o in &outputs {
+                log::debug!(
+                    "capture session: {} {}x{} at ({}, {}), {}, {}",
+                    o.color.device,
+                    o.rect.w,
+                    o.rect.h,
+                    o.rect.x,
+                    o.rect.y,
+                    if o.dup.is_some() {
+                        "duplication"
+                    } else {
+                        "GDI only"
+                    },
+                    if o.hdr() { "HDR" } else { "SDR" }
+                );
             }
             Ok(Session {
                 layout: current_layout(),
@@ -687,6 +706,30 @@ impl Session {
         }
         Ok(img)
     }
+}
+
+/// Average brightness (0-255) of a `w` x `h` RGBA region, sampled on a sparse grid so a 4K
+/// monitor costs well under a millisecond.
+fn mean_level(data: &[u8], stride: usize, w: usize, h: usize) -> f64 {
+    let (mut sum, mut n) = (0u64, 0u64);
+    for y in (0..h).step_by(8) {
+        let row = &data[y * stride..][..w * 4];
+        for p in row.chunks_exact(4).step_by(8) {
+            sum += (p[0] as u64 + p[1] as u64 + p[2] as u64) / 3;
+            n += 1;
+        }
+    }
+    if n == 0 { 0.0 } else { sum as f64 / n as f64 }
+}
+
+/// Whether every pixel of a `w` x `h` RGBA region (rows `stride` bytes apart) is pure black,
+/// alpha ignored. Stops at the first lit pixel, so a normal screen costs a few bytes.
+fn region_all_black(data: &[u8], stride: usize, w: usize, h: usize) -> bool {
+    (0..h).all(|y| {
+        data[y * stride..][..w * 4]
+            .chunks_exact(4)
+            .all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0)
+    })
 }
 
 /// Whether the union of `parts` covers all of `rect`. Overlapping outputs (a duplicated or
@@ -1051,6 +1094,9 @@ impl OutputDup {
     /// with GDI instead. A duplication delivers nothing while the screen is static, which
     /// is fine for a freeze, but a scrolling capture must see the page as it is after each
     /// scroll even if no frame has arrived yet.
+    /// Write the pixels of `local` into `dst` (see `grab_into_inner`), and log which source
+    /// served this output whenever that changes, plus a brightness sample at debug level
+    /// (Detailed Logging): enough to tell "captured black" from "displayed black" in a report.
     fn grab_into(
         &mut self,
         local: PxRect,
@@ -1060,6 +1106,39 @@ impl OutputDup {
         dst: &mut [u8],
         dst_stride: usize,
     ) -> anyhow::Result<()> {
+        let source = self.grab_into_inner(local, virt, first, live, dst, dst_stride)?;
+        let source = if source == "duplication" || source.starts_with("GDI") {
+            source.to_string()
+        } else {
+            format!("GDI, {source}")
+        };
+        if self.last_source.as_deref() != Some(source.as_str()) {
+            log::debug!("capture {}: {source}", self.color.device);
+            self.last_source = Some(source);
+        }
+        if log::log_enabled!(log::Level::Debug) {
+            let (w, h) = (local.w as usize, local.h as usize);
+            log::debug!(
+                "capture {} {}x{}: mean level {:.0}/255",
+                self.color.device,
+                w,
+                h,
+                mean_level(dst, dst_stride, w, h)
+            );
+        }
+        Ok(())
+    }
+
+    fn grab_into_inner(
+        &mut self,
+        local: PxRect,
+        virt: PxRect,
+        first: bool,
+        live: bool,
+        dst: &mut [u8],
+        dst_stride: usize,
+    ) -> anyhow::Result<&'static str> {
+        let mut why = "no duplication";
         if self.dup.is_some() {
             let timeout = if first {
                 FIRST_FRAME_TIMEOUT_MS
@@ -1069,15 +1148,58 @@ impl OutputDup {
             let state = self.prime(timeout);
             let stale = self.image_at.is_none_or(|t| t.elapsed() > LIVE_MAX_AGE);
             match state {
-                Ok(true) if live && stale => {}
+                Ok(true) if live && stale => why = "live capture, frame too old",
                 Ok(true) => match self.read_back_into(local, dst, dst_stride) {
-                    Ok(true) => return Ok(()),
-                    Ok(false) => {}
-                    Err(e) => log::debug!("duplication read-back failed: {e}"),
+                    Ok(true)
+                        if !region_all_black(
+                            dst,
+                            dst_stride,
+                            local.w as usize,
+                            local.h as usize,
+                        ) =>
+                    {
+                        return Ok("duplication");
+                    }
+                    Ok(true) => {
+                        // Some drivers (reported on an AMD multi-monitor PC, Dec 2026) deliver
+                        // all-black duplication frames for an output, and only the output under
+                        // the cursor gets a fresh frame at freeze time, so that monitor froze
+                        // black. A truly black screen is rare: ask GDI, and if it sees content,
+                        // stop trusting this output's duplication.
+                        let img = gdi_capture(virt)?;
+                        let row = img.width as usize * 4;
+                        if !region_all_black(
+                            &img.data,
+                            row,
+                            img.width as usize,
+                            img.height as usize,
+                        ) {
+                            log::warn!(
+                                "duplication of {} delivered a black frame while GDI sees content; \
+                                 using GDI for this output",
+                                self.color.device
+                            );
+                            self.dup = None;
+                            self.shadow = None;
+                            self.desc = None;
+                        }
+                        for (y, src) in img.data.chunks_exact(row).enumerate() {
+                            dst[y * dst_stride..][..row].copy_from_slice(src);
+                        }
+                        return Ok("GDI, duplication frame was black");
+                    }
+                    Ok(false) => why = "duplication surface size changing",
+                    Err(e) => {
+                        log::debug!("duplication read-back failed: {e}");
+                        why = "duplication read-back failed";
+                    }
                 },
-                Ok(false) => {}
+                Ok(false) => why = "duplication has no current picture",
                 Err(e) if e.is::<AccessLost>() => return Err(e),
-                Err(e) => log::debug!("duplication refresh failed: {e}"),
+                Err(e) => {
+                    log::debug!("duplication refresh failed: {e}");
+                    why = "duplication refresh failed";
+                }
             }
         }
         let img = gdi_capture(virt)?;
@@ -1085,7 +1207,7 @@ impl OutputDup {
         for (y, src) in img.data.chunks_exact(row).enumerate() {
             dst[y * dst_stride..][..row].copy_from_slice(src);
         }
-        Ok(())
+        Ok(why)
     }
 
     /// A static desktop never delivers a trustworthy first duplication frame, so fill the
@@ -1429,6 +1551,37 @@ fn revalidate_after_wake() {
 /// shadow texture seeded) without the read-back and pixel conversion a real capture does.
 /// A session that reports access lost (desktop switch, mode change) is rebuilt once. Failure
 /// is harmless: captures create the session themselves or fall back to GDI.
+/// One line per output of the warm capture session (source, HDR, last capture source), for
+/// a diagnostics report. Empty when no session exists or a capture holds it right now.
+pub fn session_summary() -> Vec<String> {
+    let Ok(g) = SESSION.try_lock() else {
+        return vec!["capture session busy".into()];
+    };
+    let Some(s) = g.as_ref() else {
+        return vec!["no capture session (nothing captured since start or after idle)".into()];
+    };
+    s.outputs
+        .iter()
+        .map(|o| {
+            format!(
+                "{} {}x{} at ({}, {}): {}, {}, last capture: {}",
+                o.color.device,
+                o.rect.w,
+                o.rect.h,
+                o.rect.x,
+                o.rect.y,
+                if o.dup.is_some() {
+                    "duplication"
+                } else {
+                    "GDI only"
+                },
+                if o.hdr() { "HDR" } else { "SDR" },
+                o.last_source.as_deref().unwrap_or("none yet")
+            )
+        })
+        .collect()
+}
+
 pub fn warm_up() {
     warm_up_with(FIRST_FRAME_TIMEOUT_MS);
 }
@@ -2050,6 +2203,17 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use std::collections::VecDeque;
+
+    #[test]
+    fn black_region_ignores_alpha_and_padding() {
+        // 2x2 region in rows of 3 pixels; the third pixel of each row is outside it.
+        let mut d = vec![0u8; 3 * 4 * 2];
+        d[3] = 255; // alpha only
+        d[8] = 200; // outside the region
+        assert!(region_all_black(&d, 12, 2, 2));
+        d[12 + 4 + 1] = 1; // one dim pixel inside
+        assert!(!region_all_black(&d, 12, 2, 2));
+    }
 
     /// Scripted display power: off or on, and the epoch (bumped on each off/on transition).
     struct FakeDisplays {
