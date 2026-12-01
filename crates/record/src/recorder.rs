@@ -160,7 +160,7 @@ impl Recorder {
         let mf_guard = MfGuard::new()?;
         let width = (opts.region.w.max(0) as u32) & !1;
         let height = (opts.region.h.max(0) as u32) & !1;
-        if width < 2 || height < 2 {
+        if width < crate::MIN_RECORD_SIDE as u32 || height < crate::MIN_RECORD_SIDE as u32 {
             bail!(
                 "recording region is too small ({}x{})",
                 opts.region.w,

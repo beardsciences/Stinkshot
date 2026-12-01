@@ -2430,7 +2430,8 @@ impl Shell {
                 self.touch();
             }
             RegionPurpose::RecordMp4 | RegionPurpose::RecordGif => {
-                if rect.w < 16 || rect.h < 16 {
+                let min = stinkshot_record::MIN_RECORD_SIDE;
+                if rect.w < min || rect.h < min {
                     self.notify(
                         tr!("shell.selection.too_small"),
                         tr!("shell.selection.too_small.record"),

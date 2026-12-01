@@ -64,11 +64,18 @@ impl Encoder {
             Ok(e) => Ok(e),
             Err(hw_err) => {
                 log::warn!(
-                    "hardware H.264 encoder unavailable ({hw_err:#}); falling back to software"
+                    "hardware H.264 encoder unavailable for {}x{} @ {} fps ({hw_err:#}); falling back to software",
+                    vp.width,
+                    vp.height,
+                    vp.fps
                 );
                 let _ = std::fs::remove_file(path);
-                Self::create_with(path, vp, audio, false)
-                    .with_context(|| format!("hardware attempt failed first: {hw_err:#}"))
+                Self::create_with(path, vp, audio, false).with_context(|| {
+                    format!(
+                        "{}x{} @ {} fps; hardware attempt failed first: {hw_err:#}",
+                        vp.width, vp.height, vp.fps
+                    )
+                })
             }
         }
     }

@@ -105,6 +105,10 @@ pub const VIDEO_FILES_SUPPORTED: bool = mf::SUPPORTED && mfread::SUPPORTED && en
 pub const MICROPHONES_SUPPORTED: bool = audio::SUPPORTED;
 /// `list_webcams` and the webcam bubble.
 pub const WEBCAMS_SUPPORTED: bool = webcam::SUPPORTED;
+/// Smallest recording side in physical px. The Media Foundation H.264 encoders refuse
+/// frames with a side of 32 px or less (0xC00D36B4); 34 is the smallest even size both the
+/// NVIDIA and the software encoder accept (tested Nov 27 2026).
+pub const MIN_RECORD_SIDE: i32 = 34;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Corner {

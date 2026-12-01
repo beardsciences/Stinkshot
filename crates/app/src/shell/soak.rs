@@ -150,6 +150,24 @@ impl Shell {
                 self.region_chosen(purpose, rect, Default::default());
                 true
             }
+            "record-rect" => {
+                // record-rect <x> <y> <w> <h> mp4|gif: an exact screen rect (physical px),
+                // as if dragged, for sizes no test window can have.
+                let n = |i: usize| args.get(i).and_then(|v| v.parse::<i32>().ok());
+                let (Some(x), Some(y), Some(w), Some(h)) = (n(1), n(2), n(3), n(4)) else {
+                    return false;
+                };
+                if !matches!(self.rec, Rec::Idle) || self.overlay.is_some() {
+                    return false;
+                }
+                let purpose = if args.get(5).is_some_and(|a| a == "gif") {
+                    RegionPurpose::RecordGif
+                } else {
+                    RegionPurpose::RecordMp4
+                };
+                self.region_chosen(purpose, PxRect::new(x, y, w, h), Default::default());
+                true
+            }
             "trim" => {
                 let ms = |i: usize| args.get(i).and_then(|v| v.parse::<u64>().ok());
                 let (Some(a), Some(b)) = (ms(1), ms(2)) else {
