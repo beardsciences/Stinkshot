@@ -1956,9 +1956,16 @@ fn demo_clips() {
                 ("about", S::About),
             ] {
                 sw.show_section(section);
+                // About has more rows than the other pages (Detailed Logging, Diagnostics):
+                // taller, so the picture ends below its last card instead of cutting one.
+                let size = if page == "about" {
+                    (1040.0, 1000.0)
+                } else {
+                    (1040.0, 800.0)
+                };
                 shot(
                     format!("shots-settings-{page}-{theme}"),
-                    (1040.0, 800.0),
+                    size,
                     vec![Step::Wait(1.5)],
                     &mut shared,
                     &mut sw,
