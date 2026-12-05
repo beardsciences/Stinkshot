@@ -96,7 +96,6 @@ pub struct Capture {
     /// In the editor (region overlay, full screen with the editor on), keep the pointer as a
     /// movable object, selected at first so Del removes it. Overrides `include_cursor` there.
     pub cursor_object: bool,
-    pub freeze_screen: bool,
     pub snap_to_elements: bool,
     pub show_loupe: bool,
     /// The region overlay's hint bar lists keys (status text shows either way).
@@ -323,7 +322,6 @@ impl Default for Capture {
         Self {
             include_cursor: false,
             cursor_object: true,
-            freeze_screen: true,
             snap_to_elements: true,
             show_loupe: true,
             show_key_hints: true,
@@ -926,12 +924,13 @@ mod tests {
         let p = d.join("config.toml");
         std::fs::write(
             &p,
-            "mystery = 1\n[general]\ntheme = \"light\"\nnew_future_key = true\n[capture]\njpeg_quality = 70\n[hotkeys]\nregion = \"F9\"\n",
+            "mystery = 1\n[general]\ntheme = \"light\"\nnew_future_key = true\n[capture]\njpeg_quality = 70\nfreeze_screen = false\n[hotkeys]\nregion = \"F9\"\n",
         )
         .unwrap();
         let cfg = Config::load_from(&p).unwrap();
         assert_eq!(cfg.general.theme, "light");
         assert_eq!(cfg.general.accent, General::default().accent);
+        // `freeze_screen` was removed (the overlay always freezes); old files still load.
         assert_eq!(cfg.capture.jpeg_quality, 70);
         assert_eq!(
             cfg.capture.filename_pattern,

@@ -74,7 +74,7 @@ Files: `crates/app/src/{main,shell,cli,tray,hotkeys,update,theme,state}.rs`, new
 - Raw recordings live in `<history>\.stinkshot\tmp`.
 - Second plain launch (no args, no `--tray`) opens History in the running instance.
 - Update found: toast + an "Update available" tray item that opens the release page.
-- `freeze_screen=false` is ignored (the overlay always needs a frozen frame).
+- The overlay always freezes the screen (the old `freeze_screen` key is ignored if present).
 
 ## Contract changes (additive, `state.rs`)
 

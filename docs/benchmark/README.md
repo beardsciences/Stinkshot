@@ -136,7 +136,7 @@ once at the end, and the summaries use the repeat in place of the flagged sample
 - Stinkshot: `%APPDATA%\Stinkshot-bench\config.toml`. Settings: `take_over_printscreen=false`,
   all hotkeys empty, `copy_to_clipboard=false`, `show_toast=false`, `play_sound=false`, update
   check off, history folder under `C:\dev\stinkshot-bench\captures`. Everything else at
-  defaults, including OCR indexing and `freeze_screen=true`.
+  defaults, including OCR indexing (the screen always freezes).
 - ShareX: `Portable` flag file plus `ShareX\ApplicationConfig.json` / `HotkeysConfig.json`.
   Settings: start screen off, update checks off, no hotkeys, after-capture task
   `SaveImageToFile` only (no upload, no clipboard), toasts and sounds off, PNG forced with
@@ -243,7 +243,7 @@ its overlay.
   second run's 220 ms median). ShareX, Greenshot and Flameshot capture with GDI either way.
 - **Stinkshot's overlay contents cannot be checked from outside.** Its overlay sets
   `WDA_EXCLUDEFROMCAPTURE`, so screen-DC reads see the desktop behind it. "Frozen" for Stinkshot
-  comes from its config (`freeze_screen=true`). For the same reason the harness cannot see when
+  is how its overlay always works. For the same reason the harness cannot see when
   the overlay first paints; "ready" means shown at its final rect for every tool. Stinkshot
   keeps the window cloaked until two frames have been presented (docs/notes/app-overlay.md),
   so for it shown means painted; the other tools were not checked for a blank first frame.
