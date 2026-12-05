@@ -121,15 +121,39 @@ const HOTKEY_FIELDS: [HotkeyField; HotkeyField::ALL.len()] = HotkeyField::ALL;
 
 /// Fields (other than `me`) bound to the same combination as `me`.
 fn conflicts_with(h: &Hotkeys, me: HotkeyField) -> Vec<HotkeyField> {
-    let mine = me.hotkey(h);
-    if mine.trim().is_empty() {
+    let mine = combos(h, me);
+    if mine.is_empty() {
         return Vec::new();
     }
     HOTKEY_FIELDS
         .iter()
         .copied()
-        .filter(|f| *f != me && same_combo(f.hotkey(h), mine))
+        .filter(|f| {
+            *f != me
+                && combos(h, *f)
+                    .iter()
+                    .any(|o| mine.iter().any(|m| same_combo(o, m)))
+        })
         .collect()
+}
+
+/// The bound combinations of a field: its own, plus the second Record hotkey for Record.
+fn combos(h: &Hotkeys, f: HotkeyField) -> Vec<&str> {
+    let mut v = vec![f.hotkey(h).as_str()];
+    if f == HotkeyField::Record {
+        v.push(h.record_alt.as_str());
+    }
+    v.retain(|s| !s.trim().is_empty());
+    v
+}
+
+/// Set (or clear, with "") a field's hotkey. Record also drops its second hotkey: the row
+/// shows one key, so a new choice there replaces both.
+fn set_hotkey(h: &mut Hotkeys, f: HotkeyField, s: String) {
+    *f.hotkey_mut(h) = s;
+    if f == HotkeyField::Record {
+        h.record_alt.clear();
+    }
 }
 
 /// Registration error the shell reported for this hotkey string, if any. Matches either the
@@ -629,12 +653,12 @@ impl SettingsWindow {
                 true
             }
             Captured::Clear => {
-                field.hotkey_mut(&mut shared.config.hotkeys).clear();
+                set_hotkey(&mut shared.config.hotkeys, field, String::new());
                 self.capturing = None;
                 true
             }
             Captured::Combo(s) => {
-                *field.hotkey_mut(&mut shared.config.hotkeys) = s;
+                set_hotkey(&mut shared.config.hotkeys, field, s);
                 self.capturing = None;
                 true
             }
@@ -1645,6 +1669,13 @@ impl SettingsWindow {
         for field in HOTKEY_FIELDS {
             let current = field.hotkey(&hk_snapshot).clone();
             let mut desc = field.description().to_string();
+            if field == HotkeyField::Record && !hk_snapshot.record_alt.trim().is_empty() {
+                desc.push_str("  ");
+                desc.push_str(&tr!(
+                    "settings.hotkeys.record_alt",
+                    key = display(&hk_snapshot.record_alt)
+                ));
+            }
             let dupes = conflicts_with(&hk_snapshot, field);
             if !dupes.is_empty() {
                 let list = dupes
@@ -1720,7 +1751,7 @@ impl SettingsWindow {
                 });
             });
             if clear {
-                field.hotkey_mut(&mut shared.config.hotkeys).clear();
+                set_hotkey(&mut shared.config.hotkeys, field, String::new());
             }
             if toggle_capture {
                 if capturing {
@@ -2805,6 +2836,27 @@ mod tests {
     }
 
     #[test]
+    fn second_record_hotkey_conflicts_and_is_replaced_with_record() {
+        let mut h = Hotkeys {
+            record_alt: "Control+Alt+KeyS".into(),
+            ..Hotkeys::default()
+        };
+        assert_eq!(
+            conflicts_with(&h, HotkeyField::Scrolling),
+            vec![HotkeyField::Record]
+        );
+        assert_eq!(
+            conflicts_with(&h, HotkeyField::Record),
+            vec![HotkeyField::Scrolling]
+        );
+        // Another field keeps the second key; a new Record key replaces both.
+        set_hotkey(&mut h, HotkeyField::Ocr, "Alt+F1".into());
+        assert_eq!(h.record_alt, "Control+Alt+KeyS");
+        set_hotkey(&mut h, HotkeyField::Record, "Alt+F2".into());
+        assert_eq!((h.record.as_str(), h.record_alt.as_str()), ("Alt+F2", ""));
+    }
+
+    #[test]
     fn unbound_fields_never_conflict() {
         let mut h = Hotkeys::default();
         h.window.clear();
@@ -2996,7 +3048,7 @@ mod tests {
 
     #[test]
     fn snip_status_lines() {
-        let routes = [HotkeyField::Region, HotkeyField::RecordMp4];
+        let routes = [HotkeyField::Region, HotkeyField::Record];
         let mut h = Hotkeys::default();
         let (s, t) = snip_status_line(&SnipStatus::Off, &h, routes);
         assert!(s.is_empty() && t == Tone::Neutral, "{s}");
@@ -3032,7 +3084,7 @@ mod tests {
         let (t, d) = snip_chord_row(SnipChord::Region, HotkeyField::Region, true);
         assert_eq!(t, "Snipping Tool Snip");
         assert_eq!(d, "Region");
-        let (t, d) = snip_chord_row(SnipChord::Record, HotkeyField::RecordMp4, false);
+        let (t, d) = snip_chord_row(SnipChord::Record, HotkeyField::Record, false);
         assert_eq!(t, "Snipping Tool Recording");
         assert_eq!(d, "Snipping Tool");
     }

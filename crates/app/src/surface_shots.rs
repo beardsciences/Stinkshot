@@ -299,7 +299,7 @@ fn surface_shots() {
             fps: 30.0,
             has_audio: false,
         };
-        let mut trim = crate::record_ui::TrimWindow::new(dir.join("missing.mp4"), info, false);
+        let mut trim = crate::record_ui::TrimWindow::new(dir.join("missing.mp4"), info);
         shoot(
             &gpu,
             &mut sh,
@@ -324,7 +324,7 @@ fn surface_shots() {
             fps: 30.0,
             has_audio: false,
         };
-        let mut trim = crate::record_ui::TrimWindow::new(dir.join("missing.mp4"), info, false);
+        let mut trim = crate::record_ui::TrimWindow::new(dir.join("missing.mp4"), info);
         shoot(
             &gpu,
             &mut sh,
@@ -422,7 +422,7 @@ fn surface_shots() {
             format!(
                 "{} \u{b7} 1920 \u{d7} 1080 \u{b7} D:\\Grabaciones\\una carpeta muy larga",
                 crate::l10n::tr!(
-                    "shell.hud.mp4",
+                    "shell.hud.summary",
                     fps = 60,
                     audio = crate::l10n::tr!("shell.hud.mic_system")
                 )

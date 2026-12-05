@@ -55,10 +55,14 @@ Files: `crates/app/src/{main,shell,cli,tray,hotkeys,update,theme,state}.rs`, new
 - OCR engine is constructed on a scratch thread (avoid COM apartment clash with winit).
 - Copy action always copies; Save As/Pin also copy when `general.copy_to_clipboard`.
 - Save sidecar only when the doc has shapes; Save As writes an extra copy, history copy stays.
+- Record is one command (Dec 2026): every recording is captured as MP4 at the video frame
+  rate, and the Trim window's Save MP4 / Save GIF pick the format (a GIF is made from the MP4
+  with GIF Frame Rate and GIF Maximum Width). The format saved last is kept in
+  `recording.last_format` (MP4 at first): it is the primary button and what Enter saves.
 - Closing the Trim window (X or Esc) asks "Save This Recording?": Save Untrimmed exports the
-  whole recording in the format it was started for (MP4 or GIF) into History with the usual
-  toast, Discard goes through the Discard confirm, Keep Editing returns. If the window ever
-  goes away without a choice, the shell still saves it untrimmed in that format (safety net).
+  whole recording in the format saved last into History with the usual toast, Discard goes
+  through the Discard confirm, Keep Editing returns. If the window ever goes away without a
+  choice, the shell still saves it untrimmed in that format (safety net).
   Discard (TrimDone with neither format, or RecordCancel while trimming) deletes the raw file.
 - Window and full-screen captures open the editor only with
   `capture.open_editor_after_capture`; otherwise they finish at once as
@@ -116,7 +120,7 @@ Files: `crates/app/src/{main,shell,cli,tray,hotkeys,update,theme,state}.rs`, new
 5. Save As dialog opens, remembers folder, format follows extension.
 6. Pin and Copy text (OCR) actions; OCR region copies text.
 7. Scrolling capture on a browser page: HUD updates, Stop/Cancel work, result opens in editor.
-8. Record MP4: countdown, frame, HUD toggles, pause/resume, stop, trim, Save MP4/GIF; closing
+8. Record: countdown, frame, HUD toggles, pause/resume, stop, trim, Save MP4/GIF; closing
    the trim window asks (Save Untrimmed / Discard / Keep Editing); Discard deletes.
 9. History: OCR indexing progresses, retention removes old items, star keeps them.
 10. `stinkshot full -o a.png`, `window -o b.png`, `ocr --file x.png`, `region` forwarded to the

@@ -21,7 +21,7 @@ const STEP_ACTIONS: [Action; 4] = [
     Action::Region,
     Action::Window,
     Action::Fullscreen,
-    Action::RecordMp4,
+    Action::Record,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

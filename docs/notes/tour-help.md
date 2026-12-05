@@ -3,7 +3,7 @@
 ## Tour (`crates/app/src/tour.rs`)
 
 - Own small window "Welcome to Stinkshot" (560x400, not resizable), four steps: Capture With a
-  Hotkey (region key plus Window / Full Screen / Record MP4 keys from the live config), It Lives
+  Hotkey (region key plus Window / Full Screen / Record keys from the live config), It Lives
   in the Tray, Your Captures Never Leave Your PC, Where Captures Go (the resolved history folder).
 - Skippable at every step (Skip Tour, Esc, close box). Enter / Right go forward, Left goes back.
   The last step has Open Help (Settings > Help) and Done.

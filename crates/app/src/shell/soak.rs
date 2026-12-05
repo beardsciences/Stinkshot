@@ -5,7 +5,8 @@
 //!   stinkshot soak window <hwnd>          window capture of that window (WGC), quick finish
 //!   stinkshot soak scroll <hwnd>          scrolling capture of the window's rect; wheel
 //!                                         notches are posted to that window, no system input
-//!   stinkshot soak record <hwnd> mp4|gif  record the window's rect (countdown per config)
+//!   stinkshot soak record <hwnd> [mp4|gif]  record the window's rect (countdown per config;
+//!                                           the format is picked at save, so the last word is ignored)
 //!   stinkshot soak trim <start_ms> <end_ms>  the Trim window's Save, as MP4 and GIF
 //!   stinkshot soak search <text>          open History (if closed) and search for <text>
 //!
@@ -77,7 +78,7 @@ fn rec_name(rec: &Rec) -> &'static str {
         Rec::Countdown { .. } => "countdown",
         Rec::Starting { .. } => "starting",
         Rec::Active { .. } => "active",
-        Rec::Stopping(_) => "stopping",
+        Rec::Stopping => "stopping",
         Rec::Trim { .. } => "trim",
     }
 }
@@ -142,16 +143,11 @@ impl Shell {
                 if !matches!(self.rec, Rec::Idle) || self.overlay.is_some() {
                     return false;
                 }
-                let purpose = if args.get(2).is_some_and(|a| a == "gif") {
-                    RegionPurpose::RecordGif
-                } else {
-                    RegionPurpose::RecordMp4
-                };
-                self.region_chosen(purpose, rect, Default::default());
+                self.region_chosen(RegionPurpose::Record, rect, Default::default());
                 true
             }
             "record-rect" => {
-                // record-rect <x> <y> <w> <h> mp4|gif: an exact screen rect (physical px),
+                // record-rect <x> <y> <w> <h> [mp4|gif]: an exact screen rect (physical px),
                 // as if dragged, for sizes no test window can have.
                 let n = |i: usize| args.get(i).and_then(|v| v.parse::<i32>().ok());
                 let (Some(x), Some(y), Some(w), Some(h)) = (n(1), n(2), n(3), n(4)) else {
@@ -160,12 +156,11 @@ impl Shell {
                 if !matches!(self.rec, Rec::Idle) || self.overlay.is_some() {
                     return false;
                 }
-                let purpose = if args.get(5).is_some_and(|a| a == "gif") {
-                    RegionPurpose::RecordGif
-                } else {
-                    RegionPurpose::RecordMp4
-                };
-                self.region_chosen(purpose, PxRect::new(x, y, w, h), Default::default());
+                self.region_chosen(
+                    RegionPurpose::Record,
+                    PxRect::new(x, y, w, h),
+                    Default::default(),
+                );
                 true
             }
             "trim" => {

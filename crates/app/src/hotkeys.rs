@@ -32,8 +32,17 @@ use crate::actions::Action;
 use crate::l10n::tr;
 use crate::state::Command;
 
-fn bindings(cfg: &stinkshot_core::config::Hotkeys) -> [(Action, &str); Action::ALL.len()] {
-    Action::ALL.map(|a| (a, a.hotkey(cfg).as_str()))
+/// Every action's hotkey, then the second Record hotkey (`record_alt`, carried over from a
+/// custom Record GIF hotkey) when there is one.
+fn bindings(cfg: &stinkshot_core::config::Hotkeys) -> Vec<(Action, &str)> {
+    let mut v: Vec<(Action, &str)> = Action::ALL
+        .iter()
+        .map(|a| (*a, a.hotkey(cfg).as_str()))
+        .collect();
+    if !cfg.record_alt.trim().is_empty() {
+        v.push((Action::Record, cfg.record_alt.as_str()));
+    }
+    v
 }
 
 /// Phrases that identify each hotkey problem in its long text (`ErrorKind::of`). Looked up so
@@ -167,12 +176,12 @@ fn prtsc_routes(cfg: &stinkshot_core::config::Hotkeys) -> [Option<Action>; 8] {
 fn default_snip_action(chord: SnipChord) -> Action {
     match chord {
         SnipChord::Region => Action::Region,
-        SnipChord::Record => Action::RecordMp4,
+        SnipChord::Record => Action::Record,
     }
 }
 
 /// Which action each Snipping Tool chord runs: the action bound to that exact chord in
-/// `cfg`, if any, otherwise the default (Region, Record MP4).
+/// `cfg`, if any, otherwise the default (Region, Record).
 pub fn snip_routes(cfg: &stinkshot_core::config::Hotkeys) -> [(SnipChord, Action); 2] {
     SnipChord::ALL.map(|chord| {
         let bound = bindings(cfg)
@@ -1079,19 +1088,30 @@ mod tests {
             snip_routes(&cfg),
             [
                 (SnipChord::Region, Action::Region),
-                (SnipChord::Record, Action::RecordMp4)
+                (SnipChord::Record, Action::Record)
             ]
         );
         // A Stinkshot action bound to the chord gets it (and is not registered twice).
         cfg.ocr = "Shift+Super+KeyS".into();
-        cfg.record_gif = "Super+Shift+KeyR".into();
+        cfg.scrolling = "Super+Shift+KeyR".into();
         assert_eq!(
             snip_routes(&cfg),
             [
                 (SnipChord::Region, Action::Ocr),
-                (SnipChord::Record, Action::RecordGif)
+                (SnipChord::Record, Action::Scrolling)
             ]
         );
+    }
+
+    #[test]
+    fn second_record_hotkey_is_bound_to_record() {
+        let mut cfg = stinkshot_core::config::Hotkeys::default();
+        let n = bindings(&cfg).len();
+        assert_eq!(n, Action::ALL.len());
+        cfg.record_alt = "Alt+F9".into();
+        let b = bindings(&cfg);
+        assert_eq!(b.len(), n + 1);
+        assert_eq!(b.last(), Some(&(Action::Record, "Alt+F9")));
     }
 
     fn pending(text: &str, action: Action) -> Pending {

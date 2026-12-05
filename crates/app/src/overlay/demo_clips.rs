@@ -778,7 +778,7 @@ fn record_clip(setup: &Gpu, dir: &Path, desktop: &Rgba, mut shared: Shared) {
 
     let mut frame_s = RecordFrame::new(region);
     let summary = crate::l10n::tr!(
-        "shell.hud.mp4",
+        "shell.hud.summary",
         fps = 60,
         audio = crate::l10n::tr!("shell.hud.mic_system")
     );
@@ -1021,7 +1021,7 @@ fn record_clip(setup: &Gpu, dir: &Path, desktop: &Rgba, mut shared: Shared) {
                         "ffmpeg failed for the recording"
                     );
                     let info = stinkshot_record::probe(&source).expect("probe the recording");
-                    let mut tw = TrimWindow::new(source.clone(), info, false);
+                    let mut tw = TrimWindow::new(source.clone(), info);
                     // The filmstrip and preview decode on workers and can take seconds on
                     // a busy PC: the clip waits for them (frames not recorded, pacing
                     // shifted), so the in and out drags happen on a loaded filmstrip.
@@ -1859,7 +1859,7 @@ fn demo_clips() {
                     );
                 }
                 let summary = crate::l10n::tr!(
-                    "shell.hud.mp4",
+                    "shell.hud.summary",
                     fps = 60,
                     audio = crate::l10n::tr!("shell.hud.mic_system")
                 );

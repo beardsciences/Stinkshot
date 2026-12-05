@@ -1,7 +1,8 @@
 //! Command line. `stinkshot` with no args starts the tray app.
 //!
 //!   stinkshot [--tray]                      start (tray only, no window)
-//!   stinkshot region|window|full|scroll|ocr|repeat|text|record|gif
+//!   stinkshot region|window|full|scroll|ocr|repeat|text|record
+//!   stinkshot gif                           old name of record (MP4 or GIF is picked when saving)
 //!   stinkshot region --delay N              wait N seconds (1-30), then select a region
 //!   stinkshot text --paragraph              capture the selected text's paragraphs
 //!                                           trigger in the running instance (starts it if needed)
@@ -114,10 +115,9 @@ enum Sub {
     },
     /// Pick a color anywhere on screen and copy it (hex, RGB or HSL).
     PickColor,
-    /// Record the screen as MP4. Run again to stop.
+    /// Record the screen; save as MP4 or GIF after. Run again to stop.
+    #[command(alias = "gif")]
     Record,
-    /// Record the screen as GIF. Run again to stop.
-    Gif,
     /// Open the history window.
     History,
     /// Open the settings window.
@@ -156,8 +156,7 @@ fn command_of(sub: &Sub) -> Command {
             paragraph: *paragraph,
         },
         Sub::PickColor => Command::PickColor,
-        Sub::Record => Command::RecordMp4,
-        Sub::Gif => Command::RecordGif,
+        Sub::Record => Command::Record,
         Sub::History => Command::OpenHistory,
         Sub::Settings { page } => match page
             .as_deref()
@@ -426,11 +425,11 @@ mod tests {
         ));
         assert!(matches!(
             command_from_args(&args(&["record"])),
-            Some(Command::RecordMp4)
+            Some(Command::Record)
         ));
         assert!(matches!(
             command_from_args(&args(&["gif"])),
-            Some(Command::RecordGif)
+            Some(Command::Record)
         ));
         assert!(matches!(
             command_from_args(&args(&["history"])),

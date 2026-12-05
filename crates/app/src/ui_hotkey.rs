@@ -590,8 +590,7 @@ mod tests {
             &d.scrolling,
             &d.ocr,
             &d.repeat_last_region,
-            &d.record_mp4,
-            &d.record_gif,
+            &d.record,
         ] {
             assert!(HotKey::try_from(s.as_str()).is_ok());
             assert_ne!(display(s), "Not Set");

@@ -44,10 +44,10 @@ Editor
 
 Recording
 
-- MP4 at 30, 60 or 120 FPS with hardware H.264 where available and AAC audio, or size-optimized
-  GIF.
+- One Record command: trim, then save as MP4 (30, 60 or 120 FPS, hardware H.264 where
+  available, AAC audio) or size-optimized GIF.
 - System audio and microphone, pause and resume, click and key visualizer, webcam bubble, 3-2-1
-  countdown, trim before saving.
+  countdown.
 
 History and App
 
@@ -103,15 +103,14 @@ These are the defaults. All can be changed in Settings.
 | Repeat Last Region | Shift+Print Screen |
 | Scrolling | Ctrl+Alt+S |
 | Copy Text (OCR) | Ctrl+Alt+T |
-| Record MP4 | Ctrl+Alt+R |
-| Record GIF | Ctrl+Alt+G |
+| Record | Ctrl+Alt+R |
 
 Take Over Print Screen is a setting. Turning it off gives the key back to Windows.
 
 ### Replace Snipping Tool
 
 Off by default, in Settings > Hotkeys. Win+Shift+S opens region capture, Win+Shift+R starts
-Record MP4 and Print Screen opens Stinkshot. Only those key presses are intercepted. Turning it off or
+Record and Print Screen opens Stinkshot. Only those key presses are intercepted. Turning it off or
 quitting Stinkshot gives the shortcuts back to Snipping Tool and restores the Take Over
 Print Screen setting. The Snip tile in Quick Settings, the pen button and `ms-screenclip:` links
 still open Snipping Tool. Windows has no supported way to redirect them.
@@ -132,7 +131,6 @@ stinkshot repeat
 stinkshot text [--paragraph]
 stinkshot pick-color
 stinkshot record
-stinkshot gif
 stinkshot history
 stinkshot settings [--page NAME]
 stinkshot update
@@ -148,7 +146,8 @@ stinkshot --version
 - `text` captures the text selected in the focused app. `--paragraph` grows the selection to
   whole paragraphs first.
 - `pick-color` picks a color anywhere on screen and copies it.
-- `record` and `gif` toggle: run again to stop.
+- `record` toggles: run again to stop. MP4 or GIF is picked in the Trim window. `gif` still
+  works as another name for it.
 - `diagnostics` saves a text file for bug reports to the Desktop: version, Windows, GPUs,
   displays, settings and the log. No images or window titles; nothing is sent anywhere.
 - `settings --page NAME` opens Settings on a page: general, hotkeys, capture, editor,

@@ -39,6 +39,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.hotkeys.chord_record" => "Grabación (Herramienta Recortes)",
         "settings.hotkeys.snipping_tool" => "Herramienta Recortes",
         "settings.hotkeys.also_used" => "También lo usa: {list}.",
+        "settings.hotkeys.record_alt" => "También {key}.",
         "settings.hotkeys.press_keys" => "Presiona las teclas\u{2026}",
         "settings.hotkeys.check_again" => "Comprobar de nuevo",
         "settings.hotkeys.still_in_use" => "Sigue en uso.",
@@ -390,8 +391,8 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.help.f.beautify.desc" => "Enmarca una captura con margen y fondo.",
         "settings.help.f.pin" => "Fijar",
         "settings.help.f.pin.desc" => "Mantiene una captura encima de las demás ventanas.",
-        "settings.help.f.record" => "Grabar MP4 o GIF",
-        "settings.help.f.record.desc" => "Video codificado por hardware. Recorta antes de guardar.",
+        "settings.help.f.record" => "Grabar",
+        "settings.help.f.record.desc" => "Recorta y guarda como MP4 o GIF.",
         "settings.help.f.history" => "Historial",
         "settings.help.f.history.desc" => {
             "Todas las capturas, con búsqueda. Ctrl+H desde la configuración."

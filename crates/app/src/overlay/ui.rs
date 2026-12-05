@@ -30,18 +30,16 @@ pub enum CaptureMode {
     FullScreen,
     Scrolling,
     Record,
-    Gif,
     CopyText,
 }
 
 impl CaptureMode {
-    pub const ALL: [CaptureMode; 7] = [
+    pub const ALL: [CaptureMode; 6] = [
         CaptureMode::Region,
         CaptureMode::Window,
         CaptureMode::FullScreen,
         CaptureMode::Scrolling,
         CaptureMode::Record,
-        CaptureMode::Gif,
         CaptureMode::CopyText,
     ];
 
@@ -52,7 +50,6 @@ impl CaptureMode {
             CaptureMode::FullScreen => tr!("overlay.mode.fullscreen"),
             CaptureMode::Scrolling => tr!("overlay.mode.scrolling"),
             CaptureMode::Record => tr!("overlay.mode.record"),
-            CaptureMode::Gif => tr!("overlay.mode.gif"),
             CaptureMode::CopyText => tr!("overlay.mode.copy_text"),
         }
     }
@@ -65,7 +62,6 @@ impl CaptureMode {
             CaptureMode::FullScreen => tr!("overlay.mode.tip.fullscreen"),
             CaptureMode::Scrolling => tr!("overlay.mode.tip.scrolling"),
             CaptureMode::Record => tr!("overlay.mode.tip.record"),
-            CaptureMode::Gif => tr!("overlay.mode.tip.gif"),
             CaptureMode::CopyText => tr!("overlay.mode.tip.copy_text"),
         }
     }
@@ -77,8 +73,7 @@ impl CaptureMode {
             CaptureMode::Window => &h.window,
             CaptureMode::FullScreen => &h.fullscreen,
             CaptureMode::Scrolling => &h.scrolling,
-            CaptureMode::Record => &h.record_mp4,
-            CaptureMode::Gif => &h.record_gif,
+            CaptureMode::Record => &h.record,
             CaptureMode::CopyText => &h.ocr,
         }
     }
@@ -598,7 +593,7 @@ pub fn more_popup(
         (
             Icon::Record,
             tr!("overlay.action.record_area"),
-            RegionPurpose::RecordMp4,
+            RegionPurpose::Record,
         ),
     ];
     let font = FontId::proportional(13.0);

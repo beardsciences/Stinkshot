@@ -421,7 +421,7 @@ mod tests {
     #[test]
     fn menu_ids_map_to_their_actions() {
         let tray_ids = [
-            "region", "window", "full", "scroll", "ocr", "repeat", "rec_mp4",
+            "region", "window", "full", "scroll", "ocr", "repeat", "record",
         ];
         for id in tray_ids {
             assert!(Action::from_id(id).is_some(), "{id}");
@@ -437,8 +437,8 @@ mod tests {
             .iter()
             .filter(|a| a.is_capture() && !a.in_more_menu())
             .collect();
-        // Five capture modes and the two recordings stay at the top level.
-        assert_eq!(top.len(), 7, "{top:?}");
+        // Five capture modes and Record stay at the top level.
+        assert_eq!(top.len(), 6, "{top:?}");
         assert!(!Action::Region.in_more_menu());
         assert!(Action::PickColor.in_more_menu());
         assert!(

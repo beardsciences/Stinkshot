@@ -20,14 +20,13 @@ pub enum Action {
     SelectedText,
     SelectedParagraph,
     PickColor,
-    RecordMp4,
-    RecordGif,
+    Record,
     OpenHistory,
 }
 
 impl Action {
     /// Menu / Settings order.
-    pub const ALL: [Action; 13] = [
+    pub const ALL: [Action; 12] = [
         Action::Region,
         Action::Window,
         Action::Fullscreen,
@@ -38,8 +37,7 @@ impl Action {
         Action::SelectedText,
         Action::SelectedParagraph,
         Action::PickColor,
-        Action::RecordMp4,
-        Action::RecordGif,
+        Action::Record,
         Action::OpenHistory,
     ];
 
@@ -56,8 +54,7 @@ impl Action {
             Action::SelectedText => tr!("shell.action.selected_text"),
             Action::SelectedParagraph => tr!("shell.action.selected_paragraph"),
             Action::PickColor => tr!("shell.action.pick_color"),
-            Action::RecordMp4 => tr!("shell.action.record_mp4"),
-            Action::RecordGif => tr!("shell.action.record_gif"),
+            Action::Record => tr!("shell.action.record"),
             Action::OpenHistory => tr!("shell.action.open_history"),
         }
     }
@@ -75,8 +72,7 @@ impl Action {
             Action::SelectedText => tr!("shell.action.selected_text.desc"),
             Action::SelectedParagraph => tr!("shell.action.selected_paragraph.desc"),
             Action::PickColor => tr!("shell.action.pick_color.desc"),
-            Action::RecordMp4 => tr!("shell.action.record_mp4.desc"),
-            Action::RecordGif => tr!("shell.action.record_gif.desc"),
+            Action::Record => tr!("shell.action.record.desc"),
             Action::OpenHistory => tr!("shell.action.open_history.desc"),
         }
     }
@@ -94,8 +90,7 @@ impl Action {
             Action::SelectedText => "selected_text",
             Action::SelectedParagraph => "selected_paragraph",
             Action::PickColor => "pick_color",
-            Action::RecordMp4 => "rec_mp4",
-            Action::RecordGif => "rec_gif",
+            Action::Record => "record",
             Action::OpenHistory => "open_history",
         }
     }
@@ -123,7 +118,7 @@ impl Action {
     }
 
     pub fn is_recording(self) -> bool {
-        matches!(self, Action::RecordMp4 | Action::RecordGif)
+        self == Action::Record
     }
 
     pub fn command(self) -> Command {
@@ -138,8 +133,7 @@ impl Action {
             Action::SelectedText => Command::CaptureSelectedText { paragraph: false },
             Action::SelectedParagraph => Command::CaptureSelectedText { paragraph: true },
             Action::PickColor => Command::PickColor,
-            Action::RecordMp4 => Command::RecordMp4,
-            Action::RecordGif => Command::RecordGif,
+            Action::Record => Command::Record,
             Action::OpenHistory => Command::OpenHistory,
         }
     }
@@ -156,8 +150,7 @@ impl Action {
             Action::SelectedText => &h.selected_text,
             Action::SelectedParagraph => &h.selected_paragraph,
             Action::PickColor => &h.pick_color,
-            Action::RecordMp4 => &h.record_mp4,
-            Action::RecordGif => &h.record_gif,
+            Action::Record => &h.record,
             Action::OpenHistory => &h.open_history,
         }
     }
@@ -174,8 +167,7 @@ impl Action {
             Action::SelectedText => &mut h.selected_text,
             Action::SelectedParagraph => &mut h.selected_paragraph,
             Action::PickColor => &mut h.pick_color,
-            Action::RecordMp4 => &mut h.record_mp4,
-            Action::RecordGif => &mut h.record_gif,
+            Action::Record => &mut h.record,
             Action::OpenHistory => &mut h.open_history,
         }
     }

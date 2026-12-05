@@ -17,8 +17,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.action.selected_text" => "Capturar el texto seleccionado",
         "shell.action.selected_paragraph" => "Capturar el párrafo seleccionado",
         "shell.action.pick_color" => "Tomar color",
-        "shell.action.record_mp4" => "Grabar MP4",
-        "shell.action.record_gif" => "Grabar GIF",
+        "shell.action.record" => "Grabar",
         "shell.action.open_history" => "Abrir el historial",
         "shell.action.region.desc" => "Congela la pantalla y arrastra una región.",
         "shell.action.window.desc" => "Captura la ventana activa con sus esquinas redondeadas.",
@@ -40,11 +39,8 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.action.pick_color.desc" => {
             "Haz clic en cualquier píxel para copiar su color en hex, RGB o HSL."
         }
-        "shell.action.record_mp4.desc" => {
-            "Selecciona una región y graba con codificación por hardware."
-        }
-        "shell.action.record_gif.desc" => {
-            "Selecciona una región y graba un GIF de tamaño optimizado."
+        "shell.action.record.desc" => {
+            "Selecciona una región y graba. Después guárdala como MP4 o GIF."
         }
         "shell.action.open_history.desc" => "Abre la ventana del historial.",
         "shell.error.disk_full" => "El disco está lleno. Libera espacio y vuelve a intentarlo.",
@@ -252,8 +248,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.welcome.key" => {
             "Presiona {key} para capturar una región o usa el icono de la bandeja. Abre Stinkshot otra vez para ver el historial."
         }
-        "shell.hud.gif" => "GIF · {fps} FPS · Hasta {w} px de ancho · Sin audio",
-        "shell.hud.mp4" => "MP4 · {fps} FPS · {audio}",
+        "shell.hud.summary" => "{fps} FPS · {audio}",
         "shell.record.needs_hw" => "{fps} FPS requiere codificación por hardware.",
         "shell.saved.as" => "Se guardó {name}",
         "shell.update.available" => "Stinkshot {tag} está disponible",
