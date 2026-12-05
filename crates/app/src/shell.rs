@@ -757,7 +757,15 @@ struct HwndState {
     icon: Option<(stinkshot_platform::Hwnd, u32)>,
     /// UI Automation provider for screen readers (`a11y.rs`).
     a11y: Option<crate::a11y::Attached>,
+    /// Shown but still cloaked, with the frames presented on it since
+    /// (`Surface::reveal_when_painted`).
+    reveal: Option<(stinkshot_platform::Hwnd, u8)>,
 }
+
+/// Frames presented on a cloaked window before it is uncloaked. The overlay measured a
+/// white frame in 3 of 6 opens when uncloaked after the first present, none in 16 after
+/// the second (overlay `prepare_window`).
+const REVEAL_AFTER_PRESENTS: u8 = 2;
 
 /// Region After Delay: wait between closing the countdown and freezing the screen, so
 /// the countdown window is gone even when Hide Stinkshot From Captures is off.
@@ -857,46 +865,112 @@ fn drive(
 ) -> SurfaceStatus {
     let title = surf.title();
     let id = egui::ViewportId::from_hash_of(&title);
-    let builder = surf
+    // Created hidden and shown cloaked by `adopt` (see `Surface::reveal_when_painted`).
+    // Only where the window can be found by title: otherwise it would never be shown.
+    let reveal = surf.reveal_when_painted() && window_util::SUPPORTED;
+    let mut builder = surf
         .viewport_builder(shared)
         .with_title(title.clone())
         .with_icon(crate::app_icon::window_icon());
+    if reveal {
+        // The same every frame, so egui never sends a Visible command of its own.
+        builder = builder.with_visible(false);
+    }
     let mut status = ctx.show_viewport_immediate(id, builder.clone(), |ctx, _class| {
+        // The (hidden) window exists before the first frame's UI runs: style and show it
+        // cloaked now, so this frame is the first one presented on it.
+        if reveal {
+            adopt(ctx, id, &title, surf, shared, st, focus, true);
+        }
         show_surface(ctx, surf, shared)
     });
     // The frame is presented by now (immediate viewports paint inside the call).
     surf.after_paint();
+    reveal_tick(&title, st);
     if let Some((hwnd, dpi)) = &mut st.icon {
         crate::app_icon::refresh_native(*hwnd, dpi);
     }
-    if !st.created && st.tries < 90 {
-        st.tries += 1;
-        match sysutil::find_own_window(&title) {
-            Some(hwnd) => {
-                timing::point(format_args!(
-                    "{title}: window created ({} frames)",
-                    st.tries
-                ));
-                st.created = true;
-                st.icon = Some((hwnd, crate::app_icon::apply_native(hwnd)));
-                st.a11y = crate::a11y::attach(ctx, id, hwnd);
-                surf.on_created(hwnd, shared);
-                if focus {
-                    window_util::force_foreground(hwnd);
-                }
-            }
-            None => ctx.request_repaint(),
-        }
-    }
+    adopt(ctx, id, &title, surf, shared, st, focus, reveal);
     let mut extra = 0;
-    while status == SurfaceStatus::Open && extra < 3 && surf.wants_frame_now() {
+    while status == SurfaceStatus::Open
+        && extra < 3
+        && (surf.wants_frame_now() || st.reveal.is_some())
+    {
         extra += 1;
         status = ctx.show_viewport_immediate(id, builder.clone(), |ctx, _class| {
             show_surface(ctx, surf, shared)
         });
         surf.after_paint();
+        reveal_tick(&title, st);
+    }
+    if st.reveal.is_some() {
+        ctx.request_repaint();
     }
     status
+}
+
+/// Find the surface's window by title (once) and hand it to `on_created`. With `reveal`
+/// the window was created hidden: it is styled while still hidden (so the tool-window
+/// restyle does not hide and re-show it), then shown cloaked; `reveal_tick` uncloaks it.
+#[allow(clippy::too_many_arguments)]
+fn adopt(
+    ctx: &egui::Context,
+    id: egui::ViewportId,
+    title: &str,
+    surf: &mut dyn Surface,
+    shared: &Shared,
+    st: &mut HwndState,
+    focus: bool,
+    reveal: bool,
+) {
+    if st.created || st.tries >= 90 {
+        return;
+    }
+    st.tries += 1;
+    let Some(hwnd) = sysutil::find_own_window(title) else {
+        if st.tries >= 90 && reveal {
+            // Never found: show it plainly rather than never.
+            log::warn!("{title}: window not found; shown without waiting for a frame");
+            ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Visible(true));
+        }
+        ctx.request_repaint();
+        return;
+    };
+    timing::point(format_args!(
+        "{title}: window created ({} frames)",
+        st.tries
+    ));
+    st.created = true;
+    st.icon = Some((hwnd, crate::app_icon::apply_native(hwnd)));
+    st.a11y = crate::a11y::attach(ctx, id, hwnd);
+    surf.on_created(hwnd, shared);
+    if reveal {
+        sysutil::set_cloaked(hwnd, true);
+        sysutil::show_window_no_activate(hwnd);
+        st.reveal = Some((hwnd, 0));
+    }
+    if focus {
+        window_util::force_foreground(hwnd);
+    }
+}
+
+/// After each present: uncloak a revealing window once `REVEAL_AFTER_PRESENTS` frames are
+/// on it.
+fn reveal_tick(title: &str, st: &mut HwndState) {
+    let Some((hwnd, presented)) = &mut st.reveal else {
+        return;
+    };
+    *presented += 1;
+    if *presented < REVEAL_AFTER_PRESENTS {
+        return;
+    }
+    let (hwnd, presented) = (*hwnd, *presented);
+    st.reveal = None;
+    sysutil::set_cloaked(hwnd, false);
+    log::info!(
+        "{title}: shown after {presented} frames; window alpha: {}",
+        crate::gpu::window_alpha_summary()
+    );
 }
 
 /// Returns true if the surface closed this frame.
@@ -1281,6 +1355,7 @@ impl Shell {
         };
         if let Some(rs) = cc.wgpu_render_state.as_ref() {
             crate::gpu::install_handlers(&rs.device);
+            crate::gpu::note_render_state(&rs.instance, &rs.adapter);
             shell.test_gpu_loss =
                 crate::gpu::test_loss_plan(&rs.device).map(|n| (rs.device.clone(), n));
         }

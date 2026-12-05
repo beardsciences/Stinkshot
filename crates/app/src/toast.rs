@@ -364,6 +364,10 @@ impl Surface for Toast {
         format!("StinkShot.Toast.{}", self.id)
     }
 
+    fn reveal_when_painted(&self) -> bool {
+        true
+    }
+
     fn viewport_builder(&self, _shared: &Shared) -> egui::ViewportBuilder {
         let s = self.area.scale;
         let size = logical_size(&self.kind);

@@ -287,4 +287,13 @@ pub trait Surface {
     fn wants_frame_now(&self) -> bool {
         false
     }
+    /// Create the window hidden and put it on screen only once frames are on it: the shell
+    /// styles it while hidden, shows it cloaked and uncloaks it after the second present.
+    /// A window shown before that is composited as a white box until DWM picks up a
+    /// present, for a frame or two, and longer on slower GPUs (seen as a white square
+    /// behind the recording countdown on Radeon integrated graphics). For windows that do
+    /// not take focus when they appear: transparent ones and HUDs.
+    fn reveal_when_painted(&self) -> bool {
+        false
+    }
 }

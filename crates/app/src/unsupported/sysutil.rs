@@ -55,4 +55,12 @@ pub fn exclude_from_error_reporting() {}
 pub fn show_window(_hwnd: stinkshot_platform::Hwnd) {}
 
 /// Does nothing yet.
+pub fn show_window_no_activate(_hwnd: stinkshot_platform::Hwnd) {}
+
+/// Not known yet: false.
+pub fn on_screen(_hwnd: stinkshot_platform::Hwnd) -> bool {
+    false
+}
+
+/// Does nothing yet.
 pub fn set_cloaked(_hwnd: stinkshot_platform::Hwnd, _cloaked: bool) {}
