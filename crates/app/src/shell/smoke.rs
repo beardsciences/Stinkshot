@@ -6,6 +6,11 @@
 //! Settings window it closes and exits 0. Any failure, panic or a run longer than `TIMEOUT`
 //! exits 1 with a message on stderr.
 //!
+//! On Windows it then shows a recording countdown (top left of the primary monitor, about a
+//! second) the way the shell drives it, and fails if the window was on screen (visible and
+//! not cloaked) before `REVEAL_AFTER_PRESENTS` frames were presented on it, or never came
+//! on screen (`Surface::reveal_when_painted`). Nothing is captured or recorded.
+//!
 //! Left out on purpose: the single-instance lock, IPC, tray, hotkeys, PrintScreen takeover,
 //! autostart, capture warm-up and background workers. They talk to the desktop or to another
 //! instance, and on Windows they would collide with an installed copy.
@@ -20,13 +25,15 @@ use stinkshot_core::config::Config;
 use stinkshot_core::fonts::Fonts;
 use stinkshot_history::History;
 
-use super::{accent_color, resolve_theme, root_viewport, show_surface};
+use super::{HwndState, accent_color, resolve_theme, root_viewport, show_surface};
 use crate::settings_ui::SettingsWindow;
 use crate::state::{Shared, Surface, SurfaceStatus};
 use crate::{logger, sysutil, theme};
 
 /// Frames the Settings window must paint, with its native window up, before the test passes.
 const FRAMES: u32 = 5;
+/// Shell passes the countdown is driven for (Windows).
+const COUNTDOWN_PASSES: u32 = 30;
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Run the smoke test and exit the process.
@@ -129,14 +136,19 @@ fn start() -> anyhow::Result<u32> {
                 .as_ref()
                 .ok_or("eframe started without a wgpu renderer")?;
             crate::gpu::install_handlers(&rs.device);
+            crate::gpu::note_render_state(&rs.instance, &rs.adapter);
             let info = rs.adapter.get_info();
             eprintln!("smoke: adapter {} ({:?})", info.name, info.backend);
+            eprintln!("smoke: {}", crate::gpu::window_alpha_summary());
             theme::install(&cc.egui_ctx, &shared.fonts, dark, accent_color(accent));
+            // `shell::drive` attaches screen-reader support to the countdown's window.
+            crate::a11y::install(&cc.egui_ctx);
             let settings = SettingsWindow::new(&shared);
             Ok(Box::new(Smoke {
                 shared,
                 settings,
                 frames: seen,
+                countdown: None,
             }))
         }),
     )
@@ -154,6 +166,106 @@ struct Smoke {
     shared: Shared,
     settings: SettingsWindow,
     frames: Arc<AtomicU32>,
+    /// The countdown phase (Windows): the probe, its shell state and the passes so far.
+    countdown: Option<(RevealProbe, HwndState, u32)>,
+}
+
+/// Wraps the countdown and watches its window: whether it was on screen before enough
+/// frames were presented on it.
+struct RevealProbe {
+    inner: crate::record_ui::Countdown,
+    hwnd: Option<stinkshot_platform::Hwnd>,
+    presented: u32,
+    /// Frames presented when the window was first seen on screen too early.
+    early: Option<u32>,
+    /// Frames presented when the window was first seen on screen.
+    shown_at: Option<u32>,
+}
+
+impl RevealProbe {
+    fn watch(&mut self) {
+        if self.hwnd.is_none() {
+            self.hwnd = sysutil::find_own_window(&self.inner.title());
+        }
+        if let Some(h) = self.hwnd
+            && sysutil::on_screen(h)
+        {
+            if self.presented < u32::from(super::REVEAL_AFTER_PRESENTS) {
+                self.early.get_or_insert(self.presented);
+            }
+            self.shown_at.get_or_insert(self.presented);
+        }
+    }
+}
+
+impl Surface for RevealProbe {
+    fn title(&self) -> String {
+        self.inner.title()
+    }
+    fn viewport_builder(&self, shared: &Shared) -> egui::ViewportBuilder {
+        self.inner.viewport_builder(shared)
+    }
+    fn show(&mut self, ctx: &egui::Context, shared: &mut Shared) -> SurfaceStatus {
+        // Before this frame is drawn: `presented` frames are on the window so far.
+        self.watch();
+        self.inner.show(ctx, shared)
+    }
+    fn on_created(&mut self, hwnd: stinkshot_platform::Hwnd, shared: &Shared) {
+        self.hwnd = Some(hwnd);
+        self.inner.on_created(hwnd, shared);
+    }
+    fn after_paint(&mut self) {
+        self.presented += 1;
+        self.inner.after_paint();
+    }
+    fn wants_frame_now(&self) -> bool {
+        self.inner.wants_frame_now()
+    }
+    fn reveal_when_painted(&self) -> bool {
+        self.inner.reveal_when_painted()
+    }
+}
+
+impl Smoke {
+    /// One shell pass of the countdown phase; true when it is over and passed.
+    fn countdown_pass(&mut self, ctx: &egui::Context) -> bool {
+        let (probe, st, passes) = self.countdown.get_or_insert_with(|| {
+            let region = stinkshot_core::PxRect::new(0, 0, 400, 300);
+            let probe = RevealProbe {
+                inner: crate::record_ui::Countdown::new(60, region),
+                hwnd: None,
+                presented: 0,
+                early: None,
+                shown_at: None,
+            };
+            (probe, HwndState::default(), 0)
+        });
+        if *passes >= COUNTDOWN_PASSES {
+            // Already checked; eframe is closing.
+            return true;
+        }
+        *passes += 1;
+        if super::drive(ctx, &mut self.shared, probe, st, false) == SurfaceStatus::Close {
+            fail("the countdown closed itself");
+        }
+        self.shared.outbox.clear();
+        if *passes < COUNTDOWN_PASSES {
+            return false;
+        }
+        if let Some(n) = probe.early {
+            fail(&format!(
+                "the countdown window was on screen after {n} presented frames"
+            ));
+        }
+        match probe.shown_at {
+            Some(n) => eprintln!(
+                "smoke: countdown on screen after {n} presented frames ({} in all)",
+                probe.presented
+            ),
+            None => fail("the countdown window never came on screen"),
+        }
+        true
+    }
 }
 
 impl eframe::App for Smoke {
@@ -188,12 +300,19 @@ impl eframe::App for Smoke {
             (SurfaceStatus::Close, _) => fail("the Settings window closed itself"),
             (SurfaceStatus::Open, true) => {
                 let n = self.frames.fetch_add(1, Ordering::SeqCst) + 1;
-                if n >= FRAMES {
+                if n >= FRAMES && !cfg!(windows) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     return;
                 }
             }
             (SurfaceStatus::Open, false) => {}
+        }
+        if cfg!(windows)
+            && self.frames.load(Ordering::SeqCst) >= FRAMES
+            && self.countdown_pass(&ctx)
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
         }
         ctx.request_repaint();
     }

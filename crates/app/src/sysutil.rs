@@ -236,6 +236,35 @@ pub fn show_window(hwnd: stinkshot_platform::Hwnd) {
     let _ = unsafe { ShowWindow(HWND(hwnd as *mut core::ffi::c_void), SW_SHOW) };
 }
 
+/// Show a window that was created hidden, without activating it.
+pub fn show_window_no_activate(hwnd: stinkshot_platform::Hwnd) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNA, ShowWindow};
+    // SAFETY: plain window-management call on a window of this process.
+    let _ = unsafe { ShowWindow(HWND(hwnd as *mut core::ffi::c_void), SW_SHOWNA) };
+}
+
+/// Whether DWM would composite the window now: visible and not cloaked.
+pub fn on_screen(hwnd: stinkshot_platform::Hwnd) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    let w = HWND(hwnd as *mut core::ffi::c_void);
+    let mut cloaked = 0u32;
+    // SAFETY: the pointer and size describe a live u32, which DWMWA_CLOAKED fills.
+    let r = unsafe {
+        DwmGetWindowAttribute(
+            w,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        )
+    };
+    // SAFETY: plain query.
+    let visible = unsafe { IsWindowVisible(w) }.as_bool();
+    visible && (r.is_err() || cloaked == 0)
+}
+
 /// DWM cloak: a cloaked window is shown (it gets frames and can take focus) but is not
 /// composited on screen.
 pub fn set_cloaked(hwnd: stinkshot_platform::Hwnd, cloaked: bool) {

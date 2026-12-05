@@ -83,6 +83,27 @@ fn shoot(
     surface: &mut dyn Surface,
     out: &Path,
 ) {
+    let dark = wgpu::Color {
+        r: 0.11,
+        g: 0.11,
+        b: 0.12,
+        a: 1.0,
+    };
+    render(gpu, shared, size, secs, script, surface, dark)
+        .save(out)
+        .expect("save shot");
+}
+
+/// Runs `surface` like `shoot` and returns the last frame drawn over `clear`.
+fn render(
+    gpu: &Gpu,
+    shared: &mut Shared,
+    size: Vec2,
+    secs: f32,
+    script: &dyn Fn(usize) -> Frame,
+    surface: &mut dyn Surface,
+    clear: wgpu::Color,
+) -> image::RgbaImage {
     let ctx = Context::default();
     let a = shared.accent;
     theme::install(
@@ -146,12 +167,7 @@ fn shoot(
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.11,
-                            g: 0.11,
-                            b: 0.12,
-                            a: 1.0,
-                        }),
+                        load: wgpu::LoadOp::Clear(clear),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -201,7 +217,7 @@ fn shoot(
         let src = &data[(y * row) as usize..(y * row + w * 4) as usize];
         img.as_mut()[(y * w * 4) as usize..((y + 1) * w * 4) as usize].copy_from_slice(src);
     }
-    img.save(out).expect("save shot");
+    img
 }
 
 /// A scratch History with a few captures and their recognized text.
@@ -501,4 +517,83 @@ fn surface_shots() {
         );
     }
     crate::l10n::apply("en");
+}
+
+/// The countdown window as the compositor gets it (cleared to transparent, like the shell's
+/// `clear_color`): nothing but the logo, the digit and the hint may cover the screen. Checks
+/// the first frame (the plain disc or a preview while the logo frames load) and a late one,
+/// and the opaque fallback, which must fill the disc the window is cut to. Saves the frames
+/// to `STINKSHOT_SHOTS_DIR` when set.
+///
+/// `cargo test -p stinkshot countdown_window_alpha -- --ignored --nocapture`
+#[test]
+#[ignore = "needs a GPU; see the module docs"]
+fn countdown_window_alpha() {
+    let setup = crate::gpu::start()
+        .and_then(|h| h.join().ok().flatten())
+        .expect("no wgpu device");
+    let gpu = Gpu {
+        dev: setup.device.clone(),
+        queue: setup.queue.clone(),
+    };
+    let dir = std::env::temp_dir().join(format!("stinkshot-countdown-{}", std::process::id()));
+    let fonts = Arc::new(Fonts::load_system().unwrap());
+    let history = demo_history(&dir.join("history"));
+    let none = |_: usize| Frame::default();
+    let clear = wgpu::Color::TRANSPARENT;
+    let size = Vec2::splat(220.0);
+    let region = PxRect::new(0, 0, 800, 600);
+    let save = |name: &str, img: &image::RgbaImage| {
+        if let Ok(d) = std::env::var("STINKSHOT_SHOTS_DIR") {
+            let _ = std::fs::create_dir_all(&d);
+            img.save(Path::new(&d).join(format!("{name}.png"))).unwrap();
+        }
+    };
+    for dark in [true, false] {
+        let mut sh = shared(history.clone(), fonts.clone(), dark);
+        for (secs, name) in [(0.0, "first"), (2.5, "late")] {
+            let mut cd = crate::record_ui::Countdown::new(60, region);
+            let img = render(&gpu, &mut sh, size, secs, &none, &mut cd, clear);
+            save(&format!("countdown-{name}-dark-{dark}"), &img);
+            let (w, h) = img.dimensions();
+            for (x, y) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1), (w / 2, 2)] {
+                assert_eq!(
+                    img.get_pixel(x, y)[3],
+                    0,
+                    "{name}: corner {x},{y} not clear"
+                );
+            }
+            // Anything drawn lies in the orb's square (100 pt down, `logo_anim::VIEW`
+            // across, a little more for the squash) or the hint at the bottom.
+            let half = crate::logo_anim::VIEW * 0.5 * 1.2 * PPP;
+            let (cx, cy) = (w as f32 / 2.0, 100.0 * PPP);
+            let hint_top = (220.0 - 32.0) * PPP;
+            for (x, y, p) in img.enumerate_pixels() {
+                let (fx, fy) = (x as f32, y as f32);
+                let in_orb = (fx - cx).abs() <= half && (fy - cy).abs() <= half;
+                if in_orb || fy >= hint_top {
+                    continue;
+                }
+                assert!(
+                    p[3] == 0,
+                    "{name}: pixel {x},{y} outside the logo is {:?}",
+                    p.0
+                );
+            }
+        }
+        // Opaque fallback: the disc the window is cut to is fully opaque.
+        let mut cd = crate::record_ui::Countdown::new(60, region).with_opaque(true);
+        let img = render(&gpu, &mut sh, size, 0.3, &none, &mut cd, clear);
+        save(&format!("countdown-opaque-dark-{dark}"), &img);
+        let (w, _) = img.dimensions();
+        let r = crate::record_ui::COUNTDOWN_R * PPP;
+        let (cx, cy) = (w as f32 / 2.0, 100.0 * PPP);
+        for (x, y, p) in img.enumerate_pixels() {
+            let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+            if d < r - 1.5 {
+                assert_eq!(p[3], 255, "opaque disc pixel {x},{y} is {:?}", p.0);
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

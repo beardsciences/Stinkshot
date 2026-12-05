@@ -197,6 +197,36 @@ pub fn set_hollow_region(hwnd: Hwnd, border: i32) {
     }
 }
 
+/// Limit a window to an ellipse inside `ellipse` plus a rounded rectangle (window px,
+/// SetWindowRgn). Outside them the window does not exist, whatever the GPU does with
+/// transparency. Used by the countdown where transparent windows come out opaque.
+pub fn set_shape_region(hwnd: Hwnd, ellipse: PxRect, round: PxRect, radius: i32) {
+    use windows::Win32::Graphics::Gdi::{
+        CombineRgn, CreateEllipticRgn, CreateRoundRectRgn, DeleteObject, RGN_ERROR, RGN_OR,
+        SetWindowRgn,
+    };
+    // SAFETY: the regions are created here; SetWindowRgn takes ownership of `shape` when it
+    // succeeds, and every other handle is deleted below.
+    unsafe {
+        let shape = CreateEllipticRgn(ellipse.x, ellipse.y, ellipse.right(), ellipse.bottom());
+        let pill = CreateRoundRectRgn(
+            round.x,
+            round.y,
+            round.right(),
+            round.bottom(),
+            2 * radius,
+            2 * radius,
+        );
+        let ok = CombineRgn(Some(shape), Some(shape), Some(pill), RGN_OR) != RGN_ERROR
+            && SetWindowRgn(h(hwnd), Some(shape), true) != 0;
+        let _ = DeleteObject(pill.into());
+        if !ok {
+            let _ = DeleteObject(shape.into());
+            log::warn!("set_shape_region failed");
+        }
+    }
+}
+
 fn set_dwm_u32(hwnd: HWND, attr: windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE, v: u32) {
     // SAFETY: pointer/size describe a live u32.
     let r = unsafe {

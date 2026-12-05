@@ -44,6 +44,11 @@ write entries for people who use Stinkshot, not for people who read the diff.
 - Include Mouse Cursor says that the editor uses Movable Cursor instead when that is on.
 - The unused Freeze Screen setting is gone from the settings file (the screen always freezes).
   Old settings files still load.
+- The recording countdown no longer shows a white square around the logo for a moment
+  before it starts, seen on some PCs with AMD integrated graphics. Pins, the recording frame
+  and bar, the scrolling capture bar and notifications also appear only once they are drawn.
+- On PCs whose graphics give windows no transparency, the countdown is a solid disc instead
+  of a box covering the screen. Save Diagnostics now says whether windows are transparent.
 
 ## [0.1.7] - 2026-12-01
 

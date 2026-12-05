@@ -14,7 +14,9 @@
 //!   device further (Nov 7 2026, see app-shell.md).
 //! - **DirectComposition swapchains** (`DxgiFromVisual`). The default HWND swapchain has no
 //!   alpha: pins, the recording frame and the countdown are transparent windows, and the
-//!   recording frame would cover the recorded area with black. Vulkan had alpha here.
+//!   recording frame would cover the recorded area with black. Vulkan had alpha here (not on
+//!   every driver: `note_render_state` logs what the windows get, for Save Diagnostics).
+//!   eframe's fallback device uses the same options.
 //! - **FXC, not "Auto".** Auto loads any `dxcompiler.dll` found on `PATH` (the Vulkan SDK's
 //!   here, 21 MB). egui's one shader compiles fine with the system FXC.
 //! - **Instance flags** (`instance_flags`): no indirect-call validation, unoptimized FXC.
@@ -99,18 +101,29 @@ fn instance_flags(backends: wgpu::Backends) -> wgpu::InstanceFlags {
     flags.with_env()
 }
 
-fn instance(backends: wgpu::Backends) -> wgpu::Instance {
+/// FXC and DirectComposition swapchains unless the environment says otherwise. Both the
+/// pre-created device and eframe's fallback use these: without them the fallback got
+/// HWND swapchains, which have no alpha, so every transparent window became opaque.
+fn backend_options() -> wgpu::BackendOptions {
     let mut backend_options = wgpu::BackendOptions::from_env_or_default();
     if wgpu::Dx12Compiler::from_env().is_none() {
         backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
     }
-    if wgpu::Dx12SwapchainKind::from_env().is_none() {
-        backend_options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
-    }
+    backend_options.dx12.presentation_system = dx12_presentation();
+    backend_options
+}
+
+/// The DX12 presentation system: DirectComposition (`DxgiFromVisual`) unless
+/// `WGPU_DX12_PRESENTATION_SYSTEM` asks for another.
+fn dx12_presentation() -> wgpu::Dx12SwapchainKind {
+    wgpu::Dx12SwapchainKind::from_env().unwrap_or(wgpu::Dx12SwapchainKind::DxgiFromVisual)
+}
+
+fn instance(backends: wgpu::Backends) -> wgpu::Instance {
     wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends,
         flags: instance_flags(backends),
-        backend_options,
+        backend_options: backend_options(),
         memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
         display: None,
     })
@@ -360,6 +373,7 @@ pub fn options(pending: Option<JoinHandle<Option<WgpuSetupExisting>>>) -> WgpuCo
         None => {
             log::warn!("wgpu: pre-created device unavailable; letting eframe pick one");
             let mut setup = WgpuSetupCreateNew::without_display_handle();
+            setup.instance_descriptor.backend_options = backend_options();
             setup.power_preference = power();
             setup.device_descriptor = Arc::new(device_descriptor);
             WgpuSetup::CreateNew(setup)
@@ -371,9 +385,206 @@ pub fn options(pending: Option<JoinHandle<Option<WgpuSetupExisting>>>) -> WgpuCo
     }
 }
 
+// ------------------------------------------------------------------ window transparency
+
+/// How the transparent windows (countdown, recording frame, pins) reach the screen with the
+/// device eframe uses, noted once at start-up by `note_render_state`.
+///
+/// egui-wgpu gives a transparent viewport premultiplied alpha when the surface offers it,
+/// else postmultiplied, else whatever the driver does by default, which is opaque: the
+/// clear color then shows as a solid box. The DX12 DirectComposition swapchain always
+/// offers premultiplied alpha; an HWND swapchain and OpenGL never do; Vulkan depends on the
+/// driver (AMD's Windows driver offers only opaque), so it is probed on a hidden window.
+#[derive(Clone, Debug)]
+struct WindowAlpha {
+    /// None when the surface could not be probed.
+    mode: Option<wgpu::CompositeAlphaMode>,
+    summary: String,
+}
+
+static WINDOW_ALPHA: std::sync::OnceLock<WindowAlpha> = std::sync::OnceLock::new();
+
+/// egui-wgpu 0.37's choice for a transparent viewport among the surface's alpha modes
+/// (`Auto`, its last resort, is opaque on every backend here).
+fn chosen_alpha(supported: &[wgpu::CompositeAlphaMode]) -> wgpu::CompositeAlphaMode {
+    use wgpu::CompositeAlphaMode as M;
+    if supported.contains(&M::PreMultiplied) {
+        M::PreMultiplied
+    } else if supported.contains(&M::PostMultiplied) {
+        M::PostMultiplied
+    } else {
+        M::Opaque
+    }
+}
+
+/// The surface alpha modes a backend offers, and the swapchain path's name. None when they
+/// depend on the driver (`probe_alpha_modes` answers then).
+fn known_alpha_modes(
+    backend: wgpu::Backend,
+    dx12: wgpu::Dx12SwapchainKind,
+) -> (Option<Vec<wgpu::CompositeAlphaMode>>, &'static str) {
+    use wgpu::CompositeAlphaMode as M;
+    match (backend, dx12) {
+        // wgpu-hal 30 `dx12/adapter.rs`: fixed lists, whatever the GPU.
+        (wgpu::Backend::Dx12, wgpu::Dx12SwapchainKind::DxgiFromVisual) => (
+            Some(vec![
+                M::Auto,
+                M::Inherit,
+                M::Opaque,
+                M::PostMultiplied,
+                M::PreMultiplied,
+            ]),
+            "DirectComposition swapchain",
+        ),
+        (wgpu::Backend::Dx12, _) => (Some(vec![M::Opaque]), "HWND swapchain"),
+        (wgpu::Backend::Gl, _) => (Some(vec![M::Opaque]), "OpenGL"),
+        (wgpu::Backend::Vulkan, _) => (None, "Vulkan surface"),
+        _ => (None, "surface"),
+    }
+}
+
+/// The alpha modes of a surface on a hidden 1x1 window of our own, made and destroyed here.
+#[cfg(windows)]
+fn probe_alpha_modes(
+    instance: &wgpu::Instance,
+    adapter: &wgpu::Adapter,
+) -> Option<Vec<wgpu::CompositeAlphaMode>> {
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+    use windows::core::w;
+    // SAFETY: a plain hidden popup of the predefined STATIC class, destroyed below.
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            w!("STATIC"),
+            w!(""),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+    .map_err(|e| log::warn!("window alpha probe window: {e}"))
+    .ok()?;
+    let modes = std::num::NonZeroIsize::new(hwnd.0 as isize).and_then(|h| {
+        let mut handle = wgpu::rwh::Win32WindowHandle::new(h);
+        // Vulkan needs the module handle too.
+        // SAFETY: plain query of this process's own module.
+        handle.hinstance = unsafe { GetModuleHandleW(None) }
+            .ok()
+            .and_then(|m| std::num::NonZeroIsize::new(m.0 as isize));
+        let target = wgpu::SurfaceTargetUnsafe::RawHandle {
+            raw_display_handle: Some(wgpu::rwh::RawDisplayHandle::Windows(
+                wgpu::rwh::WindowsDisplayHandle::new(),
+            )),
+            raw_window_handle: wgpu::rwh::RawWindowHandle::Win32(handle),
+        };
+        // SAFETY: the window outlives the surface, which is dropped at the end of this block.
+        let surface = unsafe { instance.create_surface_unsafe(target) }
+            .map_err(|e| log::warn!("window alpha probe: {e}"))
+            .ok()?;
+        Some(surface.get_capabilities(adapter).alpha_modes)
+    });
+    // SAFETY: our own window, created above on this thread.
+    let _ = unsafe { DestroyWindow(hwnd) };
+    modes
+}
+
+#[cfg(not(windows))]
+fn probe_alpha_modes(
+    _instance: &wgpu::Instance,
+    _adapter: &wgpu::Adapter,
+) -> Option<Vec<wgpu::CompositeAlphaMode>> {
+    None
+}
+
+fn describe_alpha(mode: Option<wgpu::CompositeAlphaMode>) -> &'static str {
+    match mode {
+        Some(wgpu::CompositeAlphaMode::PreMultiplied) => "transparent (premultiplied alpha)",
+        Some(wgpu::CompositeAlphaMode::PostMultiplied) => "transparent (postmultiplied alpha)",
+        Some(_) => "opaque (no alpha mode with transparency)",
+        None => "unknown (surface not probed)",
+    }
+}
+
+/// Note (and log) how transparent windows are composited with the device eframe uses.
+/// Call once, when eframe has created its render state.
+pub fn note_render_state(instance: &wgpu::Instance, adapter: &wgpu::Adapter) {
+    let info = adapter.get_info();
+    let (known, path) = known_alpha_modes(info.backend, dx12_presentation());
+    let (modes, probed) = match known {
+        Some(m) => (Some(m), false),
+        None => (probe_alpha_modes(instance, adapter), true),
+    };
+    let mode = modes.as_deref().map(chosen_alpha);
+    let summary = format!(
+        "{} ({:?}, {path}{}): windows {}",
+        info.name,
+        info.backend,
+        if probed { ", probed" } else { "" },
+        describe_alpha(mode)
+    );
+    if mode == Some(wgpu::CompositeAlphaMode::Opaque) {
+        log::warn!("window alpha: {summary}");
+    } else {
+        log::info!("window alpha: {summary}");
+    }
+    let _ = WINDOW_ALPHA.set(WindowAlpha { mode, summary });
+}
+
+/// Whether transparent windows show what is behind them. True until `note_render_state`
+/// ran, and when the surface could not be probed (egui-wgpu then tries anyway).
+pub fn transparent_windows() -> bool {
+    WINDOW_ALPHA
+        .get()
+        .and_then(|a| a.mode)
+        .is_none_or(|m| m != wgpu::CompositeAlphaMode::Opaque)
+}
+
+/// One line for Save Diagnostics and the per-window logs.
+pub fn window_alpha_summary() -> String {
+    WINDOW_ALPHA
+        .get()
+        .map_or_else(|| "not known yet".to_string(), |a| a.summary.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_alpha_follows_the_swapchain_path() {
+        use wgpu::CompositeAlphaMode as M;
+        use wgpu::Dx12SwapchainKind as K;
+        let pick = |b, k| known_alpha_modes(b, k).0.as_deref().map(chosen_alpha);
+        assert_eq!(
+            pick(wgpu::Backend::Dx12, K::DxgiFromVisual),
+            Some(M::PreMultiplied)
+        );
+        assert_eq!(pick(wgpu::Backend::Dx12, K::DxgiFromHwnd), Some(M::Opaque));
+        assert_eq!(pick(wgpu::Backend::Gl, K::DxgiFromVisual), Some(M::Opaque));
+        // Vulkan is up to the driver: probed.
+        assert_eq!(pick(wgpu::Backend::Vulkan, K::DxgiFromVisual), None);
+        assert_eq!(
+            chosen_alpha(&[M::Opaque, M::PostMultiplied]),
+            M::PostMultiplied
+        );
+        assert_eq!(chosen_alpha(&[M::Opaque, M::Inherit]), M::Opaque);
+        // DirectComposition is the default for eframe's fallback device too.
+        if std::env::var_os("WGPU_DX12_PRESENTATION_SYSTEM").is_none() {
+            assert_eq!(
+                backend_options().dx12.presentation_system,
+                K::DxgiFromVisual
+            );
+        }
+    }
 
     #[test]
     fn device_panics_are_recognized() {

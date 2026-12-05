@@ -16,7 +16,11 @@
 //! - `ScrollHud`: "Stitching frame N", W x H, progress, Cancel / Stop here.
 //!
 //! Countdown, RecordFrame and ScrollHud-free areas rely on transparent windows: the shell's
-//! `App::clear_color` must be fully transparent for these viewports.
+//! `App::clear_color` must be fully transparent for these viewports. All of them are put on
+//! screen only once frames are on them (`Surface::reveal_when_painted`): shown earlier, a
+//! window is a white box until DWM picks up its first present. Where the GPU gives windows
+//! no transparency at all (`gpu::transparent_windows`), the countdown is an opaque disc in a
+//! window cut to its shape and the recording frame a hollow window.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -165,7 +169,7 @@ fn secs(d: f64) -> Duration {
 // ---------------------------------------------------------------------------------------
 
 const COUNTDOWN_WIN: f32 = 220.0;
-const COUNTDOWN_R: f32 = 80.0;
+pub(crate) const COUNTDOWN_R: f32 = 80.0;
 
 pub struct Countdown {
     seconds: u32,
@@ -175,6 +179,12 @@ pub struct Countdown {
     esc_was_down: bool,
     /// Sent when Esc cancels the countdown.
     cancel: fn() -> Command,
+    /// The GPU gives windows no transparency (`gpu::transparent_windows`): an opaque disc
+    /// and hint in a window cut to their shape (`opaque_fallback`).
+    opaque: bool,
+    hwnd: Option<Hwnd>,
+    /// The disc and hint pill the window region was last cut to (window px).
+    shaped: Option<(PxRect, PxRect)>,
 }
 
 impl Countdown {
@@ -195,6 +205,9 @@ impl Countdown {
             // The Esc that confirmed the region may still be held: only a fresh press counts.
             esc_was_down: uc::async_key_down(uc::VK_ESCAPE),
             cancel: || Command::RecordCancel,
+            opaque: !crate::gpu::transparent_windows(),
+            hwnd: None,
+            shaped: None,
         }
     }
 
@@ -219,17 +232,31 @@ impl Countdown {
             scale: area.scale,
             esc_was_down: uc::async_key_down(uc::VK_ESCAPE),
             cancel: || Command::DelayCancel,
+            opaque: !crate::gpu::transparent_windows(),
+            hwnd: None,
+            shaped: None,
         }
     }
 
     pub fn finished(&self) -> bool {
         self.start.elapsed() >= Duration::from_secs(self.seconds as u64)
     }
+
+    /// Offscreen renders: draw the opaque fallback whatever this GPU can do.
+    #[cfg(test)]
+    pub fn with_opaque(mut self, opaque: bool) -> Self {
+        self.opaque = opaque;
+        self
+    }
 }
 
 impl Surface for Countdown {
     fn title(&self) -> String {
         "StinkShot.Countdown".into()
+    }
+
+    fn reveal_when_painted(&self) -> bool {
+        true
     }
 
     fn viewport_builder(&self, _shared: &Shared) -> egui::ViewportBuilder {
@@ -256,6 +283,13 @@ impl Surface for Countdown {
     fn on_created(&mut self, hwnd: Hwnd, _shared: &Shared) {
         uc::apply_hud_style(hwnd, self.rect, true, true);
         stinkshot_platform::window_util::set_no_frame(hwnd);
+        self.hwnd = Some(hwnd);
+        if self.opaque {
+            log::info!(
+                "countdown: opaque disc in a shaped window (window alpha: {})",
+                crate::gpu::window_alpha_summary()
+            );
+        }
     }
 
     fn show(&mut self, ctx: &egui::Context, shared: &mut Shared) -> SurfaceStatus {
@@ -276,6 +310,10 @@ impl Surface for Countdown {
         let n = countdown_number(self.seconds, elapsed);
         let phase = countdown_phase(elapsed);
         let accent = uc::accent(shared);
+        if self.opaque {
+            self.opaque_fallback(ctx, n, accent);
+            return SurfaceStatus::Open;
+        }
         // The logo, turning once every 3 s and squashing on each second (docs/notes/logo.md).
         let secs = elapsed.as_secs_f64();
         let orb = crate::logo_anim::orb_at(ctx, ORB_START + secs / ORB_TURN_S);
@@ -365,9 +403,50 @@ impl Surface for Countdown {
 const ORB_START: f64 = 6.0 / crate::logo_anim::FRAMES as f64;
 const ORB_TURN_S: f64 = 3.0;
 
+impl Countdown {
+    /// Where windows cannot be transparent: an opaque disc with the digit and the hint pill,
+    /// the window cut to exactly those shapes, so nothing around them covers the screen.
+    fn opaque_fallback(&mut self, ctx: &egui::Context, n: u32, accent: Color32) {
+        let mut shapes = None;
+        uc::root_ui(ctx, Color32::TRANSPARENT, |ui, rect| {
+            let center = pos2(rect.center().x, rect.top() + 100.0);
+            let painter = ui.painter();
+            painter.circle_filled(center, COUNTDOWN_R, Color32::from_gray(20));
+            painter.circle_stroke(center, COUNTDOWN_R - 1.5, Stroke::new(3.0, accent));
+            painter.text(
+                center,
+                Align2::CENTER_CENTER,
+                n.to_string(),
+                theme::semibold(84.0),
+                Color32::WHITE,
+            );
+            let pill = cancel_hint(ui, rect);
+            shapes = Some((
+                Rect::from_center_size(center, vec2(2.0 * COUNTDOWN_R, 2.0 * COUNTDOWN_R)),
+                pill,
+            ));
+        });
+        let (Some(hwnd), Some((disc, pill))) = (self.hwnd, shapes) else {
+            return;
+        };
+        let (disc, pill) = (px_rect_of(disc, self.scale), px_rect_of(pill, self.scale));
+        if self.shaped != Some((disc, pill)) {
+            self.shaped = Some((disc, pill));
+            stinkshot_platform::window_util::set_shape_region(hwnd, disc, pill, pill.h / 2);
+        }
+    }
+}
+
+/// A rect in window points as window px (outward to whole pixels).
+fn px_rect_of(r: Rect, scale: f32) -> PxRect {
+    let (x0, y0) = ((r.min.x * scale).floor(), (r.min.y * scale).floor());
+    let (x1, y1) = ((r.max.x * scale).ceil(), (r.max.y * scale).ceil());
+    PxRect::new(x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32)
+}
+
 /// "Esc to Cancel" on a dark pill at the bottom of the countdown window, readable over any
-/// content.
-fn cancel_hint(ui: &Ui, rect: Rect) {
+/// content. Returns the pill.
+fn cancel_hint(ui: &Ui, rect: Rect) -> Rect {
     let painter = ui.painter();
     let text = tr!("shell.countdown.cancel");
     let galley = painter.layout_no_wrap(text.to_owned(), uc::font(12.0), Color32::from_gray(233));
@@ -377,6 +456,7 @@ fn cancel_hint(ui: &Ui, rect: Rect) {
     );
     painter.rect_filled(pill, pill.height() / 2.0, Color32::from_black_alpha(170));
     painter.galley(pill.center() - galley.size() / 2.0, galley, Color32::WHITE);
+    pill
 }
 
 // ---------------------------------------------------------------------------------------
@@ -407,6 +487,10 @@ impl RecordFrame {
 impl Surface for RecordFrame {
     fn title(&self) -> String {
         "StinkShot.RecordFrame".into()
+    }
+
+    fn reveal_when_painted(&self) -> bool {
+        true
     }
 
     fn viewport_builder(&self, _shared: &Shared) -> egui::ViewportBuilder {
@@ -556,6 +640,10 @@ impl RecordHud {
 impl Surface for RecordHud {
     fn title(&self) -> String {
         "StinkShot.RecordHud".into()
+    }
+
+    fn reveal_when_painted(&self) -> bool {
+        true
     }
 
     fn viewport_builder(&self, _shared: &Shared) -> egui::ViewportBuilder {
@@ -1920,6 +2008,10 @@ impl ScrollHud {
 impl Surface for ScrollHud {
     fn title(&self) -> String {
         "StinkShot.ScrollHud".into()
+    }
+
+    fn reveal_when_painted(&self) -> bool {
+        true
     }
 
     fn viewport_builder(&self, _shared: &Shared) -> egui::ViewportBuilder {

@@ -53,6 +53,9 @@ pub fn report_text(config: &Config) -> String {
     let _ = writeln!(s, "\n== PC ==");
     s.push_str(&stinkshot_platform::sysinfo::collect().to_text());
 
+    let _ = writeln!(s, "\n== Graphics ==");
+    let _ = writeln!(s, "Window alpha: {}", crate::gpu::window_alpha_summary());
+
     let _ = writeln!(s, "\n== Capture ==");
     for line in stinkshot_platform::capture::session_summary() {
         let _ = writeln!(s, "{line}");
