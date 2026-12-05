@@ -259,7 +259,9 @@ repeated runs.
   shape and monitor; frames convert the mapped picture directly and redraw only the pointer's
   area; an unchanged pointer on a static screen costs nothing (previously every frame copied
   the whole frame into a pixmap, rendered the pointer twice with GDI and converted the frame).
-- **GIF jobs** capture at max(2 x GIF FPS, 30) instead of the MP4 rate.
+- **GIF jobs** captured at max(2 x GIF FPS, 30) instead of the MP4 rate until Dec 2026. Since
+  Record became one command (format picked in the Trim window) every recording captures at the
+  video rate; GIF FPS and width apply only at export.
 - **Trim** (`bench_trim`, 6 s cut of a synthetic clip): 1920x1080 15.2 s (old RGB path, video
   only) -> 8.5 s (NV12, video + audio); 2560x1440 20.4 -> 5.5 s. `trim_nv12_matches_the_source`
   checks padded (566x318) and unpadded sizes: mean absolute difference to the source frames

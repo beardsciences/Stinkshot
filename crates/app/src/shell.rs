@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, anyhow};
 use egui::Color32;
 use stinkshot_core::annotate::Doc;
-use stinkshot_core::config::{Config, parse_hex_color};
+use stinkshot_core::config::{Config, VideoFormat, parse_hex_color};
 use stinkshot_core::fonts::Fonts;
 use stinkshot_core::{PxRect, Rgba};
 use stinkshot_history::{History, ItemId, ItemKind};
@@ -919,7 +919,6 @@ fn drive_opt<T: Surface>(
 #[derive(Clone)]
 struct PendingRecord {
     rect: PxRect,
-    gif: bool,
 }
 
 /// The recorder opened during the countdown (`Recorder::prepare`).
@@ -946,15 +945,12 @@ enum Rec {
     },
     Active {
         rec: Box<Recorder>,
-        pending: PendingRecord,
     },
     /// `stop()` is running on a worker.
-    Stopping(PendingRecord),
+    Stopping,
     Trim {
         source: PathBuf,
         done_issued: bool,
-        /// Started as a GIF recording: the untrimmed fallback saves a GIF.
-        gif: bool,
     },
 }
 
@@ -1096,34 +1092,22 @@ fn recording_body(duration: Duration, width: u32, height: u32, bytes: u64) -> St
     )
 }
 
-/// Capture frame rate of a recording. A GIF job is sampled down to the GIF frame rate on
-/// export, so it records at twice that (at least 30 FPS) instead of the MP4 rate: less to
-/// capture, convert and encode, and still smooth when saved as MP4 from the trim window.
-fn record_fps(rc: &stinkshot_core::config::Recording, gif: bool) -> u32 {
-    if gif {
-        (rc.gif_fps.clamp(1, 50) * 2).max(30).clamp(5, 120)
-    } else {
-        rc.fps.clamp(5, 120)
-    }
+/// Capture frame rate of a recording. Every recording is captured as MP4 at the video frame
+/// rate, whatever it is saved as: a GIF is sampled down to `gif_fps` on export.
+fn record_fps(rc: &stinkshot_core::config::Recording) -> u32 {
+    rc.fps.clamp(5, 120)
 }
 
-/// HUD summary line. A GIF has no audio and is written at the GIF frame rate, so it must not
-/// claim H.264, the MP4 frame rate or audio sources.
-fn record_summary(rc: &stinkshot_core::config::Recording, gif: bool, fps: u32) -> String {
-    if gif {
-        return tr!(
-            "shell.hud.gif",
-            fps = rc.gif_fps.max(1),
-            w = rc.gif_max_width
-        );
-    }
+/// HUD summary line: frame rate and audio sources. No format: MP4 or GIF is picked when
+/// saving.
+fn record_summary(rc: &stinkshot_core::config::Recording, fps: u32) -> String {
     let audio = match (rc.microphone, rc.system_audio) {
         (true, true) => tr!("shell.hud.mic_system"),
         (true, false) => tr!("shell.hud.mic"),
         (false, true) => tr!("shell.hud.system_audio"),
         (false, false) => tr!("shell.hud.no_audio"),
     };
-    tr!("shell.hud.mp4", fps = fps, audio = audio)
+    tr!("shell.hud.summary", fps = fps, audio = audio)
 }
 
 /// Title of the toast for a finished capture, by what actually happened to it. None when
@@ -1690,8 +1674,7 @@ impl Shell {
             Command::PickColor => {
                 self.begin_overlay(OverlayMode::SelectRegion(RegionPurpose::PickColor))
             }
-            Command::RecordMp4 => self.record_command(false),
-            Command::RecordGif => self.record_command(true),
+            Command::Record => self.record_command(),
             Command::OpenHistory => self.open_history(),
             Command::OpenSettings => self.open_settings(None),
             Command::OpenSettingsAt(section) => self.open_settings(Some(section)),
@@ -2458,7 +2441,7 @@ impl Shell {
                 workers::scroll_capture(&self.env(), rect, source, control, self.next_wheel());
                 self.touch();
             }
-            RegionPurpose::RecordMp4 | RegionPurpose::RecordGif => {
+            RegionPurpose::Record => {
                 let min = stinkshot_record::MIN_RECORD_SIDE;
                 if rect.w < min || rect.h < min {
                     self.notify(
@@ -2468,10 +2451,7 @@ impl Shell {
                     );
                     return;
                 }
-                let pending = PendingRecord {
-                    rect,
-                    gif: purpose == RegionPurpose::RecordGif,
-                };
+                let pending = PendingRecord { rect };
                 let secs = self.shared.config.recording.countdown_seconds;
                 if secs > 0 {
                     // The recorder opens its devices while the countdown runs and begins
@@ -2497,18 +2477,13 @@ impl Shell {
     // ------------------------------------------------------------------ recording
 
     /// Hotkey/CLI/tray "record": start selecting, or stop/cancel the running one.
-    fn record_command(&mut self, gif: bool) {
+    fn record_command(&mut self) {
         match &self.rec {
             Rec::Idle => {
                 if self.overlay.is_some() || self.window_capture_pending || self.scroll.is_some() {
                     return;
                 }
-                let purpose = if gif {
-                    RegionPurpose::RecordGif
-                } else {
-                    RegionPurpose::RecordMp4
-                };
-                self.begin_overlay(OverlayMode::SelectRegion(purpose));
+                self.begin_overlay(OverlayMode::SelectRegion(RegionPurpose::Record));
             }
             Rec::Countdown { .. } => self.record_cancel(),
             Rec::Active { .. } => self.record_stop(),
@@ -2552,7 +2527,7 @@ impl Shell {
         Some(RecordOptions {
             region: pending.rect,
             output,
-            fps: record_fps(&rc, pending.gif),
+            fps: record_fps(&rc),
             bitrate_kbps: rc.bitrate_kbps.max(500),
             system_audio: rc.system_audio,
             microphone: rc.microphone,
@@ -2569,18 +2544,18 @@ impl Shell {
         })
     }
 
-    fn record_summary(&self, gif: bool, fps: u32) -> String {
-        record_summary(&self.shared.config.recording, gif, fps)
+    fn record_summary(&self, fps: u32) -> String {
+        record_summary(&self.shared.config.recording, fps)
     }
 
     fn record_stop(&mut self) {
         if !matches!(self.rec, Rec::Active { .. }) {
             return;
         }
-        if let Rec::Active { rec, pending } = std::mem::replace(&mut self.rec, Rec::Idle) {
+        if let Rec::Active { rec, .. } = std::mem::replace(&mut self.rec, Rec::Idle) {
             self.record_frame = None;
             self.record_hud = None;
-            self.rec = Rec::Stopping(pending);
+            self.rec = Rec::Stopping;
             workers::stop_recorder(&self.env(), *rec);
             self.touch();
         }
@@ -2630,7 +2605,6 @@ impl Shell {
         let Rec::Trim {
             source,
             done_issued,
-            ..
         } = &mut self.rec
         else {
             return;
@@ -2643,6 +2617,19 @@ impl Shell {
             workers::remove_recording(&source);
             self.touch();
             return;
+        }
+        // One format picked: it is the Trim window's primary choice next time.
+        if as_gif != as_mp4 {
+            let format = if as_gif {
+                VideoFormat::Gif
+            } else {
+                VideoFormat::Mp4
+            };
+            let rc = &mut self.shared.config.recording;
+            if rc.last_format != format {
+                rc.last_format = format;
+                self.shared.config_dirty = true;
+            }
         }
         self.exporting = true;
         if let Some(t) = &mut self.trim {
@@ -2658,7 +2645,6 @@ impl Shell {
         let Rec::Trim {
             source,
             done_issued,
-            gif,
         } = &mut self.rec
         else {
             return false;
@@ -2673,7 +2659,7 @@ impl Shell {
         }
         match stinkshot_record::probe(source) {
             Ok(info) => {
-                self.trim = Some(Slot::new(TrimWindow::new(source.clone(), info, *gif)));
+                self.trim = Some(Slot::new(TrimWindow::new(source.clone(), info)));
                 true
             }
             Err(e) => {
@@ -2829,11 +2815,12 @@ impl Shell {
             if let Rec::Trim {
                 source,
                 done_issued: false,
-                gif,
             } = &self.rec
                 && !self.exporting
             {
-                let (source, gif) = (source.clone(), *gif);
+                let source = source.clone();
+                // The format saved last (MP4 until a GIF is saved).
+                let gif = self.shared.config.recording.last_format == VideoFormat::Gif;
                 self.exporting = true;
                 workers::export_recording(
                     &self.env(),
@@ -3002,22 +2989,17 @@ impl Shell {
             WorkerMsg::RecorderStarted(result) => self.recorder_started(result),
             WorkerMsg::RecordStopped(result) => {
                 match (std::mem::replace(&mut self.rec, Rec::Idle), result) {
-                    (Rec::Stopping(pending), Ok((res, info))) => {
+                    (Rec::Stopping, Ok((res, info))) => {
                         log::info!(
                             "recording stopped: {} ({:?}, {})",
                             res.path.display(),
                             res.duration,
                             res.encoder
                         );
-                        self.trim = Some(Slot::new(TrimWindow::new(
-                            res.path.clone(),
-                            info,
-                            pending.gif,
-                        )));
+                        self.trim = Some(Slot::new(TrimWindow::new(res.path.clone(), info)));
                         self.rec = Rec::Trim {
                             source: res.path,
                             done_issued: false,
-                            gif: pending.gif,
                         };
                         self.touch();
                     }
@@ -3122,20 +3104,16 @@ impl Shell {
             webcam: rc.webcam,
             overlays: rc.show_clicks || rc.show_keys,
         };
-        let summary = self.record_summary(pending.gif, rec.fps());
+        let summary = self.record_summary(rec.fps());
         let wanted_fps = rc.fps;
-        if !pending.gif && rec.fps() < wanted_fps {
+        if rec.fps() < wanted_fps {
             self.notify(
                 tr!("shell.record.at_60"),
                 tr!("shell.record.needs_hw", fps = wanted_fps),
                 false,
             );
         }
-        let stop_key = crate::hotkeys::display(if pending.gif {
-            &self.shared.config.hotkeys.record_gif
-        } else {
-            &self.shared.config.hotkeys.record_mp4
-        });
+        let stop_key = crate::hotkeys::display(&self.shared.config.hotkeys.record);
         self.record_frame = Some(Slot::new(RecordFrame::new(pending.rect)));
         let mut hud = RecordHud::new(pending.rect, summary, toggles);
         // Sources off at start were never opened; the HUD must not offer them. The
@@ -3147,10 +3125,7 @@ impl Shell {
         };
         hud.set_context(available, stop_key);
         self.record_hud = Some(Slot::new(hud));
-        self.rec = Rec::Active {
-            rec: Box::new(rec),
-            pending,
-        };
+        self.rec = Rec::Active { rec: Box::new(rec) };
         self.touch();
     }
 
@@ -3636,7 +3611,7 @@ impl Shell {
         RECORDING_LIVE.store(
             matches!(
                 self.rec,
-                Rec::Starting { .. } | Rec::Active { .. } | Rec::Stopping(_)
+                Rec::Starting { .. } | Rec::Active { .. } | Rec::Stopping
             ),
             Ordering::SeqCst,
         );
@@ -4037,35 +4012,29 @@ mod tests {
     }
 
     #[test]
-    fn gif_summary_does_not_claim_h264_or_audio() {
+    fn hud_summary_names_no_format() {
         let rc = stinkshot_core::config::Recording::default();
-        let gif = record_summary(&rc, true, rc.fps);
-        assert!(gif.starts_with("GIF"));
-        assert!(!gif.contains("H.264"));
-        assert!(gif.contains(&format!("{} FPS", rc.gif_fps)));
-        assert!(gif.contains("No Audio"));
-        let mp4 = record_summary(&rc, false, rc.fps);
-        assert!(mp4.starts_with("MP4") && !mp4.contains("H.264"));
-        assert!(mp4.contains(&format!("{} FPS", rc.fps)));
+        let s = record_summary(&rc, rc.fps);
+        assert!(!s.contains("MP4") && !s.contains("GIF") && !s.contains("H.264"));
+        assert!(s.contains(&format!("{} FPS", rc.fps)));
+        assert!(s.contains("System Audio"));
         // The rate in use, not the setting, when 120 FPS fell back to 60.
-        assert!(record_summary(&rc, false, 60).contains("60 FPS"));
+        assert!(record_summary(&rc, 60).contains("60 FPS"));
     }
 
     #[test]
-    fn gif_jobs_record_at_twice_the_gif_rate() {
+    fn recordings_capture_at_the_video_rate() {
         let mut rc = stinkshot_core::config::Recording {
             fps: 60,
+            gif_fps: 10,
             ..Default::default()
         };
-        assert_eq!(record_fps(&rc, false), 60);
-        rc.gif_fps = 10;
-        assert_eq!(record_fps(&rc, true), 30);
-        rc.gif_fps = 25;
-        assert_eq!(record_fps(&rc, true), 50);
-        rc.gif_fps = 200;
-        assert_eq!(record_fps(&rc, true), 100);
+        // The GIF rate is applied at export, not while recording.
+        assert_eq!(record_fps(&rc), 60);
         rc.fps = 500;
-        assert_eq!(record_fps(&rc, false), 120);
+        assert_eq!(record_fps(&rc), 120);
+        rc.fps = 1;
+        assert_eq!(record_fps(&rc), 5);
     }
 
     fn saved(item: Option<ItemId>, path: Option<&str>, copied: bool) -> workers::CaptureSaved {

@@ -69,8 +69,8 @@ pub enum Command {
     },
     /// Standalone color picker: freeze, click a pixel, its color is copied.
     PickColor,
-    RecordMp4,
-    RecordGif,
+    /// Select a region and record it; MP4 or GIF is picked in the Trim window.
+    Record,
     OpenHistory,
     OpenSettings,
     /// Open Settings on a given page, or switch an open Settings window to it.
@@ -151,8 +151,7 @@ pub enum Command {
 pub enum RegionPurpose {
     Ocr,
     Scrolling,
-    RecordMp4,
-    RecordGif,
+    Record,
     /// Color picker: no region; a click copies the pixel's color and closes the overlay.
     PickColor,
 }

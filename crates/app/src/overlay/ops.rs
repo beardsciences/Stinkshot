@@ -643,8 +643,7 @@ impl Overlay {
         use ui::CaptureMode as M;
         match self.kind {
             Kind::Select(RegionPurpose::Scrolling) => M::Scrolling,
-            Kind::Select(RegionPurpose::RecordMp4) => M::Record,
-            Kind::Select(RegionPurpose::RecordGif) => M::Gif,
+            Kind::Select(RegionPurpose::Record) => M::Record,
             Kind::Select(RegionPurpose::Ocr) => M::CopyText,
             _ if self.ocr_mode => M::CopyText,
             _ if self.window_only => M::Window,
@@ -670,8 +669,7 @@ impl Overlay {
         self.drag = Drag::None;
         self.kind = match m {
             M::Scrolling => Kind::Select(RegionPurpose::Scrolling),
-            M::Record => Kind::Select(RegionPurpose::RecordMp4),
-            M::Gif => Kind::Select(RegionPurpose::RecordGif),
+            M::Record => Kind::Select(RegionPurpose::Record),
             M::Region | M::Window | M::FullScreen | M::CopyText => Kind::Capture,
         };
         if m == M::FullScreen {

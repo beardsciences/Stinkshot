@@ -16,7 +16,7 @@ All three modes of `OverlayMode`:
   tool bar and action bar placed per `selection::layout_bars` (below, else above, else inside;
   stacked when too wide for the monitor).
 - **SelectRegion(purpose)**: no annotation bars. The purpose label ("Select area to record",
-  "Select area to copy text", "Select area to scroll-capture", "Select area to record as GIF")
+  "Select area to copy text", "Select area to scroll-capture")
   leads the hint bar. Releasing a drag or clicking a snapped element/window confirms immediately
   and pushes `Command::RegionChosen`. Enter confirms the current hover rect.
 - **Annotate**: the pre-captured image is centered on the monitor under the frozen cursor over a

@@ -14,7 +14,7 @@ Settings > Hotkeys > Windows Integration > **Replace Snipping Tool**
    says that PrtSc still opens the Snipping Tool (taking over with nothing bound would only
    hand the key to the legacy clipboard copy).
 2. **Win+Shift+S** (Snipping Tool snip) runs Region, **Win+Shift+R** (Snipping Tool
-   recording) runs Record MP4, through a `WH_KEYBOARD_LL` hook
+   recording) runs Record, through a `WH_KEYBOARD_LL` hook
    (`stinkshot_platform::snip::SnipHook`). If a Stinkshot action is bound to one of those
    exact chords, the chord runs that action instead (`hotkeys::snip_routes`), and the binding
    is not registered with Windows while the hook is on, so it cannot fire twice.
@@ -125,7 +125,7 @@ option off and on in the UI, and a hook refresh after an actual timeout.
 ## Manual checks
 
 - [ ] Turn on Replace Snipping Tool: Win+Shift+S opens the Stinkshot overlay, Win+Shift+R
-      starts Record MP4 (and stops it while recording); the Start menu does not open; typing
+      starts Record (and stops it while recording); the Start menu does not open; typing
       a capital S and R, Win+S, Win+Shift+Left still work.
 - [ ] Bind Win+Shift+S to Copy Text (OCR): the chord runs OCR once, the row shows no error.
 - [ ] Turn it off: Win+Shift+S opens the Snipping Tool again; PrtSc follows Take Over

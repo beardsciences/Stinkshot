@@ -6,11 +6,13 @@
 //!   mic, system audio, webcam, clicks/keys toggles, Stop. Excluded from capture. Toggle
 //!   changes are read by the shell each frame via `take_toggle_changes`.
 //! - `TrimWindow`: filmstrip (record::thumbnails), draggable in/out handles, preview frame,
-//!   Discard / Save GIF / Save MP4 -> `Command::TrimDone`. Discard pushes
+//!   Discard / Save GIF / Save MP4 -> `Command::TrimDone`. Recordings are format-neutral
+//!   until here: the format saved last (`recording.last_format`, MP4 at first) is the
+//!   primary button and what Enter saves. Discard pushes
 //!   `Command::RecordCancel` (documented semantics: the shell deletes the untrimmed source
 //!   recording and closes the window), after an in-window confirmation. Closing the window
-//!   (X or Esc) asks: Save Untrimmed (the whole recording in the format it was started
-//!   for, via `TrimDone`), Discard, or Keep Editing.
+//!   (X or Esc) asks: Save Untrimmed (the whole recording in the format saved last, via
+//!   `TrimDone`), Discard, or Keep Editing.
 //! - `ScrollHud`: "Stitching frame N", W x H, progress, Cancel / Stop here.
 //!
 //! Countdown, RecordFrame and ScrollHud-free areas rely on transparent windows: the shell's
@@ -823,7 +825,7 @@ pub fn prompt_choices(p: TrimPrompt) -> &'static [PromptChoice] {
     }
 }
 
-/// Prompt title and body. `gif`: the recording was started as a GIF.
+/// Prompt title and body. `gif`: Save Untrimmed saves a GIF (the format saved last).
 pub fn prompt_text(p: TrimPrompt, gif: bool) -> (&'static str, String) {
     let fmt = if gif { "GIF" } else { "MP4" };
     match p {
@@ -838,7 +840,7 @@ pub fn prompt_text(p: TrimPrompt, gif: bool) -> (&'static str, String) {
     }
 }
 
-/// The `TrimDone` that saves the whole recording in its preferred format.
+/// The `TrimDone` that saves the whole recording as a GIF (`gif`) or MP4.
 pub fn untrimmed_done(dur_secs: f64, gif: bool) -> Command {
     Command::TrimDone {
         start: Duration::ZERO,
@@ -848,10 +850,14 @@ pub fn untrimmed_done(dur_secs: f64, gif: bool) -> Command {
     }
 }
 
+/// The Trim window's primary format: the one saved last.
+pub fn prefers_gif(shared: &Shared) -> bool {
+    shared.config.recording.last_format == stinkshot_core::config::VideoFormat::Gif
+}
+
 pub struct TrimWindow {
     source: PathBuf,
     info: MediaInfo,
-    prefer_gif: bool,
     dur: f64,
     start: f64,
     end: f64,
@@ -940,8 +946,7 @@ pub fn play_position(from: f64, elapsed: f64, start: f64, end: f64) -> f64 {
 }
 
 impl TrimWindow {
-    /// `prefer_gif`: recording was started as GIF, so tr!("shell.trim.save_gif") is the primary button.
-    pub fn new(source: PathBuf, info: MediaInfo, prefer_gif: bool) -> Self {
+    pub fn new(source: PathBuf, info: MediaInfo) -> Self {
         let area = uc::area_under_cursor();
         let dur = info.duration.as_secs_f64().max(0.1);
         let size = (uc::px(TRIM_W, area.scale), uc::px(TRIM_H, area.scale));
@@ -949,7 +954,6 @@ impl TrimWindow {
         Self {
             source,
             info,
-            prefer_gif,
             dur,
             start: 0.0,
             end: dur,
@@ -1224,7 +1228,7 @@ impl Surface for TrimWindow {
                 self.prompt = Some(TrimPrompt::Close);
             }
             if enter && !self.submitted && self.progress.is_none() {
-                let gif = self.prefer_gif;
+                let gif = prefers_gif(shared);
                 self.save(shared, gif);
             }
             let step = if shift { 1.0 } else { 0.1 };
@@ -1289,7 +1293,7 @@ impl Surface for TrimWindow {
         let thumbs: Vec<(egui::TextureId, [usize; 2])> =
             self.thumbs.iter().map(|t| (t.id(), t.size())).collect();
         let progress = self.progress;
-        let prefer_gif = self.prefer_gif;
+        let prefer_gif = prefers_gif(shared);
         let time = ctx.input(|i| i.time);
         if busy {
             ctx.request_repaint_after(Duration::from_millis(50));
@@ -1805,7 +1809,7 @@ impl Surface for TrimWindow {
 
         let mut status = SurfaceStatus::Open;
         if let Some(prompt) = self.prompt {
-            let (title, body) = prompt_text(prompt, self.prefer_gif);
+            let (title, body) = prompt_text(prompt, prefers_gif(shared));
             let choices = prompt_choices(prompt);
             let n = choices.len() as f32;
             let btn_w = 132.0;
@@ -1861,9 +1865,8 @@ impl Surface for TrimWindow {
                 Some(PromptChoice::SaveUntrimmed) => {
                     self.prompt = None;
                     if self.progress.is_none() {
-                        shared
-                            .outbox
-                            .push(untrimmed_done(self.dur, self.prefer_gif));
+                        let gif = prefers_gif(shared);
+                        shared.outbox.push(untrimmed_done(self.dur, gif));
                         self.submitted = true;
                     }
                 }

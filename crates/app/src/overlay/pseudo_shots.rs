@@ -121,7 +121,7 @@ fn scenes() -> Vec<(&'static str, Vec2, Scene)> {
                     exact_just_opened: false,
                     exact_text: &mut exact,
                     purpose: Some(super::hover::purpose_label(
-                        crate::state::RegionPurpose::RecordGif,
+                        crate::state::RegionPurpose::Record,
                     )),
                     editable: true,
                     zoom: Some(150),

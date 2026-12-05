@@ -9,6 +9,18 @@ write entries for people who use Stinkshot, not for people who read the diff.
 
 ## [Unreleased]
 
+### Changed
+
+- Record MP4 and Record GIF are now one Record command (Ctrl+Alt+R, the tray, the capture mode
+  strip and `stinkshot record`). Pick MP4 or GIF in the Trim window when you save. The format
+  you saved last is the default next time, for Enter and for Save Untrimmed.
+- Every recording is captured at full video quality, so a GIF is made from the same source as
+  an MP4. GIF Frame Rate and GIF Maximum Width still apply when you save a GIF.
+- The recording bar no longer names a format.
+- Your Record MP4 hotkey becomes the Record hotkey. A custom Record GIF hotkey keeps working as
+  a second Record key, shown in Settings > Hotkeys; setting or clearing Record there removes it.
+  The old Ctrl+Alt+G default is freed. `stinkshot gif` still starts a recording.
+
 ## [0.1.7] - 2026-12-01
 
 ### Added

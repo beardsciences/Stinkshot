@@ -65,8 +65,17 @@ pub struct Hotkeys {
     pub repeat_last_region: String,
     /// Region After Delay. Unbound by default.
     pub delayed_region: String,
-    pub record_mp4: String,
-    pub record_gif: String,
+    /// Record (one command since Dec 2026; MP4 or GIF is picked when saving).
+    pub record: String,
+    /// A second Record hotkey: a custom Record GIF hotkey carried over from before Record
+    /// was one command. Empty = none. Setting or clearing Record in Settings clears it.
+    pub record_alt: String,
+    /// Read only to migrate files from before one Record command (Dec 2026). Never written;
+    /// `migrate_record_hotkeys` folds them into `record` and `record_alt`.
+    #[serde(skip_serializing)]
+    pub record_mp4: Option<String>,
+    #[serde(skip_serializing)]
+    pub record_gif: Option<String>,
     /// Standalone color picker (empty = no hotkey; also in the tray menu).
     pub pick_color: String,
     /// Capture the text selected in the focused app (UI Automation). Empty = no hotkey.
@@ -204,6 +213,19 @@ pub struct Recording {
     pub countdown_seconds: u32,
     pub gif_fps: u32,
     pub gif_max_width: u32,
+    /// The format the trim window saved last: its primary button, Enter, and Save Untrimmed
+    /// when the window is closed.
+    pub last_format: VideoFormat,
+}
+
+/// What a recording is saved as. Recordings are always captured as MP4 (H.264, audio);
+/// a GIF is made from that at export with `gif_fps` and `gif_max_width`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VideoFormat {
+    #[default]
+    Mp4,
+    Gif,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -283,8 +305,10 @@ impl Default for Hotkeys {
             scrolling: "Control+Alt+KeyS".into(),
             ocr: "Control+Alt+KeyT".into(),
             repeat_last_region: "Shift+PrintScreen".into(),
-            record_mp4: "Control+Alt+KeyR".into(),
-            record_gif: "Control+Alt+KeyG".into(),
+            record: "Control+Alt+KeyR".into(),
+            record_alt: String::new(),
+            record_mp4: None,
+            record_gif: None,
             pick_color: String::new(),
             delayed_region: String::new(),
             selected_text: String::new(),
@@ -367,6 +391,7 @@ impl Default for Recording {
             countdown_seconds: 3,
             gif_fps: 15,
             gif_max_width: 960,
+            last_format: VideoFormat::Mp4,
         }
     }
 }
@@ -406,6 +431,9 @@ pub fn profile_suffix() -> String {
 
 /// The default `capture.filename_pattern` written by builds that spelled the name "StinkShot".
 const LEGACY_FILENAME_PATTERN: &str = "StinkShot_{yyyy}-{MM}-{dd}_{HH}-{mm}-{ss}";
+
+/// The default Record GIF hotkey from before one Record command (Dec 2026).
+const LEGACY_RECORD_GIF: &str = "Control+Alt+KeyG";
 
 impl Config {
     /// `%APPDATA%\Stinkshot` (plus the dev profile suffix, see `profile_suffix`).
@@ -562,6 +590,7 @@ impl Config {
     fn normalize(&mut self) {
         self.capture.jpeg_quality = self.capture.jpeg_quality.clamp(1, 100);
         self.migrate_window_frame();
+        self.migrate_record_hotkeys();
         // Empty, or the untouched default from before the "Stinkshot" spelling (Nov 2026):
         // both become the current default. A customized pattern is left alone.
         if self.capture.filename_pattern.trim().is_empty()
@@ -621,6 +650,28 @@ impl Config {
         b.shadow = shadow.unwrap_or(true);
         // The old frame kept the window's own 8 px corners.
         b.corner_radius = if c.window_rounded_corners { 8.0 } else { 0.0 };
+    }
+    /// Files from before one Record command (Dec 2026) had Record MP4 (`record_mp4`) and
+    /// Record GIF (`record_gif`). Record MP4's key becomes Record's. Record GIF's key becomes
+    /// Record's when Record has none; otherwise a custom one (not the old Ctrl+Alt+G default)
+    /// stays bound as `record_alt`, and the default is dropped so it is not a dead binding.
+    fn migrate_record_hotkeys(&mut self) {
+        let h = &mut self.hotkeys;
+        if let Some(mp4) = h.record_mp4.take() {
+            h.record = mp4.trim().to_string();
+        }
+        let Some(gif) = h.record_gif.take() else {
+            return;
+        };
+        let gif = gif.trim();
+        if gif.is_empty() || gif.eq_ignore_ascii_case(h.record.trim()) {
+            return;
+        }
+        if h.record.trim().is_empty() {
+            h.record = gif.to_string();
+        } else if !gif.eq_ignore_ascii_case(LEGACY_RECORD_GIF) && h.record_alt.trim().is_empty() {
+            h.record_alt = gif.to_string();
+        }
     }
     /// Atomic write (temp + rename). After a `load` that had to leave the file as it was
     /// (see `UNREAD`), the first save keeps a copy of it and fails when it cannot.
@@ -1054,6 +1105,98 @@ max_gb = \"lots\"
             "the real settings"
         );
         keep_unread_copy(&d.join("absent.toml")).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// `[hotkeys]` text as an old file had it, loaded through `load_from`.
+    fn load_hotkeys(name: &str, hotkeys: &str) -> Hotkeys {
+        let d = tmp(name);
+        let p = d.join("config.toml");
+        std::fs::write(&p, format!("[hotkeys]\n{hotkeys}")).unwrap();
+        let cfg = Config::load_from(&p).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        cfg.hotkeys
+    }
+
+    #[test]
+    fn old_record_hotkeys_migrate_to_one_record() {
+        // The old defaults: Ctrl+Alt+R records, Ctrl+Alt+G is dropped (no dead binding).
+        let h = load_hotkeys(
+            "rec_defaults",
+            "record_mp4 = \"Control+Alt+KeyR\"\nrecord_gif = \"Control+Alt+KeyG\"\n",
+        );
+        assert_eq!(h.record, "Control+Alt+KeyR");
+        assert_eq!(h.record_alt, "");
+        assert_eq!((h.record_mp4, h.record_gif), (None, None));
+
+        // A custom Record MP4 key carries over.
+        let h = load_hotkeys("rec_custom_mp4", "record_mp4 = \"Control+Shift+KeyV\"\n");
+        assert_eq!(h.record, "Control+Shift+KeyV");
+        assert_eq!(h.record_alt, "");
+
+        // A custom Record GIF key keeps working as a second Record key.
+        let h = load_hotkeys(
+            "rec_custom_gif",
+            "record_mp4 = \"Control+Alt+KeyR\"\nrecord_gif = \"Alt+F9\"\n",
+        );
+        assert_eq!(h.record, "Control+Alt+KeyR");
+        assert_eq!(h.record_alt, "Alt+F9");
+
+        // Record MP4 unbound: the GIF key (even the old default) becomes Record's only key.
+        let h = load_hotkeys(
+            "rec_mp4_unbound",
+            "record_mp4 = \"\"\nrecord_gif = \"Control+Alt+KeyG\"\n",
+        );
+        assert_eq!(h.record, "Control+Alt+KeyG");
+        assert_eq!(h.record_alt, "");
+
+        // Both unbound: Record stays unbound.
+        let h = load_hotkeys("rec_unbound", "record_mp4 = \"\"\nrecord_gif = \"\"\n");
+        assert_eq!((h.record.as_str(), h.record_alt.as_str()), ("", ""));
+
+        // Only record_gif in the file: Record MP4 had its default, so Record keeps Ctrl+Alt+R.
+        let h = load_hotkeys("rec_gif_only", "record_gif = \"Shift+F9\"\n");
+        assert_eq!(h.record, "Control+Alt+KeyR");
+        assert_eq!(h.record_alt, "Shift+F9");
+
+        // The same key on both: one binding.
+        let h = load_hotkeys(
+            "rec_same",
+            "record_mp4 = \"Alt+F9\"\nrecord_gif = \"alt+f9\"\n",
+        );
+        assert_eq!((h.record.as_str(), h.record_alt.as_str()), ("Alt+F9", ""));
+
+        // New files are left alone, and the old keys are never written back.
+        let h = load_hotkeys(
+            "rec_new",
+            "record = \"Alt+F10\"\nrecord_alt = \"Alt+F11\"\n",
+        );
+        assert_eq!(
+            (h.record.as_str(), h.record_alt.as_str()),
+            ("Alt+F10", "Alt+F11")
+        );
+        let text = toml::to_string_pretty(&Config::default()).unwrap();
+        assert!(text.contains("record = \"Control+Alt+KeyR\""));
+        assert!(!text.contains("record_mp4") && !text.contains("record_gif"));
+    }
+
+    #[test]
+    fn recording_last_format_defaults_to_mp4_and_round_trips() {
+        assert_eq!(Recording::default().last_format, VideoFormat::Mp4);
+        let d = tmp("lastfmt");
+        let p = d.join("config.toml");
+        let mut cfg = Config::default();
+        cfg.recording.last_format = VideoFormat::Gif;
+        cfg.save_to(&p).unwrap();
+        assert!(
+            std::fs::read_to_string(&p)
+                .unwrap()
+                .contains("last_format = \"gif\"")
+        );
+        assert_eq!(
+            Config::load_from(&p).unwrap().recording.last_format,
+            VideoFormat::Gif
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 

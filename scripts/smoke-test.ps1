@@ -182,8 +182,7 @@ fullscreen = ""
 scrolling = ""
 ocr = ""
 repeat_last_region = ""
-record_mp4 = ""
-record_gif = ""
+record = ""
 
 [capture]
 open_editor_after_capture = false

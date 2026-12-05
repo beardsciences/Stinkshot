@@ -132,8 +132,7 @@ pub fn purpose_label(p: RegionPurpose) -> &'static str {
     match p {
         RegionPurpose::Ocr => tr!("overlay.purpose.ocr"),
         RegionPurpose::Scrolling => tr!("overlay.purpose.scrolling"),
-        RegionPurpose::RecordMp4 => tr!("overlay.purpose.record_mp4"),
-        RegionPurpose::RecordGif => tr!("overlay.purpose.record_gif"),
+        RegionPurpose::Record => tr!("overlay.purpose.record"),
         RegionPurpose::PickColor => tr!("overlay.purpose.pick_color"),
     }
 }
@@ -321,7 +320,7 @@ mod tests {
     #[test]
     fn labels_and_colors() {
         assert_eq!(
-            purpose_label(RegionPurpose::RecordMp4),
+            purpose_label(RegionPurpose::Record),
             "Select Area to Record"
         );
         assert_eq!(hex_string([0xce, 0x91, 0x78]), "#CE9178");
