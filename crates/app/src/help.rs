@@ -1,4 +1,4 @@
-//! Settings > Help (also the tray's Help item): global hotkeys, editor shortcuts, features
+//! Settings > Help (also the tray's Help item): global hotkeys, tray clicks, editor shortcuts
 //! and file locations. Offline only. The shortcut lists are generated from the live hotkey
 //! config (`actions.rs`) and the overlay key map (`overlay::keys::sheet`), so this page can
 //! not drift from what the keys do (tests below assert every binding is listed).
@@ -18,7 +18,6 @@ use crate::toast::ui_common as uc;
 /// l10n/en/settings.rs).
 mod text {
     pub const HOTKEYS: &str = "settings.help.hotkeys";
-    pub const HOTKEYS_DESC: &str = "settings.help.hotkeys.desc";
     pub const CHANGE_HOTKEYS: &str = "settings.help.change_hotkeys";
     pub const EDITOR: &str = "settings.help.editor";
     pub const EDITOR_DESC: &str = "settings.help.editor.desc";
@@ -27,21 +26,6 @@ mod text {
         ("settings.help.tray.click", "settings.help.tray.click.what"),
         ("settings.help.tray.dbl", "settings.help.tray.dbl.what"),
         ("settings.help.tray.right", "settings.help.tray.right.what"),
-    ];
-    pub const FEATURES: &str = "settings.help.features";
-    pub const FEATURE_ROWS: [(&str, &str); 9] = [
-        ("settings.help.f.capture", "settings.help.f.capture.desc"),
-        ("settings.help.f.scroll", "settings.help.f.scroll.desc"),
-        ("settings.help.f.ocr", "settings.help.f.ocr.desc"),
-        ("settings.help.f.annotate", "settings.help.f.annotate.desc"),
-        (
-            "settings.help.f.sensitive",
-            "settings.help.f.sensitive.desc",
-        ),
-        ("settings.help.f.beautify", "settings.help.f.beautify.desc"),
-        ("settings.help.f.pin", "settings.help.f.pin.desc"),
-        ("settings.help.f.record", "settings.help.f.record.desc"),
-        ("settings.help.f.history", "settings.help.f.history.desc"),
     ];
     pub const FILES: &str = "settings.help.files";
     pub const CAPTURES: &str = "settings.help.captures";
@@ -179,12 +163,7 @@ fn locations(cfg: &Config) -> [(&'static str, PathBuf, bool); 3] {
 /// The Help page body (Settings draws the page title).
 pub fn page(ui: &mut Ui, shared: &mut Shared) {
     let p = uc::pal(shared);
-    group_title(
-        ui,
-        shared,
-        lookup(text::HOTKEYS),
-        lookup(text::HOTKEYS_DESC),
-    );
+    group_title(ui, shared, lookup(text::HOTKEYS), "");
     rows_card(ui, shared, &hotkey_rows(&shared.config.hotkeys));
     ui.add_space(4.0);
     if widgets::button(ui, lookup(text::CHANGE_HOTKEYS)).clicked() {
@@ -205,11 +184,6 @@ pub fn page(ui: &mut Ui, shared: &mut Shared) {
         ui.add_space(4.0);
         ui.label(RichText::new(g.title).size(12.0).color(p.text_tertiary));
         rows_card(ui, shared, &g.rows);
-    }
-
-    group_title(ui, shared, lookup(text::FEATURES), "");
-    for (name, desc) in text::FEATURE_ROWS {
-        widgets::setting_row(ui, lookup(name), lookup(desc), |_| {});
     }
 
     group_title(ui, shared, lookup(text::FILES), "");
@@ -354,7 +328,6 @@ mod tests {
             text::CHANGE_HOTKEYS,
             text::EDITOR,
             text::TRAY,
-            text::FEATURES,
             text::FILES,
             text::CAPTURES,
             text::SETTINGS_FILE,
@@ -362,11 +335,6 @@ mod tests {
         ] {
             let t = lookup(t);
             assert!(title_case(t), "{t}");
-        }
-        for (name, desc) in text::FEATURE_ROWS {
-            let (name, desc) = (lookup(name), lookup(desc));
-            assert!(title_case(name), "{name}");
-            assert!(desc.len() <= 60, "{desc}");
         }
         for (k, v) in text::TRAY_ROWS {
             let (k, v) = (lookup(k), lookup(v));

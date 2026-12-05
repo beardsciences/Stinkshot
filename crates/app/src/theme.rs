@@ -980,6 +980,8 @@ pub enum Icon {
     Scroll,
     /// Record: a ring with a dot.
     Record,
+    /// Refresh: a clockwise arrow.
+    Refresh,
 }
 
 /// Icon vector data (24x24 design grid, stroke 1.8) and the painter that draws it.
@@ -1138,6 +1140,10 @@ mod icons {
             ],
             Icon::Scroll => &[Path("M6 5l6 6 6-6M6 13l6 6 6-6")],
             Icon::Record => &[Circle(12.0, 12.0, 8.0), FillRect(8.5, 8.5, 7.0, 7.0, 3.5)],
+            Icon::Refresh => &[
+                Path("M20 12a8 8 0 1 1-2.34-5.66L20 8.5"),
+                Path("M20 4v4.5h-4.5"),
+            ],
             Icon::OpenWindow => &[
                 Path(
                     "M11 4H5.5A2.5 2.5 0 0 0 3 6.5V18.5A2.5 2.5 0 0 0 5.5 21H17.5A2.5 2.5 0 0 0 20 18.5V13",

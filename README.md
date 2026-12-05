@@ -61,7 +61,7 @@ History and App
 
 Captures never leave your PC. There are no uploads, accounts or telemetry.
 
-The only network request is the update check, off until you turn it on in Settings > Privacy. It
+The only network request is the update check, off until you turn it on in Settings > About. It
 fetches signed release info from stinkshot.com at most once a day. It sends only what any web
 request carries: your IP address and a `Stinkshot/<version>` user agent. Update Now runs only when
 you click it, and runs the installer only if it matches the SHA-256 in the signed release info.
@@ -153,7 +153,7 @@ stinkshot --version
 - `settings --page NAME` opens Settings on a page: general, hotkeys, capture, editor,
   recording, history, privacy, help or about.
 - `update` checks for a newer release and installs it. It needs Check for Updates on in
-  Settings > Privacy.
+  Settings > About.
 - `quit` asks the running instance to exit and waits for it. It never starts one.
 - `--tray` starts in the tray only. Start With Windows uses it. Plain `stinkshot` while it is
   already running opens History.

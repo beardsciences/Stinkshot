@@ -27,7 +27,7 @@ pub struct Shared {
     pub dark: bool,
     /// Resolved accent RGBA.
     pub accent: [u8; 4],
-    /// The newer release the update check found, for Settings > Privacy.
+    /// The newer release the update check found, for Settings > About.
     pub update: UpdateState,
     /// The last update check got no usable answer (cleared by the next one that does).
     pub update_check_failed: bool,

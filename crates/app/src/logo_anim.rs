@@ -53,8 +53,8 @@ const HOVER_LOOP_S: f64 = 6.0;
 pub const VIEW: f32 = 184.0;
 /// Height the widget reserves.
 pub const HEIGHT: f32 = 192.0;
-/// Height of the name, version and tagline under the orb in `header`.
-const HEADER_TEXT: f32 = 80.0;
+/// Height of the name and the version line under the orb in `header`.
+const HEADER_TEXT: f32 = 60.0;
 /// CPU frames are freed this long after the page was last shown or prewarmed.
 const KEEP: Duration = Duration::from_secs(60);
 /// Frames past the playhead kept covered by previews while rendering on screen (`pick`):
@@ -335,25 +335,28 @@ fn prewarm_at(ctx: &egui::Context, ppp: f32, defer: bool) {
     a.ensure_worker(ctx, size, ss, want_loop, false);
 }
 
-/// The About page header: the animated orb, with the app name, version and tagline
-/// centred under it.
+/// The About page header: the animated orb, with the app name and a "Version x.y.z,
+/// license" line centred under it.
 pub fn header(ui: &mut Ui, title: FontId, body: FontId, text: Color32, secondary: Color32) {
     show(ui);
     // The orb's view has empty space under the contact shadow; pull the text up into it.
     ui.add_space(-12.0);
     let w = ui.available_width();
-    // The tagline wraps (centred) when a translation is wider than the page; extra lines
-    // grow the header.
+    // The version line wraps (centred) when a translation is wider than the page; extra
+    // lines grow the header.
     let mut job = egui::text::LayoutJob::simple(
-        tr!("shell.about.tagline").to_owned(),
+        format!(
+            "{} \u{b7} GPL-3.0-or-later", // l10n-ok
+            tr!("shell.about.version", v = env!("CARGO_PKG_VERSION"))
+        ),
         body.clone(),
         secondary,
         (w - 16.0).max(100.0),
     );
     job.halign = egui::Align::Center;
-    let tagline = ui.painter().layout_job(job);
+    let version = ui.painter().layout_job(job);
     let one_line = ui.fonts_mut(|f| f.row_height(&body));
-    let extra = (tagline.size().y - one_line).max(0.0);
+    let extra = (version.size().y - one_line).max(0.0);
     let (r, _) = ui.allocate_exact_size(vec2(w, HEADER_TEXT + extra), Sense::hover());
     let x = r.center().x;
     let painter = ui.painter();
@@ -364,14 +367,7 @@ pub fn header(ui: &mut Ui, title: FontId, body: FontId, text: Color32, secondary
         title,
         text,
     );
-    painter.text(
-        pos2(x, r.top() + 32.0),
-        Align2::CENTER_TOP,
-        tr!("shell.about.version", v = env!("CARGO_PKG_VERSION")),
-        body,
-        secondary,
-    );
-    painter.galley(pos2(x, r.top() + 52.0), tagline, secondary);
+    painter.galley(pos2(x, r.top() + 32.0), version, secondary);
 }
 /// Draws the animated logo, centred in the available width, `HEIGHT` tall.
 pub fn show(ui: &mut Ui) {

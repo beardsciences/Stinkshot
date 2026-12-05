@@ -1,8 +1,9 @@
 //! Settings window (docs/design/Settings.dc.html). Sections: General, Hotkeys, Capture,
-//! Editor, Recording, History, Privacy, About. Edits `shared.config` in place and sets
-//! `shared.config_dirty = true`; the shell persists and applies. Hotkey fields capture the
-//! next key combo when clicked and show conflicts reported by the shell. The Privacy page
-//! states the local-only promise (copy from the design) and holds the update-check toggle.
+//! Editor, Recording, History, Privacy, Help (`help.rs`), About. Edits `shared.config` in
+//! place and sets `shared.config_dirty = true`; the shell persists and applies. Hotkey
+//! fields capture the next key combo when clicked and show conflicts reported by the shell.
+//! About holds the update check (toggle, status, Update Now); Privacy mirrors its toggle
+//! next to the other privacy switch.
 //!
 //! Dirty tracking: the config is compared with a copy taken at the start of the frame. A
 //! change made while the pointer is held (slider drags, colour pickers) is flushed when the
@@ -18,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use egui::{
     Align2, Color32, CornerRadius, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder,
-    Vec2, pos2, vec2,
+    pos2, vec2,
 };
 use stinkshot_core::config::{Config, Hotkeys};
 use stinkshot_core::image::ImageFormat;
@@ -38,7 +39,7 @@ const NAV_W: f32 = 220.0;
 const CONTENT_MAX_W: f32 = 760.0;
 const REPO_URL: &str = "https://code.mccullough.dev/christian/stinkshot";
 /// Windows Settings > Time & language > Language & region, where text recognition is added.
-const LANGUAGE_SETTINGS_URI: &str = "ms-settings:regionlanguage";
+pub(crate) const LANGUAGE_SETTINGS_URI: &str = "ms-settings:regionlanguage";
 const ISSUES_URL: &str = "https://code.mccullough.dev/christian/stinkshot/issues";
 const DEFAULT_ACCENTS: [&str; 4] = ["#7fd36a", "#4cc2ff", "#ffb454", "#c49cff"];
 
@@ -206,9 +207,8 @@ fn printscreen_bound(h: &Hotkeys) -> bool {
         .any(|f| f.hotkey(h).to_ascii_lowercase().contains("printscreen"))
 }
 
-/// The status sentence under Replace Snipping Tool. `routes` are the actions Win+Shift+S
-/// and Win+Shift+R run.
-fn snip_status_line(status: &SnipStatus, h: &Hotkeys, routes: [HotkeyField; 2]) -> (String, Tone) {
+/// The status sentence under Replace Snipping Tool.
+fn snip_status_line(status: &SnipStatus, h: &Hotkeys) -> (String, Tone) {
     let replace = h.replace_snipping_tool;
     match (replace, status) {
         (false, SnipStatus::Active) => (
@@ -221,10 +221,7 @@ fn snip_status_line(status: &SnipStatus, h: &Hotkeys, routes: [HotkeyField; 2]) 
             Tone::Neutral,
         ),
         (true, SnipStatus::Unavailable(why)) => (why.clone(), Tone::Bad),
-        (true, SnipStatus::Active) => {
-            let _ = routes;
-            (tr!("settings.hotkeys.snip_active").into(), Tone::Good)
-        }
+        (true, SnipStatus::Active) => (tr!("settings.hotkeys.snip_active").into(), Tone::Good),
     }
 }
 
@@ -390,27 +387,49 @@ fn hotkey_banner(errors: &[String]) -> String {
     lines.join("\n")
 }
 
-/// "Last checked 2 hours ago" style text from a UTC timestamp.
+/// "Last checked 2 h ago" style text from a UTC timestamp; empty when never checked (the
+/// status title already says so).
 fn last_check_text(
     last: Option<chrono::DateTime<chrono::Utc>>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> String {
     let Some(t) = last else {
-        return tr!("settings.privacy.never_checked").into();
+        return String::new();
     };
     let d = now.signed_duration_since(t);
     let s = d.num_seconds().max(0);
     let ago = if s < 60 {
-        tr!("settings.privacy.just_now").to_string()
+        tr!("settings.about.update.just_now").to_string()
     } else if s < 3600 {
-        tr!("settings.privacy.min_ago", n = s / 60)
+        tr!("settings.about.update.min_ago", n = s / 60)
     } else if s < 86_400 {
-        tr!("settings.privacy.h_ago", n = s / 3600)
+        tr!("settings.about.update.h_ago", n = s / 3600)
     } else {
-        tr!("settings.privacy.days_ago", n = s / 86_400)
+        tr!("settings.about.update.days_ago", n = s / 86_400)
     };
-    tr!("settings.privacy.last_checked", ago = ago)
+    tr!("settings.about.update.last_checked", ago = ago)
 }
+
+/// Title of the update status row: a check in flight, the last one failed, never checked,
+/// or up to date.
+fn update_status_title(
+    checking: bool,
+    failed: bool,
+    last: Option<chrono::DateTime<chrono::Utc>>,
+) -> &'static str {
+    if checking {
+        tr!("settings.about.update.checking")
+    } else if failed {
+        tr!("settings.about.update.failed")
+    } else if last.is_none() {
+        tr!("settings.about.update.never")
+    } else {
+        tr!("settings.about.update.up_to_date")
+    }
+}
+
+/// How long Check Now shows "Checking..." at most when no answer arrives.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 
 // ---------------------------------------------------------------------------------------
 // Window
@@ -452,7 +471,8 @@ pub struct SettingsWindow {
     stats: Option<Stats>,
     stats_at: Option<Instant>,
     hwnd: Option<Hwnd>,
-    update_requested_at: Option<Instant>,
+    /// When Check Now was clicked, and the last-check time then (a new one ends "Checking").
+    update_requested: Option<(Instant, Option<chrono::DateTime<chrono::Utc>>)>,
     copied_url_at: Option<Instant>,
     /// When Check Again was clicked, and when the shell answered.
     hotkey_check_requested: bool,
@@ -461,8 +481,6 @@ pub struct SettingsWindow {
     search: String,
     /// Best row score per page from the last results frame, to put the best page first.
     search_scores: Vec<(Section, u32)>,
-    /// A page asked to switch to another one (Privacy's History link).
-    goto: Option<Section>,
     /// Tighter Keep Captures For / Storage Limit values that are not saved yet.
     retention: Option<PendingRetention>,
 }
@@ -487,13 +505,12 @@ impl SettingsWindow {
             stats: None,
             stats_at: None,
             hwnd: None,
-            update_requested_at: None,
+            update_requested: None,
             copied_url_at: None,
             hotkey_check_requested: false,
             hotkey_checked_at: None,
             search: String::new(),
             search_scores: Vec::new(),
-            goto: None,
             retention: None,
         }
     }
@@ -581,8 +598,8 @@ impl SettingsWindow {
                 Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
             }
         }
-        // Library stats for the History/Privacy pages (cheap SQL), refreshed every few seconds.
-        if matches!(self.section, Section::History | Section::Privacy)
+        // Library stats for the History page (cheap SQL), refreshed every few seconds.
+        if self.section == Section::History
             && self
                 .stats_at
                 .is_none_or(|t| t.elapsed() > Duration::from_secs(5))
@@ -870,9 +887,6 @@ impl Surface for SettingsWindow {
                         );
                         ui.add_space(6.0);
                         self.page(section, ui, shared, key_consumed);
-                        if let Some(s) = self.goto.take() {
-                            section = s;
-                        }
                         ui.add_space(24.0);
                     });
             });
@@ -928,15 +942,14 @@ impl Surface for SettingsWindow {
 
 impl SettingsWindow {
     fn page(&mut self, section: Section, ui: &mut Ui, shared: &mut Shared, key_consumed: bool) {
-        let accent = uc::accent(shared);
         match section {
-            Section::General => self.page_general(ui, shared, accent),
+            Section::General => self.page_general(ui, shared),
             Section::Hotkeys => self.page_hotkeys(ui, shared, key_consumed),
-            Section::Capture => self.page_capture(ui, shared, accent),
+            Section::Capture => self.page_capture(ui, shared),
             Section::Editor => self.page_editor(ui, shared),
             Section::Recording => self.page_recording(ui, shared),
             Section::History => self.page_history(ui, shared),
-            Section::Privacy => self.page_privacy(ui, shared, accent),
+            Section::Privacy => self.page_privacy(ui, shared),
             Section::Help => crate::help::page(ui, shared),
             Section::About => self.page_about(ui, shared),
         }
@@ -1326,53 +1339,12 @@ fn color_button(ui: &mut Ui, hex: &str) -> (Option<String>, egui::Response) {
     (resp.changed().then(|| uc::color_to_hex(c)), resp)
 }
 
-fn info_card(
-    ui: &mut Ui,
-    p: &theme::Palette,
-    accent: Color32,
-    icon: Icon,
-    title: &str,
-    body: &str,
-) {
-    if search::searching() {
-        return;
-    }
-    let w = ui.available_width();
-    let galley = ui.painter().layout(
-        body.to_string(),
-        uc::font(13.0),
-        p.text_secondary,
-        w - 36.0 - 28.0 - 14.0,
-    );
-    let h = (16.0 + 20.0 + 6.0 + galley.size().y + 16.0).max(64.0);
-    let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-    uc::card(ui, r, 8, p.card, p.stroke);
-    widgets::paint_icon(
-        ui.painter(),
-        egui::Rect::from_min_size(r.min + vec2(18.0, 16.0), vec2(28.0, 28.0)),
-        icon,
-        accent,
-    );
-    ui.painter().text(
-        r.min + vec2(18.0 + 28.0 + 14.0, 16.0),
-        Align2::LEFT_TOP,
-        title,
-        theme::semibold(15.0),
-        p.text,
-    );
-    ui.painter().galley(
-        r.min + vec2(18.0 + 28.0 + 14.0, 16.0 + 24.0),
-        galley,
-        p.text_secondary,
-    );
-}
-
 // ---------------------------------------------------------------------------------------
 // Pages
 // ---------------------------------------------------------------------------------------
 
 impl SettingsWindow {
-    fn page_general(&mut self, ui: &mut Ui, shared: &mut Shared, accent: Color32) {
+    fn page_general(&mut self, ui: &mut Ui, shared: &mut Shared) {
         let p = uc::pal(shared);
         let g = &mut shared.config.general;
         // Windows-only rows are hidden where the platform has no implementation yet.
@@ -1384,63 +1356,50 @@ impl SettingsWindow {
                 &mut g.start_with_windows,
             );
         }
-        widgets::setting_row(
-            ui,
-            tr!("settings.theme"),
-            tr!("settings.theme.desc"),
-            |ui| {
-                let label = THEMES
-                    .iter()
-                    .find(|(v, _)| *v == g.theme)
-                    .map_or(tr!("settings.theme.system"), |(_, k)| l10n::lookup(k));
-                egui::ComboBox::from_id_salt("theme")
-                    .icon(widgets::combo_chevron)
-                    .selected_text(label)
-                    .width(170.0)
-                    .show_ui(ui, |ui| {
-                        crate::theme::popup_rows(ui);
-                        for (value, key) in THEMES {
-                            ui.selectable_value(&mut g.theme, value.to_string(), l10n::lookup(key));
+        widgets::setting_row(ui, tr!("settings.theme"), "", |ui| {
+            let label = THEMES
+                .iter()
+                .find(|(v, _)| *v == g.theme)
+                .map_or(tr!("settings.theme.system"), |(_, k)| l10n::lookup(k));
+            egui::ComboBox::from_id_salt("theme")
+                .icon(widgets::combo_chevron)
+                .selected_text(label)
+                .width(170.0)
+                .show_ui(ui, |ui| {
+                    crate::theme::popup_rows(ui);
+                    for (value, key) in THEMES {
+                        ui.selectable_value(&mut g.theme, value.to_string(), l10n::lookup(key));
+                    }
+                });
+        });
+        widgets::setting_row(ui, tr!("settings.language"), "", |ui| {
+            let current = l10n::CHOICES
+                .iter()
+                .find(|(v, _)| *v == g.language)
+                .map_or(tr!("settings.language.system"), |(_, k)| l10n::lookup(k));
+            egui::ComboBox::from_id_salt("language")
+                .icon(widgets::combo_chevron)
+                .selected_text(current)
+                .width(170.0)
+                .show_ui(ui, |ui| {
+                    crate::theme::popup_rows(ui);
+                    for (value, key) in l10n::CHOICES {
+                        // Pseudo is a layout test, not a language: debug builds only
+                        // (and while selected, so it can be switched back).
+                        if *value == "pseudo" && !cfg!(debug_assertions) && g.language != "pseudo" {
+                            continue;
                         }
-                    });
-            },
-        );
-        widgets::setting_row(
-            ui,
-            tr!("settings.language"),
-            tr!("settings.language.desc"),
-            |ui| {
-                let current = l10n::CHOICES
-                    .iter()
-                    .find(|(v, _)| *v == g.language)
-                    .map_or(tr!("settings.language.system"), |(_, k)| l10n::lookup(k));
-                egui::ComboBox::from_id_salt("language")
-                    .icon(widgets::combo_chevron)
-                    .selected_text(current)
-                    .width(170.0)
-                    .show_ui(ui, |ui| {
-                        crate::theme::popup_rows(ui);
-                        for (value, key) in l10n::CHOICES {
-                            // Pseudo is a layout test, not a language: debug builds only
-                            // (and while selected, so it can be switched back).
-                            if *value == "pseudo"
-                                && !cfg!(debug_assertions)
-                                && g.language != "pseudo"
-                            {
-                                continue;
-                            }
-                            let r = ui.selectable_value(
-                                &mut g.language,
-                                value.to_string(),
-                                l10n::lookup(key),
-                            );
-                            if r.changed() {
-                                l10n::apply(&g.language);
-                            }
+                        let r = ui.selectable_value(
+                            &mut g.language,
+                            value.to_string(),
+                            l10n::lookup(key),
+                        );
+                        if r.changed() {
+                            l10n::apply(&g.language);
                         }
-                    });
-            },
-        );
+                    }
+                });
+        });
         widgets::setting_row(
             ui,
             tr!("settings.general.accent"),
@@ -1455,9 +1414,7 @@ impl SettingsWindow {
                     if let Some(h) = swatch_row(ui, &presets, &g.accent, p.text) {
                         g.accent = h;
                     }
-                    if widgets::button(ui, tr!("settings.general.windows_accent"))
-                        .on_hover_text(tr!("settings.general.windows_accent.tip"))
-                        .clicked()
+                    if widgets::button(ui, tr!("settings.general.windows_accent")).clicked()
                         && let Some(c) = stinkshot_platform::system::system_accent()
                     {
                         g.accent = stinkshot_core::config::to_hex_color(c);
@@ -1469,15 +1426,10 @@ impl SettingsWindow {
         toggle_row(
             ui,
             tr!("settings.general.copy"),
-            tr!("settings.general.copy.desc"),
+            "",
             &mut g.copy_to_clipboard,
         );
-        toggle_row(
-            ui,
-            tr!("settings.general.toast"),
-            tr!("settings.general.toast.desc"),
-            &mut g.show_toast,
-        );
+        toggle_row(ui, tr!("settings.general.toast"), "", &mut g.show_toast);
         ui.add_enabled_ui(g.show_toast, |ui| {
             slider_row(
                 ui,
@@ -1488,12 +1440,7 @@ impl SettingsWindow {
                 " s",
             );
         });
-        toggle_row(
-            ui,
-            tr!("settings.general.sound"),
-            tr!("settings.general.sound.desc"),
-            &mut g.play_sound,
-        );
+        toggle_row(ui, tr!("settings.general.sound"), "", &mut g.play_sound);
         after_capture_rows(ui, &mut shared.config.capture);
         group_title(ui, p, tr!("settings.general.pins"));
         let pins = &mut shared.config.pins;
@@ -1509,7 +1456,6 @@ impl SettingsWindow {
             tr!("settings.general.pin_toolbar.desc"),
             &mut pins.always_show_toolbar,
         );
-        let _ = accent;
     }
 
     /// Check Again under the hotkey problems, while one of them is a key Windows refused
@@ -1558,7 +1504,7 @@ impl SettingsWindow {
             group_title(ui, p, tr!("settings.hotkeys.integration"));
         }
         if snip::SUPPORTED {
-            self.snip_rows(ui, shared, accent, routes, browsing);
+            self.snip_rows(ui, shared, accent, browsing);
         }
         if snip::SUPPORTED && shared.config.hotkeys.replace_snipping_tool {
             // Included in Replace Snipping Tool: shown on and locked.
@@ -1575,7 +1521,7 @@ impl SettingsWindow {
             toggle_row(
                 ui,
                 tr!("settings.hotkeys.printscreen"),
-                tr!("settings.hotkeys.printscreen.desc"),
+                "",
                 &mut shared.config.hotkeys.take_over_printscreen,
             );
         }
@@ -1583,14 +1529,7 @@ impl SettingsWindow {
     }
 
     /// Replace Snipping Tool and its status lines (Windows only).
-    fn snip_rows(
-        &mut self,
-        ui: &mut Ui,
-        shared: &mut Shared,
-        accent: Color32,
-        routes: [(SnipChord, HotkeyField); 2],
-        browsing: bool,
-    ) {
+    fn snip_rows(&mut self, ui: &mut Ui, shared: &mut Shared, accent: Color32, browsing: bool) {
         let p = uc::pal(shared);
         toggle_row(
             ui,
@@ -1598,11 +1537,7 @@ impl SettingsWindow {
             tr!("settings.hotkeys.replace_snip.desc"),
             &mut shared.config.hotkeys.replace_snipping_tool,
         );
-        let (status, tone) = snip_status_line(
-            &self.snip_status,
-            &shared.config.hotkeys,
-            [routes[0].1, routes[1].1],
-        );
+        let (status, tone) = snip_status_line(&self.snip_status, &shared.config.hotkeys);
         let color = match tone {
             Tone::Good => theme::accent_fg(accent, shared.dark),
             Tone::Bad => p.danger,
@@ -1695,7 +1630,7 @@ impl SettingsWindow {
             let capturing = self.capturing == Some(field);
             let mut clear = false;
             let mut toggle_capture = false;
-            widgets::setting_row_alert(ui, field.label(), &desc, alert, |ui| {
+            widgets::setting_row_alert(ui, field.label(), desc.trim(), alert, |ui| {
                 ui.horizontal(|ui| {
                     // A quiet x instead of a Clear button on every row. Rows without a key
                     // keep the space so the key buttons line up.
@@ -1795,7 +1730,7 @@ impl SettingsWindow {
         }
     }
 
-    fn page_capture(&mut self, ui: &mut Ui, shared: &mut Shared, accent: Color32) {
+    fn page_capture(&mut self, ui: &mut Ui, shared: &mut Shared) {
         let p = uc::pal(shared);
         let c = &mut shared.config.capture;
         toggle_row(
@@ -1825,7 +1760,7 @@ impl SettingsWindow {
         toggle_row(
             ui,
             tr!("settings.capture.key_hints"),
-            tr!("settings.capture.key_hints.desc"),
+            "",
             &mut c.show_key_hints,
         );
         toggle_row(
@@ -1835,6 +1770,14 @@ impl SettingsWindow {
             &mut shared.config.general.hide_from_captures,
         );
         let c = &mut shared.config.capture;
+        slider_row(
+            ui,
+            tr!("settings.capture.delay"),
+            tr!("settings.capture.delay.desc"),
+            &mut c.delay_seconds,
+            1..=30,
+            " s",
+        );
 
         group_title(ui, p, tr!("settings.capture.window"));
         toggle_row(
@@ -1861,7 +1804,7 @@ impl SettingsWindow {
             slider_row(
                 ui,
                 tr!("settings.capture.jpeg_quality"),
-                tr!("settings.capture.jpeg_quality.desc"),
+                "",
                 &mut c.jpeg_quality,
                 40..=100,
                 "",
@@ -1905,19 +1848,11 @@ impl SettingsWindow {
             },
         );
 
-        slider_row(
-            ui,
-            tr!("settings.capture.delay"),
-            tr!("settings.capture.delay.desc"),
-            &mut c.delay_seconds,
-            1..=30,
-            " s",
-        );
         group_title(ui, p, tr!("settings.capture.scrolling"));
         slider_row(
             ui,
             tr!("settings.capture.max_height"),
-            tr!("settings.capture.max_height.desc"),
+            "",
             &mut c.scroll_max_height,
             2000..=60000,
             " px",
@@ -1933,10 +1868,9 @@ impl SettingsWindow {
         toggle_row(
             ui,
             tr!("settings.capture.scroll_from_top"),
-            tr!("settings.capture.scroll_from_top.desc"),
+            "",
             &mut c.scroll_from_top,
         );
-        let _ = accent;
     }
 
     fn page_editor(&mut self, ui: &mut Ui, shared: &mut Shared) {
@@ -1968,7 +1902,7 @@ impl SettingsWindow {
         slider_row(
             ui,
             tr!("settings.editor.font_size"),
-            tr!("settings.editor.font_size.desc"),
+            "",
             &mut e.font_size,
             8.0..=96.0,
             " px",
@@ -1976,7 +1910,7 @@ impl SettingsWindow {
         slider_row(
             ui,
             tr!("settings.editor.blur"),
-            tr!("settings.editor.blur.desc"),
+            "",
             &mut e.blur_radius,
             2.0..=48.0,
             " px",
@@ -1984,7 +1918,7 @@ impl SettingsWindow {
         slider_row(
             ui,
             tr!("settings.editor.pixelate"),
-            tr!("settings.editor.pixelate.desc"),
+            "",
             &mut e.pixelate_block,
             4..=64,
             " px",
@@ -1999,43 +1933,31 @@ impl SettingsWindow {
             tr!("settings.editor.palette_colors"),
             tr!("settings.editor.palette_colors.desc"),
             |ui| {
-                ui.horizontal(|ui| {
-                    for (i, hex) in e.palette.clone().iter().enumerate() {
-                        let (changed, resp) = color_button(ui, hex);
-                        if let Some(h) = changed {
-                            // Keep the default color in sync when its swatch is edited.
-                            if e.color.eq_ignore_ascii_case(hex) {
-                                e.color = h.clone();
+                // The swatches, with Add Color and Reset under them, both right-aligned.
+                let rtl = egui::Layout::right_to_left(egui::Align::Center);
+                ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+                    ui.with_layout(rtl, |ui| {
+                        let palette = e.palette.clone();
+                        for (i, hex) in palette.iter().enumerate() {
+                            let (changed, resp) = color_button(ui, hex);
+                            if let Some(h) = changed {
+                                // Keep the default color in sync when its swatch is edited.
+                                if e.color.eq_ignore_ascii_case(hex) {
+                                    e.color = h.clone();
+                                }
+                                e.palette[i] = h;
                             }
-                            e.palette[i] = h;
+                            // Right-click removes (the last color stays).
+                            if resp.secondary_clicked() && e.palette.len() > 1 {
+                                remove = Some(i);
+                            }
                         }
-                        // Right-click removes (the last color stays).
-                        if resp.secondary_clicked() && e.palette.len() > 1 {
-                            remove = Some(i);
-                        }
-                    }
-                });
-            },
-        );
-        widgets::setting_row(
-            ui,
-            tr!("settings.editor.manage"),
-            tr!("settings.editor.manage.desc"),
-            |ui| {
-                ui.horizontal(|ui| {
-                    if e.palette.len() < 12
-                        && widgets::button(ui, tr!("settings.editor.add")).clicked()
-                    {
-                        add = true;
-                    }
-                    if e.palette.len() > 1
-                        && widgets::button(ui, tr!("settings.editor.remove_last")).clicked()
-                    {
-                        remove = Some(e.palette.len() - 1);
-                    }
-                    if widgets::button(ui, tr!("settings.editor.reset")).clicked() {
-                        reset = true;
-                    }
+                    });
+                    ui.with_layout(rtl, |ui| {
+                        reset = widgets::button(ui, tr!("settings.editor.reset")).clicked();
+                        add = e.palette.len() < 12
+                            && widgets::button(ui, tr!("settings.editor.add")).clicked();
+                    });
                 });
             },
         );
@@ -2084,20 +2006,15 @@ impl SettingsWindow {
             &mut r.fps,
             &as_refs(&fps_labels(&[30, 60, 120])),
         );
-        widgets::setting_row(
-            ui,
-            tr!("settings.recording.bitrate"),
-            tr!("settings.recording.bitrate.desc"),
-            |ui| {
-                preset_combo(
-                    ui,
-                    "bitrate",
-                    &mut r.bitrate_kbps,
-                    QUALITY_KBPS,
-                    quality_label,
-                );
-            },
-        );
+        widgets::setting_row(ui, tr!("settings.recording.bitrate"), "", |ui| {
+            preset_combo(
+                ui,
+                "bitrate",
+                &mut r.bitrate_kbps,
+                QUALITY_KBPS,
+                quality_label,
+            );
+        });
         slider_row(
             ui,
             tr!("settings.recording.countdown"),
@@ -2106,12 +2023,7 @@ impl SettingsWindow {
             0..=10,
             " s",
         );
-        toggle_row(
-            ui,
-            tr!("settings.recording.clicks"),
-            tr!("settings.recording.clicks.desc"),
-            &mut r.show_clicks,
-        );
+        toggle_row(ui, tr!("settings.recording.clicks"), "", &mut r.show_clicks);
         toggle_row(
             ui,
             tr!("settings.recording.keys"),
@@ -2123,23 +2035,31 @@ impl SettingsWindow {
         toggle_row(
             ui,
             tr!("settings.recording.system_audio"),
-            tr!("settings.recording.system_audio.desc"),
+            "",
             &mut r.system_audio,
         );
-        toggle_row(
-            ui,
-            tr!("settings.recording.mic"),
-            tr!("settings.recording.mic.desc"),
-            &mut r.microphone,
-        );
+        toggle_row(ui, tr!("settings.recording.mic"), "", &mut r.microphone);
+        // A device picker with a refresh button beside it (devices plugged in later).
         let dev_row = |ui: &mut Ui,
                        id: &str,
                        title: &str,
                        desc: &str,
                        value: &mut String,
                        opts: &[(String, String)],
-                       enabled: bool| {
+                       enabled: bool|
+         -> bool {
+            let mut refresh = false;
             widgets::setting_row(ui, title, desc, |ui| {
+                // Right to left: the button sits after the picker.
+                ui.add_enabled_ui(loaded, |ui| {
+                    refresh = widgets::icon_button(
+                        ui,
+                        Icon::Refresh,
+                        tr!("settings.recording.refresh"),
+                        false,
+                    )
+                    .clicked();
+                });
                 ui.add_enabled_ui(enabled, |ui| {
                     let cur = opts
                         .iter()
@@ -2158,8 +2078,9 @@ impl SettingsWindow {
                         });
                 });
             });
+            refresh
         };
-        dev_row(
+        rescan |= dev_row(
             ui,
             "mic_dev",
             tr!("settings.recording.mic_device"),
@@ -2172,18 +2093,13 @@ impl SettingsWindow {
             &mic_opts,
             r.microphone,
         );
-        toggle_row(
-            ui,
-            tr!("settings.recording.webcam"),
-            tr!("settings.recording.webcam.desc"),
-            &mut r.webcam,
-        );
-        dev_row(
+        toggle_row(ui, tr!("settings.recording.webcam"), "", &mut r.webcam);
+        rescan |= dev_row(
             ui,
             "cam_dev",
             tr!("settings.recording.webcam_device"),
             if loaded {
-                tr!("settings.recording.webcam_device.desc")
+                ""
             } else {
                 tr!("settings.recording.scanning")
             },
@@ -2195,36 +2111,26 @@ impl SettingsWindow {
             slider_row(
                 ui,
                 tr!("settings.recording.webcam_size"),
-                tr!("settings.recording.webcam_size.desc"),
+                "",
                 &mut r.webcam_diameter,
                 96..=360,
                 " px",
             );
         });
-        widgets::setting_row(
-            ui,
-            tr!("settings.recording.devices"),
-            tr!("settings.recording.devices.desc"),
-            |ui| {
-                if widgets::button(ui, tr!("settings.recording.refresh")).clicked() {
-                    rescan = true;
-                }
-            },
-        );
 
         group_title(ui, p, tr!("settings.recording.gif"));
         combo_row(
             ui,
             "gif_fps",
             tr!("settings.recording.gif_fps"),
-            tr!("settings.recording.gif_fps.desc"),
+            "",
             &mut r.gif_fps,
             &as_refs(&fps_labels(&[10, 12, 15, 20, 25, 30])),
         );
         slider_row(
             ui,
             tr!("settings.recording.gif_width"),
-            tr!("settings.recording.gif_width.desc"),
+            "",
             &mut r.gif_max_width,
             240..=1920,
             " px",
@@ -2238,7 +2144,6 @@ impl SettingsWindow {
     fn history_rows(&mut self, ui: &mut Ui, shared: &mut Shared) {
         let ctx = ui.ctx().clone();
         let p = uc::pal(shared);
-        let default_folder = Config::default().history_folder();
         let shown_folder = shared.config.history_folder();
         let has_ocr = shared.ocr.is_some();
         let picking = self.folder_rx.is_some();
@@ -2295,7 +2200,6 @@ impl SettingsWindow {
         if reset {
             shared.config.history.folder.clear();
         }
-        let _ = default_folder;
         if has_ocr {
             toggle_row(
                 ui,
@@ -2304,14 +2208,16 @@ impl SettingsWindow {
                 &mut shared.config.history.ocr_index,
             );
         } else {
-            // No language can read text: a button that opens the right Windows page beats
-            // spelling out the path to it.
+            // No language can read text: the toggle does nothing until one is added, and a
+            // button that opens the right Windows page beats spelling out the path to it.
             widgets::setting_row(
                 ui,
                 tr!("settings.history.ocr"),
                 tr!("settings.history.ocr.desc_missing"),
                 |ui| {
-                    widgets::toggle(ui, &mut shared.config.history.ocr_index);
+                    ui.add_enabled_ui(false, |ui| {
+                        widgets::toggle(ui, &mut shared.config.history.ocr_index);
+                    });
                     ui.add_space(8.0);
                     if widgets::button(ui, tr!("settings.history.ocr.add_language")).clicked()
                         && let Err(e) = stinkshot_platform::system::open_path(std::path::Path::new(
@@ -2458,7 +2364,69 @@ impl SettingsWindow {
         self.history_rows(ui, shared);
     }
 
-    /// Update Now, shown under Check Now once the update check found a newer release.
+    /// Privacy: the update check toggle (its home is About) and Clipboard History.
+    fn page_privacy(&mut self, ui: &mut Ui, shared: &mut Shared) {
+        if !crate::update::store_build() {
+            update_toggle(ui, shared);
+        }
+        if clipboard::HISTORY_MARKERS_SUPPORTED {
+            toggle_row(
+                ui,
+                tr!("settings.privacy.clipboard_history"),
+                tr!("settings.privacy.clipboard_history.desc"),
+                &mut shared.config.privacy.clipboard_history,
+            );
+        }
+    }
+
+    /// About's Updates group: Check for Updates, then either the newer release or (while
+    /// checks are on) the last check's status with Check Now. The Store build gets one line.
+    fn update_rows(&mut self, ui: &mut Ui, shared: &mut Shared) {
+        use crate::state::UpdateState;
+        let p = uc::pal(shared);
+        group_title(ui, p, tr!("settings.about.updates"));
+        if crate::update::store_build() {
+            widgets::setting_row(ui, tr!("settings.about.update.store"), "", |_| {});
+            return;
+        }
+        update_toggle(ui, shared);
+        if shared.update != UpdateState::None {
+            self.update_requested = None;
+            self.update_row(ui, shared);
+            return;
+        }
+        if !shared.config.privacy.check_for_updates {
+            self.update_requested = None;
+            return;
+        }
+        let last = shared.config.privacy.last_update_check;
+        // "Checking" until the answer lands (a new last-check time or a failure).
+        let checking = self.update_requested.is_some_and(|(at, before)| {
+            at.elapsed() < CHECK_TIMEOUT && last == before && !shared.update_check_failed
+        });
+        if checking {
+            ui.ctx().request_repaint_after(Duration::from_millis(500));
+        } else {
+            self.update_requested = None;
+        }
+        let title = update_status_title(checking, shared.update_check_failed, last);
+        let desc = last_check_text(last, chrono::Utc::now());
+        let mut check = false;
+        widgets::setting_row(ui, title, &desc, |ui| {
+            ui.add_enabled_ui(!checking, |ui| {
+                check = widgets::button(ui, tr!("settings.about.update.check_now")).clicked();
+            });
+        });
+        if check {
+            // The failure belongs to the previous check.
+            shared.update_check_failed = false;
+            shared.outbox.push(Command::CheckForUpdates);
+            self.update_requested = Some((Instant::now(), last));
+        }
+    }
+
+    /// The newer release: What's New and Update Now (Download for a portable copy), or the
+    /// download's progress.
     fn update_row(&mut self, ui: &mut Ui, shared: &mut Shared) {
         use crate::state::UpdateState;
         let (tag, desc) = match &shared.update {
@@ -2469,161 +2437,48 @@ impl SettingsWindow {
             }
             | UpdateState::Downloading { tag, .. }
             | UpdateState::Installing { tag } => {
-                (tag.clone(), tr!("settings.privacy.update_ready.desc"))
+                (tag.clone(), tr!("settings.about.update.ready.desc"))
             }
             UpdateState::Available { tag, .. } => {
-                (tag.clone(), tr!("settings.privacy.update_page.desc"))
+                (tag.clone(), tr!("settings.about.update.page.desc"))
             }
         };
         let state = shared.update.clone();
-        let mut click = false;
+        let (mut install, mut whats_new) = (false, false);
         widgets::setting_row(
             ui,
-            &tr!("settings.privacy.update_ready", tag = tag),
+            &tr!("settings.about.update.ready", tag = tag),
             desc,
             |ui| match &state {
                 UpdateState::Available { self_update, .. } => {
+                    // Right to left: the accent button ends the row.
                     let label = if *self_update {
-                        tr!("settings.privacy.update_now")
+                        tr!("settings.about.update.update_now")
                     } else {
-                        tr!("settings.privacy.download")
+                        tr!("settings.about.update.download")
                     };
-                    if widgets::accent_button(ui, label).clicked() {
-                        click = true;
-                    }
+                    install = widgets::accent_button(ui, label).clicked();
+                    whats_new =
+                        widgets::button(ui, tr!("settings.about.update.whats_new")).clicked();
                 }
                 UpdateState::Downloading { percent, .. } => {
+                    ui.label(tr!("settings.about.update.downloading", pct = percent));
                     crate::logo_anim::spinner(ui, 14.0);
-                    ui.label(tr!("settings.privacy.downloading", pct = percent));
                     ui.ctx().request_repaint_after(Duration::from_millis(250));
                 }
                 UpdateState::Installing { .. } => {
+                    ui.label(tr!("settings.about.update.installing"));
                     crate::logo_anim::spinner(ui, 14.0);
-                    ui.label(tr!("settings.privacy.installing"));
                 }
                 UpdateState::None => {}
             },
         );
-        if click {
+        if install {
             shared.outbox.push(Command::InstallUpdate);
         }
-    }
-
-    fn page_privacy(&mut self, ui: &mut Ui, shared: &mut Shared, accent: Color32) {
-        let p = uc::pal(shared);
-        info_card(
-            ui,
-            p,
-            accent,
-            Icon::Shield,
-            tr!("settings.privacy.card"),
-            if crate::update::store_build() {
-                tr!("settings.privacy.card.body_store")
-            } else {
-                tr!("settings.privacy.card.body")
-            },
-        );
-        ui.add_space(2.0);
-        if !crate::update::store_build() {
-            self.update_rows(ui, shared);
+        if whats_new {
+            shared.outbox.push(Command::OpenReleasePage);
         }
-        if clipboard::HISTORY_MARKERS_SUPPORTED {
-            toggle_row(
-                ui,
-                tr!("settings.privacy.clipboard_history"),
-                tr!("settings.privacy.clipboard_history.desc"),
-                &mut shared.config.privacy.clipboard_history,
-            );
-        }
-        self.privacy_footer(ui, shared);
-    }
-
-    /// Check for Updates, Manual Check and the available-update row. Not in the Store build.
-    fn update_rows(&mut self, ui: &mut Ui, shared: &mut Shared) {
-        let enabled = shared.config.privacy.check_for_updates;
-        toggle_row(
-            ui,
-            tr!("settings.privacy.updates"),
-            tr!("settings.privacy.updates.desc"),
-            &mut shared.config.privacy.check_for_updates,
-        );
-        let last = last_check_text(shared.config.privacy.last_update_check, chrono::Utc::now());
-        let requested = self
-            .update_requested_at
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(4));
-        let mut check = false;
-        // Only while update checks are on: a disabled button and a note about it was noise.
-        if enabled {
-            widgets::setting_row(
-                ui,
-                tr!("settings.privacy.manual_check"),
-                &if requested {
-                    tr!("settings.privacy.check_requested").to_string()
-                } else if shared.update_check_failed {
-                    tr!("settings.privacy.check_failed").to_string()
-                } else {
-                    last
-                },
-                |ui| {
-                    if widgets::button(ui, tr!("settings.privacy.check_now")).clicked() {
-                        check = true;
-                    }
-                },
-            );
-        }
-        if check {
-            shared.outbox.push(Command::CheckForUpdates);
-            self.update_requested_at = Some(Instant::now());
-        }
-        if requested {
-            ui.ctx().request_repaint_after(Duration::from_millis(500));
-        }
-        self.update_row(ui, shared);
-    }
-
-    fn privacy_footer(&mut self, ui: &mut Ui, shared: &mut Shared) {
-        let p = uc::pal(shared);
-        // The history rows are History's own; search shows them there only.
-        if search::searching() {
-            return;
-        }
-        ui.add_space(8.0);
-        widgets::setting_row(
-            ui,
-            tr!("settings.privacy.history"),
-            tr!("settings.privacy.history.desc"),
-            |ui| {
-                if widgets::button(ui, tr!("settings.privacy.history.open")).clicked() {
-                    self.goto = Some(Section::History);
-                }
-            },
-        );
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(tr!(
-                    "settings.privacy.stored_in",
-                    path = Config::path().display()
-                ))
-                .size(12.0)
-                .color(p.text_tertiary),
-            );
-            if ui
-                .link(RichText::new(tr!("settings.privacy.open_file")).size(12.0))
-                .clicked()
-                && let Err(e) = stinkshot_platform::system::open_path(&Config::path())
-            {
-                shared.outbox.push(Command::Notify {
-                    title: tr!("settings.privacy.open_file_failed").into(),
-                    body: crate::errors::report(
-                        "open config file",
-                        &e,
-                        tr!("settings.privacy.open_file_failed.hint"),
-                    ),
-                    error: true,
-                });
-            }
-        });
     }
 
     fn page_about(&mut self, ui: &mut Ui, shared: &mut Shared) {
@@ -2637,18 +2492,16 @@ impl SettingsWindow {
                 p.text_secondary,
             );
         }
-        widgets::setting_row(
-            ui,
-            tr!("settings.about.license"),
-            tr!("settings.about.license.desc"),
-            |ui| {
-                ui.label(
-                    RichText::new("GPL-3.0-or-later") // l10n-ok
-                        .size(13.0)
-                        .color(p.text_secondary),
-                );
-            },
-        );
+        self.update_rows(ui, shared);
+
+        group_title(ui, p, tr!("settings.about.project"));
+        widgets::setting_row(ui, tr!("settings.about.license"), "", |ui| {
+            ui.label(
+                RichText::new("GPL-3.0-or-later") // l10n-ok
+                    .size(13.0)
+                    .color(p.text_secondary),
+            );
+        });
         let copied = self
             .copied_url_at
             .is_some_and(|t| t.elapsed() < Duration::from_secs(2));
@@ -2700,47 +2553,16 @@ impl SettingsWindow {
             ui.ctx().request_repaint_after(Duration::from_millis(500));
         }
         let mut show_tour = false;
-        widgets::setting_row(
-            ui,
-            tr!("settings.about.tour"),
-            tr!("settings.about.tour.desc"),
-            |ui| {
-                if widgets::button(ui, tr!("settings.about.show_tour")).clicked() {
-                    show_tour = true;
-                }
-            },
-        );
+        widgets::setting_row(ui, tr!("settings.about.tour"), "", |ui| {
+            if widgets::button(ui, tr!("settings.about.show_tour")).clicked() {
+                show_tour = true;
+            }
+        });
         if show_tour {
             shared.outbox.push(Command::OpenTour);
         }
-        let mut open_log = false;
-        widgets::setting_row(
-            ui,
-            tr!("settings.about.log"),
-            tr!("settings.about.log.desc"),
-            |ui| {
-                if widgets::button(ui, tr!("settings.about.open_log")).clicked() {
-                    open_log = true;
-                }
-            },
-        );
-        if open_log
-            && let Err(e) = stinkshot_platform::system::reveal_in_explorer(&crate::logger::path())
-        {
-            shared.outbox.push(Command::Notify {
-                title: tr!("settings.about.log_failed").into(),
-                // No LOG_HINT here: it would point back at this button.
-                body: {
-                    log::warn!("show log: {e:#}");
-                    if stinkshot_platform::is_unsupported(&e) {
-                        tr!("shell.error.unsupported").into()
-                    } else {
-                        tr!("settings.about.log_failed.body").into()
-                    }
-                },
-                error: true,
-            });
-        }
+
+        group_title(ui, p, tr!("settings.about.troubleshooting"));
         let now = crate::logger::now_unix();
         let until = shared.config.general.detailed_logging_until;
         let mut detailed = crate::logger::detailed_active(until, now);
@@ -2764,53 +2586,37 @@ impl SettingsWindow {
             shared.config.general.detailed_logging_until =
                 detailed.then_some(now + crate::logger::DETAILED_HOURS * 3600);
         }
-        let mut save_diag = false;
-        widgets::setting_row(
-            ui,
-            tr!("settings.about.diagnostics"),
-            tr!("settings.about.diagnostics.desc"),
-            |ui| {
-                if widgets::button(ui, tr!("settings.about.diagnostics.save")).clicked() {
-                    save_diag = true;
-                }
-            },
-        );
-        if save_diag {
-            shared.outbox.push(Command::SaveDiagnostics);
-        }
-        let mut report = false;
+        let (mut save_diag, mut report) = (false, false);
         widgets::setting_row(
             ui,
             tr!("settings.about.report"),
             tr!("settings.about.report.desc"),
             |ui| {
-                if widgets::button(ui, tr!("settings.about.report.open")).clicked() {
-                    report = true;
-                }
+                // Right to left: Save Diagnostics, then Open Issues.
+                report = widgets::button(ui, tr!("settings.about.report.open")).clicked();
+                save_diag = widgets::button(ui, tr!("settings.about.diagnostics.save"))
+                    .on_hover_text(tr!("settings.about.diagnostics.tip"))
+                    .clicked();
             },
         );
+        if save_diag {
+            shared.outbox.push(Command::SaveDiagnostics);
+        }
         // The browser opens the page; Stinkshot itself requests nothing.
         if report {
             shared.outbox.push(Command::OpenUrl(ISSUES_URL.into()));
         }
-        widgets::setting_row(
-            ui,
-            tr!("settings.about.privacy"),
-            if crate::update::store_build() {
-                tr!("settings.about.privacy.desc_store")
-            } else {
-                tr!("settings.about.privacy.desc")
-            },
-            |ui| {
-                ui.label(
-                    RichText::new(tr!("settings.about.offline"))
-                        .size(13.0)
-                        .color(p.text_secondary),
-                );
-            },
-        );
-        let _ = Vec2::ZERO;
     }
+}
+
+/// Check for Updates, on About and mirrored on Privacy.
+fn update_toggle(ui: &mut Ui, shared: &mut Shared) {
+    toggle_row(
+        ui,
+        tr!("settings.about.update.toggle"),
+        tr!("settings.about.update.toggle.desc"),
+        &mut shared.config.privacy.check_for_updates,
+    );
 }
 
 #[cfg(test)]
@@ -3019,7 +2825,7 @@ mod tests {
     #[test]
     fn last_check_text_buckets() {
         let now = chrono::Utc::now();
-        assert_eq!(last_check_text(None, now), "Never checked");
+        assert_eq!(last_check_text(None, now), "");
         assert_eq!(last_check_text(Some(now), now), "Last checked just now");
         assert_eq!(
             last_check_text(Some(now - chrono::Duration::minutes(5)), now),
@@ -3048,23 +2854,19 @@ mod tests {
 
     #[test]
     fn snip_status_lines() {
-        let routes = [HotkeyField::Region, HotkeyField::Record];
         let mut h = Hotkeys::default();
-        let (s, t) = snip_status_line(&SnipStatus::Off, &h, routes);
+        let (s, t) = snip_status_line(&SnipStatus::Off, &h);
         assert!(s.is_empty() && t == Tone::Neutral, "{s}");
         h.replace_snipping_tool = true;
-        let (s, t) = snip_status_line(&SnipStatus::Active, &h, routes);
+        let (s, t) = snip_status_line(&SnipStatus::Active, &h);
         assert_eq!(t, Tone::Good);
         assert_eq!(s, "Active");
         let why = SnipStatus::Unavailable("Nope. Try again.".into());
         assert_eq!(
-            snip_status_line(&why, &h, routes),
+            snip_status_line(&why, &h),
             ("Nope. Try again.".to_string(), Tone::Bad)
         );
-        assert_eq!(
-            snip_status_line(&SnipStatus::Off, &h, routes).1,
-            Tone::Neutral
-        );
+        assert_eq!(snip_status_line(&SnipStatus::Off, &h).1, Tone::Neutral);
         // No PrintScreen binding: a note says PrtSc still opens the Snipping Tool.
         assert_eq!(snip_prtsc_note(&h), None);
         for f in HOTKEY_FIELDS {
@@ -3074,7 +2876,7 @@ mod tests {
         h.replace_snipping_tool = false;
         assert_eq!(snip_prtsc_note(&h), None);
         assert_eq!(
-            snip_status_line(&SnipStatus::Active, &h, routes).0,
+            snip_status_line(&SnipStatus::Active, &h).0,
             "Turning off\u{2026}"
         );
     }

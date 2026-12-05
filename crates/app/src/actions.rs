@@ -59,7 +59,7 @@ impl Action {
         }
     }
 
-    /// Settings helper text (sentence case).
+    /// Settings helper text (sentence case), empty when the label says it all.
     pub fn description(self) -> &'static str {
         match self {
             Action::Region => tr!("shell.action.region.desc"),
@@ -73,7 +73,8 @@ impl Action {
             Action::SelectedParagraph => tr!("shell.action.selected_paragraph.desc"),
             Action::PickColor => tr!("shell.action.pick_color.desc"),
             Action::Record => tr!("shell.action.record.desc"),
-            Action::OpenHistory => tr!("shell.action.open_history.desc"),
+            // The label says it all.
+            Action::OpenHistory => "",
         }
     }
 
@@ -196,7 +197,8 @@ mod tests {
                 let first = word.trim_start_matches('(').chars().next().unwrap();
                 assert!(first.is_uppercase(), "{} in {}", word, a.label());
             }
-            assert!(a.description().ends_with('.'));
+            let d = a.description();
+            assert!(d.is_empty() || d.ends_with('.'), "{d}");
         }
     }
 

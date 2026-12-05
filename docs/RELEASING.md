@@ -278,7 +278,7 @@ Then commit the page changes in the site repo (the binaries and manifests are gi
 Run the checks in the site repo's `DEPLOY.md`, step 4: the manifest and `SHA256SUMS` answer
 200 to non-browser clients, the live manifest carries the new version and verifies, and the
 installer downloads with the right hash. Then, on an installed older build with update checks
-on: Settings > Privacy > Check Now should offer the new version.
+on: Settings > About > Check Now should offer the new version.
 
 ### 7. Forgejo release
 
