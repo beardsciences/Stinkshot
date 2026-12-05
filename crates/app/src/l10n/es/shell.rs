@@ -42,7 +42,6 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.action.record.desc" => {
             "Selecciona una región y graba. Después guárdala como MP4 o GIF."
         }
-        "shell.action.open_history.desc" => "Abre la ventana del historial.",
         "shell.error.disk_full" => "El disco está lleno. Libera espacio y vuelve a intentarlo.",
         "shell.error.access_denied" => {
             "Windows bloqueó el acceso al archivo o la carpeta. Revisa sus permisos o elige otra carpeta."
@@ -81,13 +80,10 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.toast.copy_image.tip" => "Copiar la imagen al portapapeles",
         "shell.toast.pin.tip" => "Fijar en pantalla",
         "shell.toast.copy_text.tip" => "Copiar el texto reconocido",
-        "shell.toast.folder.tip" => "Mostrar en la carpeta",
-        "shell.toast.delete.tip" => "Mover a la Papelera de reciclaje",
         "shell.toast.dismiss" => "Descartar",
         "shell.toast.ocr_missing" => "Requiere un idioma con reconocimiento de texto en Windows",
         "shell.tray.update_check_on" => "Búsqueda de actualizaciones activada",
         "shell.tray.stop_recording" => "Detener la grabación",
-        "shell.tray.offline" => "Sin conexión",
         "shell.pin.copied" => "Copiado",
         "shell.pin.copy_failed" => "No se pudo copiar",
         "shell.pin.copy_image" => "Copiar imagen",
@@ -199,7 +195,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.update.store.body" => "Abre Microsoft Store para buscar una versión más reciente.",
         "shell.update.off" => "La búsqueda de actualizaciones está desactivada",
         "shell.update.off.body" => {
-            "Actívala en Configuración > Privacidad. Es la única solicitud de red."
+            "Actívala en Configuración > Acerca de. Es la única solicitud de red."
         }
         "shell.update.available.body" => "Descárgala desde stinkshot.com.",
         "shell.update.current" => "Stinkshot está actualizado",
@@ -213,9 +209,9 @@ pub fn get(key: &str) -> Option<&'static str> {
             "El servidor de actualizaciones no respondió. Vuelve a intentarlo más tarde."
         }
         "shell.update.failed" => "No se pudo buscar actualizaciones",
-        "shell.update.available.install" => "Actualizar ahora la instala y reinicia Stinkshot.",
+        "shell.update.available.install" => "Se reinicia al terminar.",
         "shell.update.downloading" => "Descargando Stinkshot {tag}",
-        "shell.update.downloading.body" => "Stinkshot se reinicia en la versión nueva al terminar.",
+        "shell.update.downloading.body" => "Se reinicia al terminar.",
         "shell.update.install_failed" => "No se pudo actualizar",
         "shell.update.install_stopped" => "El instalador se cerró antes de terminar.",
         "shell.update.install_failed.body" => "La descarga no terminó.",
@@ -224,7 +220,6 @@ pub fn get(key: &str) -> Option<&'static str> {
         }
         "shell.update.opening_page" => "Se abre la página de descarga en su lugar.",
         "shell.update.updated" => "Actualizado a {v}",
-        "shell.update.updated.body" => "Se conservan tu configuración, tus atajos y el historial.",
         "shell.tray.update_now" => "Actualizar a {tag}",
         "shell.toast.update_now" => "Actualizar ahora",
         "shell.toast.update_now.tip" => "Descargar, instalar y reiniciar",
@@ -254,7 +249,6 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.update.available" => "Stinkshot {tag} está disponible",
         "shell.update.current.body" => "La versión {v} es la más reciente.",
         "shell.tray.update_available" => "Actualización disponible: {tag}",
-        "shell.pin.ready" => "{name} está listo para pegar.",
         "shell.pin.opacity" => "Opacidad {pct}%",
         "shell.error.log_hint" => {
             "Los detalles están en el registro (Configuración > Acerca de > Mostrar registro)."
@@ -356,7 +350,6 @@ pub fn get(key: &str) -> Option<&'static str> {
         }
         "shell.item.image_copied" => "Imagen copiada",
         "shell.item.file_copied" => "Archivo copiado",
-        "shell.item.ready" => "Listo para pegar.",
         "shell.ocr.item_none" => "Este elemento no tiene texto reconocible.",
         "shell.item.pin_failed" => "No se pudo fijar",
         "shell.item.pin_failed.body" => {
@@ -419,7 +412,6 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.hotkey.not_set" => "Sin asignar",
         "shell.toggle.on" => "Activado",
         "shell.toggle.off" => "Desactivado",
-        "shell.about.tagline" => "Capturas y grabación de pantalla privadas para Windows",
         "shell.hotkey.phrase.invalid" => "no es una combinación de teclas válida",
         "shell.hotkey.phrase.duplicate" => "está asignado a la vez a",
         "shell.hotkey.phrase.in_use" => "ya lo usa otro programa",
@@ -453,7 +445,6 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.tour.tray.dbl" => "Doble clic en la bandeja",
         "shell.tour.tray.right" => "Clic derecho en la bandeja",
         "shell.tour.try.title" => "Cosas que probar",
-        "shell.tour.try.body" => "Cada una lleva unos segundos.",
         "shell.tour.try.wheel" => "Rueda",
         "shell.tour.try.pick" => "Elige un botón o panel con la rueda",
         "shell.tour.try.scroll" => "Captura con desplazamiento",
@@ -466,12 +457,7 @@ pub fn get(key: &str) -> Option<&'static str> {
             "Asigna un atajo de región en Configuración > Atajos de teclado o usa el icono de la bandeja."
         }
         "shell.tour.privacy.title" => "Tus capturas nunca salen de tu PC",
-        "shell.tour.privacy.body" => "Stinkshot funciona sin conexión a internet.",
         "shell.tour.privacy.captures" => "Capturas",
-        "shell.tour.privacy.ocr" => "Reconocimiento de texto",
-        "shell.tour.privacy.ocr.what" => "Funciona sin conexión en Windows",
-        "shell.tour.privacy.accounts" => "Cuentas y telemetría",
-        "shell.tour.privacy.accounts.what" => "Ninguna",
         "shell.tour.privacy.updates" => "Búsqueda de actualizaciones",
         "shell.tour.privacy.updates.what" => "Desactivada hasta que la actives",
         "shell.a11y.item" => "{source}, {w} por {h}, {date}",

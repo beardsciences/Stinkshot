@@ -563,7 +563,7 @@ impl Surface for Pin {
                     let cmd = match res {
                         Ok(()) => Command::Notify {
                             title: tr!("shell.pin.copied").into(),
-                            body: tr!("shell.pin.ready", name = self.title),
+                            body: String::new(),
                             error: false,
                         },
                         Err(e) => Command::Notify {

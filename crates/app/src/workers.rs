@@ -1157,7 +1157,7 @@ pub fn copy_item_image(env: &Env, id: ItemId) {
             }
         };
         match run() {
-            Ok(title) => env.notify(title, tr!("shell.item.ready"), false),
+            Ok(title) => env.notify(title, "", false),
             Err(e) => env.notify(tr!("shell.pin.copy_failed"), item_copy_error(&e), true),
         }
     });

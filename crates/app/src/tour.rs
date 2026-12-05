@@ -71,8 +71,8 @@ fn body(step: Step, cfg: &Config) -> String {
                 tr!("shell.tour.hotkeys.body", key = key)
             }
         }
-        Step::Privacy => tr!("shell.tour.privacy.body").into(),
-        Step::Try => tr!("shell.tour.try.body").into(),
+        // The title and the rows say it all.
+        Step::Privacy | Step::Try => String::new(),
     }
 }
 
@@ -93,11 +93,6 @@ fn detail_rows(step: Step, cfg: &Config) -> Vec<(String, String)> {
             (
                 tr!("shell.tour.privacy.captures").to_string(),
                 cfg.history_folder().display().to_string(),
-            ),
-            pair("shell.tour.privacy.ocr", "shell.tour.privacy.ocr.what"),
-            pair(
-                "shell.tour.privacy.accounts",
-                "shell.tour.privacy.accounts.what",
             ),
             pair(
                 "shell.tour.privacy.updates",
@@ -281,11 +276,10 @@ impl Surface for TourWindow {
                         .font(theme::semibold(22.0))
                         .color(p.text),
                 );
-                ui.label(
-                    RichText::new(body(step, &shared.config))
-                        .size(14.0)
-                        .color(p.text_secondary),
-                );
+                let body = body(step, &shared.config);
+                if !body.is_empty() {
+                    ui.label(RichText::new(body).size(14.0).color(p.text_secondary));
+                }
                 let rows = detail_rows(step, &shared.config);
                 if !rows.is_empty() {
                     ui.add_space(4.0);
@@ -451,7 +445,10 @@ mod tests {
     fn privacy_step_shows_the_captures_folder() {
         let cfg = Config::default();
         let rows = detail_rows(Step::Privacy, &cfg);
+        // Only the captures folder and the update check.
+        assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].1, cfg.history_folder().display().to_string());
+        assert_eq!(rows[1].0, tr!("shell.tour.privacy.updates"));
     }
 
     #[test]

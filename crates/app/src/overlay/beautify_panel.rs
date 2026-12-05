@@ -330,9 +330,7 @@ pub fn panel(
                                 }
                             });
                         }
-                        BackgroundKind::Blurred => {
-                            panels::caption(ui, tr!("overlay.beautify.blurred_desc"), pal);
-                        }
+                        BackgroundKind::Blurred => {}
                     }
 
                     ui.horizontal(|ui| {

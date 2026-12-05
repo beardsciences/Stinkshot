@@ -1310,7 +1310,8 @@ impl Shell {
         if shell.shared.ocr.is_none() {
             log::info!("no OCR language installed; OCR features will report that");
         }
-        if !launched_with_command && welcome {
+        // The tour says the same on the first run, so the toast waits until it was seen.
+        if !launched_with_command && welcome && shell.shared.config.general.tour_seen {
             let body = welcome_body(&shell.shared.config.hotkeys.region);
             shell.notify(tr!("shell.welcome.title"), body, false);
         }
@@ -3354,7 +3355,7 @@ impl Shell {
         if updated && self.shared.config.general.show_toast {
             self.push_toast(ToastKind::Updated {
                 title: tr!("shell.update.updated", v = current).to_string(),
-                body: tr!("shell.update.updated.body").to_string(),
+                body: String::new(),
             });
         }
     }

@@ -32,28 +32,18 @@ pub fn get(key: &str) -> Option<&'static str> {
         "history.app.unknown" => "Desconocida",
         "history.item.fallback" => "Captura",
         "history.empty.title" => "Aún no hay capturas",
-        "history.empty.hint_tray" => {
-            "Usa el botón de abajo o el icono de la bandeja. Las capturas se guardan aquí y puedes buscarlas por su texto."
-        }
-        "history.empty.hint_key" => {
-            "Presiona {key} para capturar una región. Las capturas se guardan aquí y puedes buscarlas por su texto."
-        }
+        "history.empty.hint_tray" => "Usa el botón de abajo o el icono de la bandeja.",
+        "history.empty.hint_key" => "Presiona {key} para capturar una región.",
         "history.empty.capture" => "Capturar una región",
         "history.nomatch.title" => "Nada coincide",
         "history.nomatch.body" => "Prueba otras palabras o borra los filtros.",
         "history.clear_filters" => "Borrar filtros",
         "history.retention.day" => "1 día",
         "history.retention.days" => "{n} días",
-        "history.retention.days_and_size" => {
-            "Se conservan {days} o {size}. Las destacadas se conservan siempre. En uso: {used}."
-        }
-        "history.retention.days_only" => {
-            "Se conservan {days}. Las destacadas se conservan siempre. En uso: {used}."
-        }
-        "history.retention.size_only" => {
-            "Se conservan hasta {size}. Las destacadas se conservan siempre. En uso: {used}."
-        }
-        "history.retention.everything" => "Se conserva todo. En uso: {used}.",
+        "history.retention.days_and_size" => "{days} \u{b7} {size} \u{b7} {used} en uso",
+        "history.retention.days_only" => "{days} \u{b7} {used} en uso",
+        "history.retention.size_only" => "{size} \u{b7} {used} en uso",
+        "history.retention.everything" => "Se conserva todo \u{b7} {used} en uso",
         "history.retention.tip" => "Cambiar cuánto se guarda el historial",
         "history.results.one" => "1 captura",
         "history.results.many" => "{n} capturas",
@@ -89,9 +79,8 @@ pub fn get(key: &str) -> Option<&'static str> {
         "history.nav.settings" => "Abrir configuración",
         "history.nav.settings_tip" => "Abrir configuración ({key})",
         "history.open_folder" => "Abrir carpeta",
-        "history.no_ocr" => {
-            "La búsqueda solo abarca títulos de ventana y nombres de aplicación. {help}"
-        }
+        "history.no_ocr" => "La búsqueda por texto necesita un idioma de OCR de Windows.",
+        "history.no_ocr.add" => "Agregar un idioma",
         "history.folder_error.title" => "No se pudo abrir la carpeta",
         "history.folder_error.fix" => {
             "Windows no pudo abrir la carpeta del historial. Revísala en Configuración > Historial."

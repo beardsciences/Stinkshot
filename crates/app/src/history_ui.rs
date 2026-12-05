@@ -1507,23 +1507,50 @@ impl Surface for HistoryWindow {
                 top += 24.0;
             }
             if !ocr_available {
-                let msg = tr!(
-                    "history.no_ocr",
-                    help = crate::l10n::tr!("shell.ocr.none.body")
-                );
+                // Text search needs a recognition language; the button opens the Windows page
+                // that adds one, like Settings > History.
+                let label = tr!("history.no_ocr.add");
+                let btn_w = ui
+                    .painter()
+                    .layout_no_wrap(label.to_string(), uc::font(13.0), p.text)
+                    .size()
+                    .x
+                    + 28.0;
                 let g = ui.painter().layout(
-                    msg.to_string(),
+                    tr!("history.no_ocr").to_string(),
                     uc::font(12.0),
                     p.text_secondary,
-                    inner.width() - 28.0,
+                    (inner.width() - 28.0 - btn_w - 12.0).max(80.0),
                 );
                 let r = Rect::from_min_size(
                     pos2(inner.left(), top),
-                    vec2(inner.width(), g.size().y + 20.0),
+                    vec2(inner.width(), (g.size().y + 20.0).max(48.0)),
                 );
                 uc::card(ui, r, 8, p.card, p.stroke);
+                let text_y = r.center().y - g.size().y / 2.0;
                 ui.painter()
-                    .galley(r.min + vec2(14.0, 10.0), g, p.text_secondary);
+                    .galley(pos2(r.left() + 14.0, text_y), g, p.text_secondary);
+                let br = Rect::from_min_size(
+                    pos2(r.right() - 8.0 - btn_w, r.center().y - 16.0),
+                    vec2(btn_w, 32.0),
+                );
+                if uc::rect_button(
+                    ui,
+                    "no_ocr_add",
+                    br,
+                    label,
+                    uc::BtnKind::Neutral,
+                    true,
+                    p,
+                    accent,
+                )
+                .clicked()
+                    && let Err(e) = stinkshot_platform::system::open_path(std::path::Path::new(
+                        crate::settings_ui::LANGUAGE_SETTINGS_URI,
+                    ))
+                {
+                    log::warn!("open language settings: {e:#}");
+                }
                 top = r.bottom() + 12.0;
             }
             if let Some(err) = &load_error {
@@ -2372,9 +2399,10 @@ mod tests {
 
     #[test]
     fn titles_and_apps_are_prettified() {
-        assert_eq!(empty_hint("Print Screen"), {
-            "Press Print Screen to capture a region. Captures are saved here, searchable by their text."
-        });
+        assert_eq!(
+            empty_hint("Print Screen"),
+            "Press Print Screen to capture a region."
+        );
         assert!(!empty_hint("Not Set").contains("Press"));
         assert!(!empty_hint("").contains("Press"));
         assert_eq!(pretty_app("firefox"), "Firefox");
@@ -2473,19 +2501,13 @@ mod tests {
         let two_gb = 2_254_857_831;
         assert_eq!(
             retention_summary(90, 5.0, two_gb),
-            "Keeping 90 days or 5 GB. Starred stay forever. 2.1 GB used."
+            "90 days \u{b7} 5 GB \u{b7} 2.1 GB used"
         );
-        assert_eq!(
-            retention_summary(1, 0.0, 0),
-            "Keeping 1 day. Starred stay forever. 0 B used."
-        );
-        assert_eq!(
-            retention_summary(0, 2.5, 0),
-            "Keeping up to 2.5 GB. Starred stay forever. 0 B used."
-        );
+        assert_eq!(retention_summary(1, 0.0, 0), "1 day \u{b7} 0 B used");
+        assert_eq!(retention_summary(0, 2.5, 0), "2.5 GB \u{b7} 0 B used");
         assert_eq!(
             retention_summary(0, 0.0, two_gb),
-            "Keeping everything. 2.1 GB used."
+            "Keeping everything \u{b7} 2.1 GB used"
         );
     }
 

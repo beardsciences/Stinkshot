@@ -147,8 +147,8 @@ impl ToastAction {
             ToastAction::Copy => tr!("shell.toast.copy_image.tip"),
             ToastAction::Pin => tr!("shell.toast.pin.tip"),
             ToastAction::CopyText => tr!("shell.toast.copy_text.tip"),
-            ToastAction::Folder => tr!("shell.toast.folder.tip"),
-            ToastAction::Delete => tr!("shell.toast.delete.tip"),
+            // Icon buttons: the label is the tooltip.
+            ToastAction::Folder | ToastAction::Delete => self.label(),
             ToastAction::Play => tr!("shell.toast.play"),
             ToastAction::UpdateNow => tr!("shell.toast.update_now.tip"),
             ToastAction::Download => tr!("shell.toast.download.tip"),

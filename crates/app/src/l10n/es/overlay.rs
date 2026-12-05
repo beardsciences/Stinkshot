@@ -274,7 +274,6 @@ pub fn get(key: &str) -> Option<&'static str> {
         "overlay.beautify.solid" => "Sólido",
         "overlay.beautify.blurred" => "Desenfocado",
         "overlay.beautify.gradient_tip" => "De {from} a {to}",
-        "overlay.beautify.blurred_desc" => "Hecho a partir de la propia captura.",
         "overlay.beautify.padding" => "Margen",
         "overlay.beautify.corners" => "Esquinas",
         "overlay.beautify.shadow" => "Sombra",

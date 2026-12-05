@@ -71,13 +71,14 @@ const ID_HELP: &str = "help";
 const ID_QUIT: &str = "quit";
 const ID_UPDATE: &str = "update";
 
+/// "Stinkshot 1.2.3", plus "Update Checks On" while the only network feature is on.
 fn header_text(config: &Config) -> String {
-    let state = if crate::update::checks_allowed(config) {
-        tr!("shell.tray.update_check_on")
+    let version = format!("Stinkshot {}", env!("CARGO_PKG_VERSION"));
+    if crate::update::checks_allowed(config) {
+        format!("{version} \u{b7} {}", tr!("shell.tray.update_check_on"))
     } else {
-        tr!("shell.tray.offline")
-    };
-    format!("Stinkshot {} \u{b7} {}", env!("CARGO_PKG_VERSION"), state)
+        version
+    }
 }
 
 fn entry_text(label: &str, hotkey: &str) -> String {
@@ -449,9 +450,16 @@ mod tests {
     }
 
     #[test]
-    fn header_mentions_offline_by_default() {
-        let cfg = Config::default();
-        assert!(header_text(&cfg).ends_with("Offline"));
-        assert!(header_text(&cfg).starts_with("Stinkshot "));
+    fn header_is_the_version_by_default() {
+        let mut cfg = Config::default();
+        assert_eq!(
+            header_text(&cfg),
+            format!("Stinkshot {}", env!("CARGO_PKG_VERSION"))
+        );
+        cfg.privacy.check_for_updates = true;
+        assert_eq!(
+            header_text(&cfg).ends_with("Update Checks On"),
+            crate::update::checks_allowed(&cfg)
+        );
     }
 }

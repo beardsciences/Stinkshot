@@ -32,24 +32,18 @@ pub fn get(key: &str) -> Option<&'static str> {
         "history.app.unknown" => "Unknown",
         "history.item.fallback" => "Capture",
         "history.empty.title" => "No Captures Yet",
-        "history.empty.hint_tray" => {
-            "Use the button below or the tray icon. Captures are saved here, searchable by their text."
-        }
-        "history.empty.hint_key" => {
-            "Press {key} to capture a region. Captures are saved here, searchable by their text."
-        }
+        "history.empty.hint_tray" => "Use the button below or the tray icon.",
+        "history.empty.hint_key" => "Press {key} to capture a region.",
         "history.empty.capture" => "Capture a Region",
         "history.nomatch.title" => "Nothing Matches",
         "history.nomatch.body" => "Try other words or clear the filters.",
         "history.clear_filters" => "Clear Filters",
         "history.retention.day" => "1 day",
         "history.retention.days" => "{n} days",
-        "history.retention.days_and_size" => {
-            "Keeping {days} or {size}. Starred stay forever. {used} used."
-        }
-        "history.retention.days_only" => "Keeping {days}. Starred stay forever. {used} used.",
-        "history.retention.size_only" => "Keeping up to {size}. Starred stay forever. {used} used.",
-        "history.retention.everything" => "Keeping everything. {used} used.",
+        "history.retention.days_and_size" => "{days} \u{b7} {size} \u{b7} {used} used",
+        "history.retention.days_only" => "{days} \u{b7} {used} used",
+        "history.retention.size_only" => "{size} \u{b7} {used} used",
+        "history.retention.everything" => "Keeping everything \u{b7} {used} used",
         "history.retention.tip" => "Change History Retention",
         "history.results.one" => "1 capture",
         "history.results.many" => "{n} captures",
@@ -81,7 +75,8 @@ pub fn get(key: &str) -> Option<&'static str> {
         "history.nav.settings" => "Open Settings",
         "history.nav.settings_tip" => "Open Settings ({key})",
         "history.open_folder" => "Open Folder",
-        "history.no_ocr" => "Search only covers window titles and app names. {help}",
+        "history.no_ocr" => "Text search needs a Windows OCR language.",
+        "history.no_ocr.add" => "Add a Language",
         "history.folder_error.title" => "Could Not Open Folder",
         "history.folder_error.fix" => {
             "Windows could not open the history folder. Check it in Settings > History."
@@ -177,6 +172,7 @@ pub const KEYS: &[&str] = &[
     "history.nav.settings_tip",
     "history.open_folder",
     "history.no_ocr",
+    "history.no_ocr.add",
     "history.folder_error.title",
     "history.folder_error.fix",
     "history.delete.body",
