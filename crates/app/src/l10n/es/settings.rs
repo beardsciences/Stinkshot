@@ -232,7 +232,6 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.privacy.clipboard_history.desc" => {
             "Permite que Win+V guarde lo que copia Stinkshot."
         }
-        "settings.about.license" => "Licencia",
         "settings.about.source" => "Código fuente",
         "settings.about.copied" => "Copiado",
         "settings.about.copy_link" => "Copiar enlace",

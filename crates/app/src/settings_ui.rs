@@ -2495,13 +2495,6 @@ impl SettingsWindow {
         self.update_rows(ui, shared);
 
         group_title(ui, p, tr!("settings.about.project"));
-        widgets::setting_row(ui, tr!("settings.about.license"), "", |ui| {
-            ui.label(
-                RichText::new("GPL-3.0-or-later") // l10n-ok
-                    .size(13.0)
-                    .color(p.text_secondary),
-            );
-        });
         let copied = self
             .copied_url_at
             .is_some_and(|t| t.elapsed() < Duration::from_secs(2));
