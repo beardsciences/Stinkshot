@@ -20,6 +20,30 @@ write entries for people who use Stinkshot, not for people who read the diff.
 - Your Record MP4 hotkey becomes the Record hotkey. A custom Record GIF hotkey keeps working as
   a second Record key, shown in Settings > Hotkeys; setting or clearing Record there removes it.
   The old Ctrl+Alt+G default is freed. `stinkshot gif` still starts a recording.
+- Settings cleanup: shorter descriptions, and rows that only repeated their title lost theirs.
+  Help no longer lists features. The Region After Delay setting moved to the top of Capture.
+  Manage Palette is part of Palette Colors. The Refresh Devices row became a refresh button
+  beside the microphone and webcam pickers.
+- Updates moved to Settings > About: Check for Updates, the last check with Check Now, and a
+  newer release with What's New and Update Now. Privacy keeps the Check for Updates switch.
+- About shows the version and license under the logo. Report a Problem now holds Save
+  Diagnostics and Open Issues; the Log row is gone (Help > File Locations shows the log).
+- Privacy drops the info card, the History link and the settings file line (Help > File
+  Locations has it).
+- History's footer reads like "30 days · 5 GB · 1.2 GB used". Without a text recognition
+  language, History offers Add a Language.
+- The tray header shows only the version, plus "Update Checks On" while checks are on.
+- The welcome notification waits until the tour was seen, and the tour's privacy step lists
+  only the captures folder and the update check.
+- Some notifications are shorter (copied, updated, update downloading).
+
+### Fixed
+
+- Index Text for Search can no longer be switched while no text recognition language is
+  installed (it did nothing).
+- Include Mouse Cursor says that the editor uses Movable Cursor instead when that is on.
+- The unused Freeze Screen setting is gone from the settings file (the screen always freezes).
+  Old settings files still load.
 
 ## [0.1.7] - 2026-12-01
 

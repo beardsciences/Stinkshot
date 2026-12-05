@@ -393,28 +393,84 @@ fn surface_shots() {
             &shot("history-search2"),
         );
 
-        // Settings pages this work changed.
+        // History with nothing in it.
+        let empty = Arc::new(
+            stinkshot_history::History::open(&{
+                let d = dir.join("history-empty");
+                let _ = std::fs::remove_dir_all(&d);
+                std::fs::create_dir_all(&d).unwrap();
+                d
+            })
+            .expect("history"),
+        );
+        let mut esh = shared(empty, fonts.clone(), true);
+        let mut hw = crate::history_ui::HistoryWindow::new(&esh);
+        shoot(
+            &gpu,
+            &mut esh,
+            Vec2::new(1280.0, 800.0),
+            2.0,
+            &none,
+            &mut hw,
+            &shot("history-empty"),
+        );
+
+        // Every Settings page, at the default and at the minimum window width.
         use crate::settings_ui::Section as S;
-        for (page, section) in [
+        let pages = [
             ("general", S::General),
-            ("capture", S::Capture),
             ("hotkeys", S::Hotkeys),
+            ("capture", S::Capture),
+            ("editor", S::Editor),
+            ("recording", S::Recording),
             ("history", S::History),
             ("privacy", S::Privacy),
+            ("help", S::Help),
             ("about", S::About),
+        ];
+        for (width, suffix) in [(1040.0, ""), (760.0, "-narrow")] {
+            for (page, section) in pages {
+                let mut sw = crate::settings_ui::SettingsWindow::new(&sh);
+                sw.show_section(section);
+                shoot(
+                    &gpu,
+                    &mut sh,
+                    Vec2::new(width, 1700.0),
+                    1.5,
+                    &none,
+                    &mut sw,
+                    &shot(&format!("settings-{page}{suffix}")),
+                );
+            }
+        }
+        // About with update checks on: the status row, then a newer release.
+        sh.config.privacy.check_for_updates = true;
+        sh.config.privacy.last_update_check = Some(chrono::Utc::now() - chrono::Duration::hours(2));
+        for (name, update) in [
+            ("about-updates", crate::state::UpdateState::None),
+            (
+                "about-available",
+                crate::state::UpdateState::Available {
+                    tag: "0.2.0".into(),
+                    self_update: true,
+                },
+            ),
         ] {
+            sh.update = update;
             let mut sw = crate::settings_ui::SettingsWindow::new(&sh);
-            sw.show_section(section);
+            sw.show_section(S::About);
             shoot(
                 &gpu,
                 &mut sh,
-                Vec2::new(1040.0, 1400.0),
+                Vec2::new(1040.0, 1100.0),
                 1.5,
                 &none,
                 &mut sw,
-                &shot(&format!("settings-{page}")),
+                &shot(&format!("settings-{name}")),
             );
         }
+        sh.update = Default::default();
+        sh.config = Config::default();
 
         // Recording bar with a summary too long for its line.
         let mut hud = crate::record_ui::RecordHud::new(
