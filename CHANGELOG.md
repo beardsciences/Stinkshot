@@ -20,6 +20,9 @@ write entries for people who use Stinkshot, not for people who read the diff.
 - Your Record MP4 hotkey becomes the Record hotkey. A custom Record GIF hotkey keeps working as
   a second Record key, shown in Settings > Hotkeys; setting or clearing Record there removes it.
   The old Ctrl+Alt+G default is freed. `stinkshot gif` still starts a recording.
+- Settings > Recording: Microphone Device and Webcam Device grey out while their toggle is off.
+  The GIF group is now GIF Export.
+- The Tour button moved from About to Help.
 - Settings cleanup: shorter descriptions, and rows that only repeated their title lost theirs.
   Help no longer lists features. The Region After Delay setting moved to the top of Capture.
   Manage Palette is part of Palette Colors. The Refresh Devices row became a refresh button
@@ -39,6 +42,7 @@ write entries for people who use Stinkshot, not for people who read the diff.
 
 ### Fixed
 
+- Palette and accent swatches in Settings show in their saved order instead of reversed.
 - Index Text for Search can no longer be switched while no text recognition language is
   installed (it did nothing).
 - Include Mouse Cursor says that the editor uses Movable Cursor instead when that is on.

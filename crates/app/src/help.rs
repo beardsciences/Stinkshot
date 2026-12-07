@@ -163,6 +163,20 @@ fn locations(cfg: &Config) -> [(&'static str, PathBuf, bool); 3] {
 /// The Help page body (Settings draws the page title).
 pub fn page(ui: &mut Ui, shared: &mut Shared) {
     let p = uc::pal(shared);
+    let mut show_tour = false;
+    widgets::setting_row(ui, crate::l10n::tr!("settings.help.tour"), "", |ui| {
+        if widgets::button(ui, crate::l10n::tr!("settings.help.show_tour")).clicked() {
+            show_tour = true;
+        }
+    });
+    if show_tour {
+        shared.outbox.push(Command::OpenTour);
+    }
+    // Settings search only finds the Tour row here; the reference cards below are not rows.
+    if crate::settings_search::searching() {
+        return;
+    }
+
     group_title(ui, shared, lookup(text::HOTKEYS), "");
     rows_card(ui, shared, &hotkey_rows(&shared.config.hotkeys));
     ui.add_space(4.0);

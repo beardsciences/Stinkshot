@@ -85,7 +85,7 @@ const SECTIONS: [(Section, &str); 9] = [
 
 /// Synonym keys searched along with each page's name (Help is not searched: it has no
 /// settings).
-const SEARCH_KEYWORDS: [(Section, &str); 8] = [
+const SEARCH_KEYWORDS: [(Section, &str); 9] = [
     (Section::General, "settings.search.kw.general"),
     (Section::Hotkeys, "settings.search.kw.hotkeys"),
     (Section::Capture, "settings.search.kw.capture"),
@@ -93,6 +93,7 @@ const SEARCH_KEYWORDS: [(Section, &str); 8] = [
     (Section::Recording, "settings.search.kw.recording"),
     (Section::History, "settings.search.kw.history"),
     (Section::Privacy, "settings.search.kw.privacy"),
+    (Section::Help, "settings.search.kw.help"),
     (Section::About, "settings.search.kw.about"),
 ];
 
@@ -1295,7 +1296,15 @@ fn commit_text(ui: &mut Ui, id: &str, current: &str, width: f32, hint: &str) -> 
 /// Row of colour swatches; returns the clicked colour.
 fn swatch_row(ui: &mut Ui, colors: &[String], selected: &str, ring: Color32) -> Option<String> {
     let mut picked = None;
-    for hex in colors {
+    // In a right-to-left row the first color would land rightmost; keep the stored order
+    // reading left to right.
+    let rtl = ui.layout().prefer_right_to_left();
+    let ordered: Vec<&String> = if rtl {
+        colors.iter().rev().collect()
+    } else {
+        colors.iter().collect()
+    };
+    for hex in ordered {
         let Some(c) = uc::hex_to_color(hex) else {
             continue;
         };
@@ -1938,7 +1947,9 @@ impl SettingsWindow {
                 ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
                     ui.with_layout(rtl, |ui| {
                         let palette = e.palette.clone();
-                        for (i, hex) in palette.iter().enumerate() {
+                        // Right to left draws the first color rightmost; reverse so the stored order reads
+                        // left to right.
+                        for (i, hex) in palette.iter().enumerate().rev() {
                             let (changed, resp) = color_button(ui, hex);
                             if let Some(h) = changed {
                                 // Keep the default color in sync when its swatch is edited.
@@ -2080,33 +2091,42 @@ impl SettingsWindow {
             });
             refresh
         };
-        rescan |= dev_row(
-            ui,
-            "mic_dev",
-            tr!("settings.recording.mic_device"),
-            if loaded {
-                tr!("settings.recording.mic_device.desc")
-            } else {
-                tr!("settings.recording.scanning")
-            },
-            &mut r.mic_device,
-            &mic_opts,
-            r.microphone,
-        );
+        // Greyed out with their toggle, like Webcam Size.
+        rescan |= ui
+            .add_enabled_ui(r.microphone, |ui| {
+                dev_row(
+                    ui,
+                    "mic_dev",
+                    tr!("settings.recording.mic_device"),
+                    if loaded {
+                        tr!("settings.recording.mic_device.desc")
+                    } else {
+                        tr!("settings.recording.scanning")
+                    },
+                    &mut r.mic_device,
+                    &mic_opts,
+                    r.microphone,
+                )
+            })
+            .inner;
         toggle_row(ui, tr!("settings.recording.webcam"), "", &mut r.webcam);
-        rescan |= dev_row(
-            ui,
-            "cam_dev",
-            tr!("settings.recording.webcam_device"),
-            if loaded {
-                ""
-            } else {
-                tr!("settings.recording.scanning")
-            },
-            &mut r.webcam_device,
-            &cam_opts,
-            r.webcam,
-        );
+        rescan |= ui
+            .add_enabled_ui(r.webcam, |ui| {
+                dev_row(
+                    ui,
+                    "cam_dev",
+                    tr!("settings.recording.webcam_device"),
+                    if loaded {
+                        ""
+                    } else {
+                        tr!("settings.recording.scanning")
+                    },
+                    &mut r.webcam_device,
+                    &cam_opts,
+                    r.webcam,
+                )
+            })
+            .inner;
         ui.add_enabled_ui(r.webcam, |ui| {
             slider_row(
                 ui,
@@ -2544,15 +2564,6 @@ impl SettingsWindow {
         }
         if copied {
             ui.ctx().request_repaint_after(Duration::from_millis(500));
-        }
-        let mut show_tour = false;
-        widgets::setting_row(ui, tr!("settings.about.tour"), "", |ui| {
-            if widgets::button(ui, tr!("settings.about.show_tour")).clicked() {
-                show_tour = true;
-            }
-        });
-        if show_tour {
-            shared.outbox.push(Command::OpenTour);
         }
 
         group_title(ui, p, tr!("settings.about.troubleshooting"));

@@ -25,6 +25,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.search.kw.recording" => "video grabación de pantalla",
         "settings.search.kw.history" => "biblioteca capturas",
         "settings.search.kw.privacy" => "seguridad red",
+        "settings.search.kw.help" => "recorrido guía tutorial",
         "settings.search.kw.about" => {
             "versión información actualizar actualización actualizaciones buscar nueva"
         }
@@ -196,7 +197,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.recording.webcam_device" => "Dispositivo de cámara web",
         "settings.recording.webcam_size" => "Tamaño de la cámara web",
         "settings.recording.refresh" => "Actualizar dispositivos",
-        "settings.recording.gif" => "Salida GIF",
+        "settings.recording.gif" => "Exportar GIF",
         "settings.recording.gif_fps" => "FPS del GIF",
         "settings.recording.gif_width" => "Ancho máximo del GIF",
         "settings.history.folder" => "Carpeta del historial",
@@ -277,8 +278,8 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.about.report.desc" => "Adjunta el archivo de diagnóstico.",
         "settings.about.report.open" => "Ver problemas",
         "settings.nav.help" => "Ayuda",
-        "settings.about.tour" => "Recorrido",
-        "settings.about.show_tour" => "Ver recorrido",
+        "settings.help.tour" => "Recorrido",
+        "settings.help.show_tour" => "Ver recorrido",
         "settings.help.hotkeys" => "Atajos globales",
         "settings.help.change_hotkeys" => "Cambiar atajos",
         "settings.help.editor" => "Atajos del editor",
