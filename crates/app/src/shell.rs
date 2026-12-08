@@ -757,15 +757,33 @@ struct HwndState {
     icon: Option<(stinkshot_platform::Hwnd, u32)>,
     /// UI Automation provider for screen readers (`a11y.rs`).
     a11y: Option<crate::a11y::Attached>,
-    /// Shown but still cloaked, with the frames presented on it since
-    /// (`Surface::reveal_when_painted`).
-    reveal: Option<(stinkshot_platform::Hwnd, u8)>,
+    /// Shown but still cloaked (`Surface::reveal_when_painted`).
+    reveal: Option<Reveal>,
 }
 
-/// Frames presented on a cloaked window before it is uncloaked. The overlay measured a
+/// A window shown cloaked, waiting for its first frames to be on screen.
+struct Reveal {
+    hwnd: stinkshot_platform::Hwnd,
+    /// Frames painted on it since it was shown.
+    painted: u8,
+    /// DWM's composed-frame count when `painted` reached `REVEAL_AFTER_PRESENTS`.
+    composed_at: Option<u64>,
+}
+
+/// Frames painted on a cloaked window before it may be uncloaked. The overlay measured a
 /// white frame in 3 of 6 opens when uncloaked after the first present, none in 16 after
-/// the second (overlay `prepare_window`).
-const REVEAL_AFTER_PRESENTS: u8 = 2;
+/// the second (overlay `prepare_window`). One more covers a frame egui-wgpu skipped
+/// without presenting (a surface still being configured reports Outdated).
+const REVEAL_AFTER_PRESENTS: u8 = 3;
+
+/// Compositions DWM must finish after that before uncloaking, so the presented frames have
+/// replaced the white it fills a new window with (Firefox bug 1824053, Chromium's
+/// cloak-then-uncloak fix). Waited for without blocking.
+const REVEAL_AFTER_COMPOSITIONS: u64 = 1;
+
+/// Painted frames after which a window is uncloaked regardless (DWM not reporting
+/// compositions, displays idle): never leave it invisible.
+const REVEAL_GIVE_UP_FRAMES: u8 = 30;
 
 /// Region After Delay: wait between closing the countdown and freezing the screen, so
 /// the countdown window is gone even when Hide Stinkshot From Captures is off.
@@ -947,28 +965,50 @@ fn adopt(
     if reveal {
         sysutil::set_cloaked(hwnd, true);
         sysutil::show_window_no_activate(hwnd);
-        st.reveal = Some((hwnd, 0));
+        st.reveal = Some(Reveal {
+            hwnd,
+            painted: 0,
+            composed_at: None,
+        });
     }
     if focus {
         window_util::force_foreground(hwnd);
     }
 }
 
-/// After each present: uncloak a revealing window once `REVEAL_AFTER_PRESENTS` frames are
-/// on it.
+/// After each painted frame: uncloak a revealing window once `REVEAL_AFTER_PRESENTS` frames
+/// are painted on it and DWM has composed since (or after `REVEAL_GIVE_UP_FRAMES`).
 fn reveal_tick(title: &str, st: &mut HwndState) {
-    let Some((hwnd, presented)) = &mut st.reveal else {
+    let Some(r) = &mut st.reveal else {
         return;
     };
-    *presented += 1;
-    if *presented < REVEAL_AFTER_PRESENTS {
+    r.painted = r.painted.saturating_add(1);
+    if r.painted < REVEAL_AFTER_PRESENTS {
         return;
     }
-    let (hwnd, presented) = (*hwnd, *presented);
+    let composed = sysutil::dwm_composed_frames();
+    let ready = match (r.composed_at, composed) {
+        // DWM will not say: the painted frames are all there is to go on.
+        (_, None) => true,
+        (None, Some(now)) => {
+            r.composed_at = Some(now);
+            false
+        }
+        (Some(at), Some(now)) => now.saturating_sub(at) >= REVEAL_AFTER_COMPOSITIONS,
+    };
+    if !ready && r.painted < REVEAL_GIVE_UP_FRAMES {
+        return;
+    }
+    let (hwnd, painted) = (r.hwnd, r.painted);
     st.reveal = None;
     sysutil::set_cloaked(hwnd, false);
     log::info!(
-        "{title}: shown after {presented} frames; window alpha: {}",
+        "{title}: shown after {painted} frames{}; window alpha: {}",
+        if ready {
+            ""
+        } else {
+            " (gave up waiting for DWM)"
+        },
         crate::gpu::window_alpha_summary()
     );
 }
@@ -1080,6 +1120,9 @@ struct Shell {
     next_overlay_tray: bool,
     rec: Rec,
     exporting: bool,
+    /// The one format the running export was asked for; becomes `recording.last_format`
+    /// only once something was saved.
+    export_format: Option<VideoFormat>,
     trim_closed_by_user: bool,
     scroll: Option<ScrollFlow>,
 
@@ -1303,6 +1346,7 @@ impl Shell {
             next_overlay_tray: false,
             rec: Rec::Idle,
             exporting: false,
+            export_format: None,
             trim_closed_by_user: false,
             scroll: None,
             resolved_theme,
@@ -2694,19 +2738,12 @@ impl Shell {
             self.touch();
             return;
         }
-        // One format picked: it is the Trim window's primary choice next time.
-        if as_gif != as_mp4 {
-            let format = if as_gif {
-                VideoFormat::Gif
-            } else {
-                VideoFormat::Mp4
-            };
-            let rc = &mut self.shared.config.recording;
-            if rc.last_format != format {
-                rc.last_format = format;
-                self.shared.config_dirty = true;
-            }
-        }
+        // One format picked: once saved, it is the Trim window's primary choice next time.
+        self.export_format = (as_gif != as_mp4).then_some(if as_gif {
+            VideoFormat::Gif
+        } else {
+            VideoFormat::Mp4
+        });
         self.exporting = true;
         if let Some(t) = &mut self.trim {
             t.s.set_progress(Some(0.0));
@@ -3208,6 +3245,14 @@ impl Shell {
     fn exported(&mut self, x: workers::Exported) {
         self.exporting = false;
         self.touch();
+        let format = self.export_format.take();
+        if let Some(format) = format.filter(|_| !x.items.is_empty()) {
+            let rc = &mut self.shared.config.recording;
+            if rc.last_format != format {
+                rc.last_format = format;
+                self.shared.config_dirty = true;
+            }
+        }
         // Nothing written: the raw recording is still on disk, so keep (or reopen) the trim
         // window and let Save be retried rather than strand the file.
         if let Some(err) = &x.error

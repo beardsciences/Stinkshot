@@ -265,6 +265,22 @@ pub fn on_screen(hwnd: stinkshot_platform::Hwnd) -> bool {
     visible && (r.is_err() || cloaked == 0)
 }
 
+/// Frames the desktop compositor (DWM) has composed so far, or None if it will not say.
+/// Used to uncloak a window only after a composition has picked up its presented frames.
+pub fn dwm_composed_frames() -> Option<u64> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
+    let mut t = DWM_TIMING_INFO {
+        cbSize: std::mem::size_of::<DWM_TIMING_INFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `t` is a live local with cbSize set; a null HWND asks about the whole
+    // desktop composition, the only form supported since Windows 8.1.
+    unsafe { DwmGetCompositionTimingInfo(HWND::default(), &mut t) }
+        .ok()
+        .map(|()| t.cFrame)
+}
+
 /// DWM cloak: a cloaked window is shown (it gets frames and can take focus) but is not
 /// composited on screen.
 pub fn set_cloaked(hwnd: stinkshot_platform::Hwnd, cloaked: bool) {
