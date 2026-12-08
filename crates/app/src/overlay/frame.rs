@@ -37,6 +37,12 @@ impl Overlay {
     pub(super) fn frame(&mut self, ctx: &Context, shared: &mut Shared) -> SurfaceStatus {
         self.init_once(ctx);
         let ppp = ctx.pixels_per_point();
+        // Tab is an editor key here (colour format, cursor): with nothing focused it must not
+        // hand focus to the first button, which would then own the keyboard.
+        // (The host's Keep or Discard prompt keeps Tab for its buttons.)
+        if !self.host_prompt && ctx.memory(|m| m.focused().is_none()) {
+            ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        }
 
         // An Editor Window asks before closing over unsaved edits (`window_host.rs`).
         if !self.closed && !self.windowed && ctx.input(|i| i.viewport().close_requested()) {
@@ -66,7 +72,9 @@ impl Overlay {
             // Typing owns the keyboard; Esc that ends typing must not also deselect.
             let was_editing = self.edit.is_some();
             // The Exact size field owns the keyboard while it is open.
-            let finish_chord = !self.exact_open && self.text_keys(ctx);
+            // So does a focused egui field (the Beautify numbers): its digits are not image text.
+            let finish_chord =
+                !self.exact_open && !ctx.egui_wants_keyboard_input() && self.text_keys(ctx);
             if ctx.egui_wants_keyboard_input() {
                 // A focused egui field (the Beautify numbers) gets the keys: its digits,
                 // Backspace and Enter are not editor shortcuts. Esc still backs out.
@@ -279,6 +287,7 @@ impl Overlay {
             return chord && !done;
         }
         let mut changed = false;
+        let mut moved = false;
         let mut bold = false;
         let mut vertical: Option<i32> = None;
         let mut line_edge: Option<(bool, bool)> = None;
@@ -370,9 +379,13 @@ impl Overlay {
                     e.history.break_run();
                 }
                 changed |= e.preedit != before.2;
+                moved |= e.caret != before.1;
             }
             e.caret.clamp(&e.buffer);
-            e.blink_from = Instant::now();
+            if changed || moved {
+                // Solid again after typing or moving; otherwise it keeps blinking.
+                e.blink_from = Instant::now();
+            }
             if changed {
                 // The shape shows the buffer, with any IME composition in place of the
                 // selection; the buffer alone is what a commit keeps.
@@ -388,11 +401,17 @@ impl Overlay {
         }
         let composing = self.edit.as_ref().is_some_and(|e| !e.preedit.is_empty());
         if !composing {
+            let before = self.edit.as_ref().map(|e| e.caret);
             if let Some(v) = vertical {
                 self.caret_vertical(v.signum(), v.abs() > 1);
             }
             if let Some((end, ext)) = line_edge {
                 self.caret_line_edge(end, ext);
+            }
+            if let Some(e) = &mut self.edit
+                && Some(e.caret) != before
+            {
+                e.blink_from = Instant::now();
             }
         }
         if bold {

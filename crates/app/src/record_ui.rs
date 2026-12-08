@@ -179,6 +179,8 @@ pub struct Countdown {
     esc_was_down: bool,
     /// Sent when Esc cancels the countdown.
     cancel: fn() -> Command,
+    /// Window title: the recording and Region After Delay countdowns are separate windows.
+    title: &'static str,
     /// The GPU gives windows no transparency (`gpu::transparent_windows`): an opaque disc
     /// and hint in a window cut to their shape (`opaque_fallback`).
     opaque: bool,
@@ -205,6 +207,7 @@ impl Countdown {
             // The Esc that confirmed the region may still be held: only a fresh press counts.
             esc_was_down: uc::async_key_down(uc::VK_ESCAPE),
             cancel: || Command::RecordCancel,
+            title: "StinkShot.Countdown",
             opaque: !crate::gpu::transparent_windows(),
             hwnd: None,
             shaped: None,
@@ -232,6 +235,7 @@ impl Countdown {
             scale: area.scale,
             esc_was_down: uc::async_key_down(uc::VK_ESCAPE),
             cancel: || Command::DelayCancel,
+            title: "StinkShot.DelayCountdown",
             opaque: !crate::gpu::transparent_windows(),
             hwnd: None,
             shaped: None,
@@ -252,7 +256,7 @@ impl Countdown {
 
 impl Surface for Countdown {
     fn title(&self) -> String {
-        "StinkShot.Countdown".into()
+        self.title.into()
     }
 
     fn reveal_when_painted(&self) -> bool {
@@ -568,8 +572,8 @@ fn hud_toggle_tip(name: &str, on: bool, available: bool) -> String {
     }
 }
 
-const HUD_W: f32 = 352.0;
-const HUD_H: f32 = 72.0;
+pub(crate) const HUD_W: f32 = 352.0;
+pub(crate) const HUD_H: f32 = 72.0;
 const HUD_PAD: f32 = 5.0;
 const HUD_BTN: f32 = 34.0;
 const HUD_GAP: f32 = 4.0;
@@ -838,6 +842,10 @@ impl Surface for RecordHud {
             let (text, col): (String, Color32) = match &error {
                 // The shell logs the details and explains them in a toast as it stops.
                 Some(_) => (tr!("shell.hud.problem").to_string(), p.danger),
+                None if dropped == 1 => (
+                    tr!("shell.hud.dropped_one", summary = summary),
+                    p.text_secondary,
+                ),
                 None if dropped > 0 => (
                     tr!("shell.hud.dropped", summary = summary, n = dropped),
                     p.text_secondary,
@@ -880,6 +888,7 @@ impl Surface for RecordHud {
 
 const TRIM_W: f32 = 560.0;
 const TRIM_H: f32 = 600.0;
+const TRIM_MIN: egui::Vec2 = egui::vec2(460.0, 490.0);
 const TRIM_MARGIN: f32 = 20.0;
 const STRIP_H: f32 = 56.0;
 const HANDLE_W: f32 = 8.0;
@@ -944,6 +953,8 @@ pub fn prefers_gif(shared: &Shared) -> bool {
 }
 
 pub struct TrimWindow {
+    /// Take the foreground when created (not when a capture is open in front).
+    pub(crate) steal_focus: bool,
     source: PathBuf,
     info: MediaInfo,
     dur: f64,
@@ -965,17 +976,18 @@ pub struct TrimWindow {
     progress: Option<f32>,
     submitted: bool,
     prompt: Option<TrimPrompt>,
-    rect: PxRect,
-    scale: f32,
+    place: uc::Placement,
     /// Previewing the kept part: when play started and the playhead then.
     playing: Option<(Instant, f64)>,
     /// Focus ids of In, Playhead (the strip) and Out from the last frame, for Tab.
     focus_ids: Option<[egui::Id; 3]>,
+    /// Focus id of the play button, which sits before In in Tab order.
+    play_id: Option<egui::Id>,
 }
 
 /// Where Tab moves focus among In (0), Playhead (1) and Out (2). `at` is the focused one,
 /// `any_focus` whether anything else has focus. None leaves it to egui: Tab past Out goes on
-/// to the buttons, Shift+Tab before In back to the play button.
+/// to the buttons. (The play button's two edges are handled by the caller.)
 pub fn trim_tab_target(at: Option<usize>, any_focus: bool, back: bool) -> Option<usize> {
     match (at, back) {
         (None, false) if !any_focus => Some(0),
@@ -1002,7 +1014,10 @@ fn trim_hint() -> [(&'static str, &'static str); 5] {
         ("I", tr!("shell.trim.hint.in")),
         ("O", tr!("shell.trim.hint.out")),
         (tr!("shell.trim.hint.arrows"), tr!("shell.trim.hint.move")),
-        ("Shift", tr!("shell.trim.hint.second")),
+        (
+            tr!("shell.trim.hint.shift_arrows"),
+            tr!("shell.trim.hint.second"),
+        ),
         (tr!("shell.trim.hint.space"), tr!("shell.trim.hint.play")),
     ]
 }
@@ -1035,11 +1050,9 @@ pub fn play_position(from: f64, elapsed: f64, start: f64, end: f64) -> f64 {
 
 impl TrimWindow {
     pub fn new(source: PathBuf, info: MediaInfo) -> Self {
-        let area = uc::area_under_cursor();
         let dur = info.duration.as_secs_f64().max(0.1);
-        let size = (uc::px(TRIM_W, area.scale), uc::px(TRIM_H, area.scale));
-        let rect = uc::clamp_into(uc::centered_in(area.work, size.0, size.1), area.work);
         Self {
+            steal_focus: true,
             source,
             info,
             dur,
@@ -1061,10 +1074,10 @@ impl TrimWindow {
             progress: None,
             submitted: false,
             prompt: None,
-            rect,
-            scale: area.scale,
+            place: uc::Placement::under_cursor(),
             playing: None,
             focus_ids: None,
+            play_id: None,
         }
     }
 
@@ -1229,21 +1242,25 @@ impl Surface for TrimWindow {
     }
 
     fn viewport_builder(&self, _shared: &Shared) -> egui::ViewportBuilder {
+        let size = self.place.fit(vec2(TRIM_W, TRIM_H), TRIM_MIN);
         egui::ViewportBuilder::default()
             .with_title(self.title())
-            .with_inner_size(vec2(TRIM_W, TRIM_H))
-            .with_min_inner_size(vec2(460.0, 490.0))
-            .with_position(pos2(
-                uc::pts(self.rect.x, self.scale),
-                uc::pts(self.rect.y, self.scale),
-            ))
+            .with_inner_size(size)
+            .with_min_inner_size(TRIM_MIN)
+            .with_position(self.place.open_pos(size))
             .with_resizable(true)
+            // Shown without activation behind an open capture (winit SW_SHOWNOACTIVATE).
+            .with_active(self.steal_focus)
     }
 
     fn on_created(&mut self, hwnd: Hwnd, shared: &Shared) {
         stinkshot_platform::window_util::apply_mica(hwnd, shared.dark);
-        stinkshot_platform::window_util::set_rect(hwnd, self.rect);
-        stinkshot_platform::window_util::force_foreground(hwnd);
+        // Moved, not resized: `set_rect` takes the outer size, which would take the title bar
+        // out of the client area.
+        self.place.center(hwnd);
+        if self.steal_focus {
+            stinkshot_platform::window_util::force_foreground(hwnd);
+        }
     }
 
     fn show(&mut self, ctx: &egui::Context, shared: &mut Shared) -> SurfaceStatus {
@@ -1277,19 +1294,34 @@ impl Surface for TrimWindow {
             });
             let focused = ctx.memory(|m| m.focused());
             let at = focused.and_then(|f| ids.iter().position(|i| *i == f));
-            if tab && let Some(t) = trim_tab_target(at, focused.is_some(), back) {
+            // The play button is drawn before the strip, so egui alone would go from it to
+            // the playhead and skip In, and Shift+Tab from In would never reach it.
+            let on_play = focused.is_some() && focused == self.play_id;
+            let edge = if tab && on_play && !back {
+                Some(ids[0])
+            } else if tab && at == Some(0) && back {
+                self.play_id
+            } else {
+                None
+            };
+            if let Some(to) = edge {
+                ctx.memory_mut(|m| {
+                    m.move_focus(egui::FocusDirection::None);
+                    m.request_focus(to);
+                });
+            } else if tab && let Some(t) = trim_tab_target(at, focused.is_some(), back) {
                 ctx.memory_mut(|m| {
                     m.move_focus(egui::FocusDirection::None);
                     m.request_focus(ids[t]);
                 });
-            } else if arrows && focused.is_none() {
+            } else if arrows && (focused.is_none() || at.is_some()) {
                 // The arrows move the active handle; they must not move focus as well.
                 ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
             }
         }
 
         // Keyboard.
-        if self.prompt.is_none() && !ctx.egui_wants_keyboard_input() {
+        if self.prompt.is_none() && !ctx.text_edit_focused() {
             let (esc, enter, left, right, shift, space, key_in, key_out) = ctx.input(|i| {
                 (
                     i.key_pressed(Key::Escape),
@@ -1302,6 +1334,14 @@ impl Surface for TrimWindow {
                     i.key_pressed(Key::O),
                 )
             });
+            // A focused button takes Space and Enter as its own click (egui), so the window's
+            // Play and Save shortcuts apply only with nothing or a strip handle focused.
+            let focused = ctx.memory(|m| m.focused());
+            let on_button =
+                focused.is_some_and(|f| !self.focus_ids.is_some_and(|ids| ids.contains(&f)));
+            let (space, enter) = (space && !on_button, enter && !on_button);
+            // Arrows walk between focused buttons.
+            let (left, right) = (left && !on_button, right && !on_button);
             if space {
                 self.toggle_play();
             }
@@ -1387,6 +1427,7 @@ impl Surface for TrimWindow {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
         let mut focus_ids = self.focus_ids;
+        let mut play_id = self.play_id;
 
         uc::root_ui(ctx, p.bg, |ui, rect| {
             let inner = rect.shrink(TRIM_MARGIN);
@@ -1484,6 +1525,7 @@ impl Surface for TrimWindow {
                 vec2(36.0, 36.0),
             );
             let presp = ui.interact(pb, ui.scope_id().with("trim_play"), Sense::click());
+            play_id = Some(presp.id);
             let tip = if playing {
                 tr!("shell.trim.pause")
             } else {
@@ -1572,6 +1614,14 @@ impl Surface for TrimWindow {
                 [pos2(px, strip.top() - 3.0), pos2(px, strip.bottom() + 3.0)],
                 Stroke::new(2.0, Color32::WHITE),
             );
+            // The ends stick out past the frames: in the text color so they show on a
+            // light window too.
+            for (a, b) in [
+                (strip.top() - 3.0, strip.top()),
+                (strip.bottom(), strip.bottom() + 3.0),
+            ] {
+                painter.line_segment([pos2(px, a), pos2(px, b)], Stroke::new(2.0, p.text));
+            }
 
             // Interaction: strip scrub, then handles on top.
             let scrub = ui.interact(
@@ -1588,7 +1638,9 @@ impl Surface for TrimWindow {
             }
             // Keyboard focus on the strip is the playhead's: the arrows move it, and the ring
             // goes around the playhead rather than the whole strip.
-            scrub.widget_info(|| egui::WidgetInfo::slider(true, playhead, ""));
+            scrub.widget_info(|| {
+                egui::WidgetInfo::slider(true, playhead, tr!("shell.trim.playhead"))
+            });
             if scrub.has_focus() {
                 active = Handle::Playhead;
                 ui.memory_mut(|m| {
@@ -1639,7 +1691,12 @@ impl Surface for TrimWindow {
                     });
                 }
                 let at = if handle == Handle::In { start } else { end };
-                resp.widget_info(|| egui::WidgetInfo::slider(true, at, ""));
+                let name = if handle == Handle::In {
+                    tr!("shell.trim.start")
+                } else {
+                    tr!("shell.trim.end")
+                };
+                resp.widget_info(|| egui::WidgetInfo::slider(true, at, name));
                 crate::a11y::focus_ring(&resp);
                 let lit = resp.hovered() || resp.dragged();
                 painter.rect_filled(
@@ -1877,6 +1934,7 @@ impl Surface for TrimWindow {
         self.active = active;
         self.dragging = dragging;
         self.focus_ids = focus_ids;
+        self.play_id = play_id;
         self.wanted = secs(preview_time(
             self.active,
             self.start,
@@ -2034,9 +2092,8 @@ impl Surface for ScrollHud {
         stinkshot_platform::window_util::apply_mica(hwnd, shared.dark);
         uc::apply_hud_style(hwnd, self.rect, true, true);
         stinkshot_platform::window_util::exclude_from_capture_always(hwnd);
-        // Only the border band is window: where the GPU gives the window no transparency
-        // (seen as a solid white box over the recorded area), the middle stays clear.
-        stinkshot_platform::window_util::set_hollow_region(hwnd, uc::px(FRAME_MARGIN, self.scale));
+        // A solid panel: no hollow region (that is the recording frame's, which surrounds
+        // the recorded area; here it would leave only a 4 px outline of the panel).
     }
 
     fn show(&mut self, ctx: &egui::Context, shared: &mut Shared) -> SurfaceStatus {
@@ -2190,7 +2247,7 @@ mod tests {
     #[test]
     fn trim_hint_names_every_key() {
         let keys: Vec<&str> = trim_hint().iter().map(|(k, _)| *k).collect();
-        assert_eq!(keys, ["I", "O", "Arrows", "Shift", "Space"]);
+        assert_eq!(keys, ["I", "O", "Arrows", "Shift+Arrows", "Space"]);
         assert_eq!(trim_hint()[3].1, "1 s");
     }
 

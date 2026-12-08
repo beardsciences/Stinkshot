@@ -326,6 +326,8 @@ pub fn install(
     } else {
         egui::Visuals::light()
     };
+    // egui's default 0.5 fade leaves disabled secondary text near 2:1 on a card.
+    visuals.disabled_alpha = 0.75;
     visuals.window_fill = p.bg;
     visuals.panel_fill = p.layer;
     visuals.faint_bg_color = p.card;
@@ -542,6 +544,80 @@ pub mod widgets {
                 bold: true,
             },
         )
+    }
+
+    /// Slider rail: egui paints it in the button fill, which vanishes on the light theme's
+    /// white cards. A neutral tint that reads on both themes, like Windows 11's rail.
+    fn slider_rail(dark: bool) -> Color32 {
+        if dark {
+            Color32::from_white_alpha(56)
+        } else {
+            Color32::from_black_alpha(64)
+        }
+    }
+
+    /// A slider with its value box. The rail gets its own color and the filled part the
+    /// solid accent; the thumb and the value box keep the normal control look. `slider` and
+    /// `value_box` add options to the parts (suffix, steps, formatting).
+    pub fn slider<N: egui::emath::Numeric>(
+        ui: &mut Ui,
+        value: &mut N,
+        range: std::ops::RangeInclusive<N>,
+        slider: impl FnOnce(egui::Slider<'_>) -> egui::Slider<'_>,
+        value_box: impl FnOnce(egui::DragValue<'_>) -> egui::DragValue<'_>,
+    ) -> Response {
+        let (lo, hi) = (range.start().to_f64(), range.end().to_f64());
+        // The same solid accent as the switches and the accent buttons on the page.
+        let (_, accent) = current(ui.ctx());
+        // Disabled: no accent fill, so the row reads as inert beyond the fade.
+        let enabled = ui.is_enabled();
+        let rail = ui
+            .scope(|ui| {
+                let v = ui.visuals_mut();
+                v.widgets.inactive.bg_fill = slider_rail(v.dark_mode);
+                v.selection.bg_fill = if enabled {
+                    accent
+                } else {
+                    slider_rail(v.dark_mode)
+                };
+                ui.add(slider(
+                    egui::Slider::new(value, range.clone()).show_value(false),
+                ))
+            })
+            .inner;
+        // The scope also tinted the thumb (egui fills it with the same color as the rail):
+        // paint it again over the top in the normal look, where egui put it.
+        let r = rail.rect;
+        let radius = r.height() / 2.5;
+        let t = if hi > lo {
+            ((value.to_f64() - lo) / (hi - lo)).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+        let x = egui::lerp((r.left() + radius)..=(r.right() - radius), t);
+        let wv = ui.style().interact(&rail);
+        // An opaque base first: where the control fill is translucent (the overlay's panels)
+        // the rail would show through the thumb.
+        let (dark, _) = current(ui.ctx());
+        ui.painter().circle_filled(
+            Pos2::new(x, r.center().y),
+            radius + wv.expansion,
+            palette(dark).flyout,
+        );
+        ui.painter().circle(
+            Pos2::new(x, r.center().y),
+            radius + wv.expansion,
+            wv.bg_fill,
+            wv.fg_stroke,
+        );
+        // Dragging the box sweeps the range over about the rail's width, like egui's own.
+        let speed = (hi - lo) / f64::from(r.width().max(1.0));
+        // Whole numbers: under 1 the box's Up and Down keys would round to no change.
+        let speed = if N::INTEGRAL { speed.max(1.0) } else { speed };
+        let boxed = ui.add(value_box(
+            egui::DragValue::new(value).range(range).speed(speed),
+        ));
+        rail | boxed
     }
 
     /// Neutral control-filled button.
@@ -790,8 +866,28 @@ pub mod widgets {
                 let id = ui.scope_id().with(("setting_row", title));
                 let right_w = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
                 let text_w = ui.available_width() - right_w - 16.0;
-                let stacked = text_w < 200.0;
                 let ts = super::text_scale(ui.ctx());
+                // Stacked only when the text really needs more room than is left beside the
+                // controls: a short title (and description) stays on the controls' line.
+                let line_w = |text: &str, size: f32| {
+                    ui.painter()
+                        .layout_no_wrap(
+                            text.to_owned(),
+                            egui::FontId::proportional(size * ts),
+                            p.text,
+                        )
+                        .size()
+                        .x
+                };
+                let need = line_w(title, 14.0)
+                    .max(if desc.is_empty() {
+                        0.0
+                    } else {
+                        line_w(desc, 12.0)
+                    })
+                    .max(alert.map_or(0.0, |a| line_w(a, 12.0)))
+                    .min(200.0);
+                let stacked = text_w < need.ceil();
                 let text = |ui: &mut Ui, max_w: f32| {
                     ui.vertical(|ui| {
                         ui.set_max_width(max_w);

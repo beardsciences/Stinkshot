@@ -47,12 +47,8 @@ pub fn get(key: &str) -> Option<&'static str> {
         "history.retention.tip" => "Cambiar cuánto se guarda el historial",
         "history.results.one" => "1 captura",
         "history.results.many" => "{n} capturas",
-        "history.results.match_one" => {
-            "1 captura contiene texto que coincide con \u{201c}{q}\u{201d}"
-        }
-        "history.results.match_many" => {
-            "{n} capturas contienen texto que coincide con \u{201c}{q}\u{201d}"
-        }
+        "history.results.match_one" => "1 captura coincide con \u{201c}{q}\u{201d}",
+        "history.results.match_many" => "{n} capturas coinciden con \u{201c}{q}\u{201d}",
         "history.act.edit" => "Editar",
         "history.act.pin" => "Fijar en pantalla",
         "history.act.add_to_canvas" => "Agregar al lienzo",
@@ -64,8 +60,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "history.act.star" => "Destacar",
         "history.act.unstar" => "Quitar de destacadas",
         "history.act.delete" => "Eliminar\u{2026}",
-        "history.act.no_ocr" => "Requiere un idioma con reconocimiento de texto en Windows",
-        "history.act.indexing" => "Aún se está indexando el texto",
+        "history.act.no_ocr" => "Requiere un idioma de Windows con reconocimiento de texto",
         "history.act.no_text" => "No se encontró texto",
         "history.act.images_only" => "Solo imágenes",
         "history.error.load" => "No se pudo leer el índice del historial. {why}",
@@ -79,7 +74,9 @@ pub fn get(key: &str) -> Option<&'static str> {
         "history.nav.settings" => "Abrir configuración",
         "history.nav.settings_tip" => "Abrir configuración ({key})",
         "history.open_folder" => "Abrir carpeta",
-        "history.no_ocr" => "La búsqueda por texto necesita un idioma de OCR de Windows.",
+        "history.no_ocr" => {
+            "La búsqueda por texto requiere un idioma de Windows con reconocimiento de texto."
+        }
         "history.no_ocr.add" => "Agregar un idioma",
         "history.folder_error.title" => "No se pudo abrir la carpeta",
         "history.folder_error.fix" => {

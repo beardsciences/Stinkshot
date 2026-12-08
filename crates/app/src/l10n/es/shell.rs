@@ -18,7 +18,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.action.selected_paragraph" => "Capturar el párrafo seleccionado",
         "shell.action.pick_color" => "Tomar color",
         "shell.action.record" => "Grabar",
-        "shell.action.open_history" => "Abrir el historial",
+        "shell.action.open_history" => "Abrir historial",
         "shell.action.region.desc" => "Congela la pantalla y arrastra una región.",
         "shell.action.window.desc" => "Captura la ventana activa con sus esquinas redondeadas.",
         "shell.action.fullscreen.desc" => "Captura el monitor que está bajo el puntero.",
@@ -28,7 +28,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.action.ocr.desc" => "Selecciona una región y copia el texto reconocido.",
         "shell.action.repeat_last.desc" => "Vuelve a capturar la región anterior.",
         "shell.action.delayed_region.desc" => {
-            "Espera unos segundos y luego selecciona una región. Mientras tanto, abre el menú o la información sobre herramientas."
+            "Espera unos segundos para abrir un menú o una descripción emergente y luego selecciona una región."
         }
         "shell.action.selected_text.desc" => "Captura el texto resaltado en la aplicación activa.",
         "shell.action.selected_paragraph.desc" => {
@@ -81,7 +81,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.toast.pin.tip" => "Fijar en pantalla",
         "shell.toast.copy_text.tip" => "Copiar el texto reconocido",
         "shell.toast.dismiss" => "Descartar",
-        "shell.toast.ocr_missing" => "Requiere un idioma con reconocimiento de texto en Windows",
+        "shell.toast.ocr_missing" => "Requiere un idioma de Windows con reconocimiento de texto",
         "shell.tray.update_check_on" => "Búsqueda de actualizaciones activada",
         "shell.tray.stop_recording" => "Detener la grabación",
         "shell.pin.copied" => "Copiado",
@@ -158,6 +158,9 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.capture.window_failed" => "No se pudo capturar la ventana",
         "shell.scroll.stopped" => "La captura con desplazamiento se detuvo antes de tiempo",
         "shell.scroll.stopped.body" => "La página dejó de coincidir. Se conserva lo capturado.",
+        "shell.scroll.stopped.error" => {
+            "No se pudo capturar la pantalla. Se conserva lo capturado."
+        }
         "shell.scroll.failed.body" => {
             "No se pudo capturar nada de esa área. Vuelve a intentarlo con la página desplazada hasta arriba."
         }
@@ -275,8 +278,12 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.trim.hint.arrows" => "Flechas",
         "shell.trim.hint.move" => "Mover",
         "shell.trim.hint.second" => "1 s",
+        "shell.trim.hint.shift_arrows" => "Shift+flechas",
         "shell.trim.hint.space" => "Espacio",
         "shell.trim.hint.play" => "Reproducir",
+        "shell.trim.playhead" => "Cabezal de reproducción",
+        "shell.trim.start" => "Inicio del recorte",
+        "shell.trim.end" => "Fin del recorte",
         "shell.trim.gif_warning" => "Los clips largos generan GIF muy grandes. MP4 ocupa menos.",
         "shell.trim.discard" => "Descartar",
         "shell.trim.keep_editing" => "Seguir editando",
@@ -288,6 +295,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.hud.off" => "{name}: desactivado",
         "shell.hud.stop_trim_key" => "Detener y recortar ({key})",
         "shell.hud.dropped" => "{summary} \u{b7} {n} fotogramas omitidos",
+        "shell.hud.dropped_one" => "{summary} \u{b7} 1 fotograma omitido",
         "shell.trim.save_prompt.body" => {
             "Aún no se ha guardado. Guardar sin recortar conserva la grabación entera como {fmt}."
         }
@@ -440,7 +448,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.tour.back" => "Atrás",
         "shell.tour.next" => "Siguiente",
         "shell.tour.done" => "Listo",
-        "shell.tour.open_help" => "Abrir la ayuda",
+        "shell.tour.open_help" => "Abrir ayuda",
         "shell.tour.window_title" => "Bienvenido a Stinkshot",
         "shell.tour.tray.dbl" => "Doble clic en la bandeja",
         "shell.tour.tray.right" => "Clic derecho en la bandeja",
@@ -458,8 +466,8 @@ pub fn get(key: &str) -> Option<&'static str> {
         }
         "shell.tour.privacy.title" => "Tus capturas nunca salen de tu PC",
         "shell.tour.privacy.captures" => "Capturas",
-        "shell.tour.privacy.updates" => "Búsqueda de actualizaciones",
-        "shell.tour.privacy.updates.what" => "Desactivada hasta que la actives",
+        "shell.tour.privacy.updates" => "Buscar actualizaciones",
+        "shell.tour.privacy.updates.what" => "Desactivado hasta que lo actives",
         "shell.a11y.item" => "{source}, {w} por {h}, {date}",
         _ => return None,
     })

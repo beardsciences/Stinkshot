@@ -234,10 +234,18 @@ fn scenes() -> Vec<(&'static str, Vec2, Scene)> {
                         text: "https://example.com/a/long/path".into(),
                         rect: PxRect::new(0, 0, 10, 10),
                     }],
-                    text: Some("Name  Qty\nApples  3\nPears  5".into()),
+                    text: Some("Item  Qty  Price\nApples  3  $1.20\nPears  5  $0.90\nA very long item name  12  $14.00".into()),
                     table: Some(Table {
-                        rows: vec![vec!["a".into(), "b".into()]; 3],
-                        columns: 2,
+                        rows: [
+                            ["Item", "Qty", "Price"],
+                            ["Apples", "3", "$1.20"],
+                            ["Pears", "5", "$0.90"],
+                            ["A very long item name", "12", "$14.00"],
+                        ]
+                        .iter()
+                        .map(|r| r.iter().map(|c| c.to_string()).collect())
+                        .collect(),
+                        columns: 3,
                     }),
                     ocr_failed: false,
                 };
@@ -380,20 +388,32 @@ fn scenes() -> Vec<(&'static str, Vec2, Scene)> {
         ),
         (
             "picker",
-            Vec2::new(700.0, 120.0),
+            Vec2::new(700.0, 160.0),
             Box::new(move |ctx| {
                 let recent = vec!["#CE9178".to_string(), "#4CC2FF".to_string()];
                 super::picker::panel(
                     ctx,
-                    Pos2::new(350.0, 16.0),
+                    Pos2::new(520.0, 16.0),
                     ColorFormat::Hex,
                     &recent,
                     pal(),
                     &mut Vec::new(),
                 );
-                let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 120.0));
+                let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 160.0));
                 let anchor = Rect::from_min_size(Pos2::new(16.0, 60.0), Vec2::new(34.0, 4.0));
-                let colors = [[230, 60, 60, 255]; 8];
+                // Ten colors: Settings allows up to 12, so the popup wraps to a second row.
+                let colors = [
+                    [255, 138, 61, 255],
+                    [255, 86, 86, 255],
+                    [255, 209, 102, 255],
+                    [127, 211, 106, 255],
+                    [76, 194, 255, 255],
+                    [196, 150, 255, 255],
+                    [255, 255, 255, 255],
+                    [17, 17, 17, 255],
+                    [230, 60, 160, 255],
+                    [40, 160, 140, 255],
+                ];
                 let recent = [[0xce, 0x91, 0x78, 255]];
                 ui::color_popup(
                     ctx,

@@ -62,7 +62,8 @@ fn temp_for(output: &Path) -> PathBuf {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "out".into());
-    output.with_file_name(format!("{stem}.gif.tmp"))
+    // Hidden (leading dot) so a History rescan never lists a half-written file.
+    output.with_file_name(format!(".{stem}.gif.tmp"))
 }
 
 pub fn to_gif(

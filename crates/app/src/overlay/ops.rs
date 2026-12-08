@@ -29,16 +29,35 @@ fn opens_right_away(after: stinkshot_core::config::AfterRegion, keyboard: bool) 
 }
 
 impl Overlay {
+    /// Switch to Select without `set_tool`'s side effects (the selection stays), giving the
+    /// editor color back if Redact had taken it over.
+    pub(super) fn back_to_select(&mut self) {
+        self.tool = Tool::Select;
+        if let Some(c) = self.color_before_redact.take() {
+            self.color = c;
+        }
+    }
+
     pub(super) fn set_tool(&mut self, t: Tool) {
         self.commit_text();
         if t != Tool::Select {
             self.combine_regions();
         }
+        let was = self.tool;
         self.tool = if t == self.tool && t != Tool::Select {
             Tool::Select
         } else {
             t
         };
+        // Redact's color is its own: the editor color comes back for every other tool,
+        // styled or not, so black never becomes their default.
+        if was != Tool::Redact && self.tool == Tool::Redact {
+            self.color_before_redact = Some(self.color);
+        } else if self.tool != Tool::Redact
+            && let Some(c) = self.color_before_redact.take()
+        {
+            self.color = c;
+        }
         self.magnifier_source = None;
         self.magnifier_cursor = None;
         self.picking = false;
@@ -187,7 +206,9 @@ impl Overlay {
     }
 
     pub(super) fn do_undo(&mut self) {
-        if self.edit.is_some() {
+        // Several regions: there are no shapes, and one brought back from history would be
+        // dropped without a word when the regions combine (`combine_regions`).
+        if self.edit.is_some() || !self.extra_regions.is_empty() {
             return;
         }
         if let Some(d) = self.undo.undo(&self.doc) {
@@ -197,7 +218,7 @@ impl Overlay {
     }
 
     pub(super) fn do_redo(&mut self) {
-        if self.edit.is_some() {
+        if self.edit.is_some() || !self.extra_regions.is_empty() {
             return;
         }
         if let Some(d) = self.undo.redo(&self.doc) {
@@ -266,7 +287,7 @@ impl Overlay {
         self.undo.push(&pre);
         self.selected = ids;
         if self.tool != Tool::Select {
-            self.tool = Tool::Select;
+            self.back_to_select();
         }
     }
 
@@ -294,10 +315,13 @@ impl Overlay {
     /// Add `img` as a picture shape centred on the image (each further one a step down and
     /// to the right), scaled down to fit 80% of it.
     pub(super) fn paste_image(&mut self, img: stinkshot_core::Rgba) {
-        let max = stinkshot_core::annotate::MAX_PICTURE_SIDE;
-        if img.width == 0 || img.height == 0 || img.width > max || img.height > max {
+        if img.width == 0 || img.height == 0 {
             return;
         }
+        // A picture is stored at most this big (bigger ones fail to load back), so a huge one
+        // is scaled down instead of dropped.
+        let max = stinkshot_core::annotate::MAX_PICTURE_SIDE;
+        let img = img.thumbnail(max, max);
         // Settle what is in progress first: an empty text being typed is removed by
         // restoring the document from before it, and a gesture holds a snapshot too;
         // either would take the new picture with it.
@@ -683,9 +707,14 @@ impl Overlay {
         }
     }
 
-    /// The More menu's region actions apply: the screen overlay with a region.
+    /// The More menu's region actions apply: the screen overlay with one region. Several
+    /// regions combine into a picture laid out off screen, which cannot be recorded or
+    /// scrolled.
     pub(super) fn region_actions(&self) -> bool {
-        matches!(self.kind, Kind::Capture) && !self.windowed && self.annotate_meta.is_none()
+        matches!(self.kind, Kind::Capture)
+            && !self.windowed
+            && self.annotate_meta.is_none()
+            && self.extra_regions.is_empty()
     }
 
     /// More menu: hand the selected region to scrolling capture or recording, as if it had
@@ -751,7 +780,9 @@ impl Overlay {
         let ed = &mut shared.config.editor;
         let mut dirty = false;
         if self.prefs_dirty {
-            let hex = to_hex_color(self.color);
+            // Redact's color (black unless changed) is its own, not the editor color the
+            // other tools start with; its remembered style keeps it.
+            let hex = to_hex_color(self.color_before_redact.unwrap_or(self.color));
             if ed.color != hex {
                 ed.color = hex;
                 dirty = true;
@@ -990,8 +1021,7 @@ impl Overlay {
             })));
         if super::window_host::stays_open(self.windowed, action, editing) {
             // Saved back to its history item: the Editor Window keeps editing it.
-            self.clean_doc = Some(self.doc.clone());
-            self.carried_edits = false;
+            self.mark_clean();
         } else {
             self.closed = true;
         }
@@ -1056,7 +1086,7 @@ impl Overlay {
             match a {
                 UiAction::Tool(t) => self.pick_tool(t),
                 UiAction::Finish(f) => self.finish(ctx, shared, f),
-                UiAction::Cancel => self.cancel(shared),
+                UiAction::Cancel => self.cancel_clicked(shared),
                 UiAction::Color(c) => {
                     self.set_color(c);
                     self.popup = None;

@@ -102,6 +102,18 @@ pub fn target_from(windows: &[WinInfo]) -> Option<WinInfo> {
 }
 
 /// Pixels of `rect` (virtual-desktop coords) out of a frozen desktop snapshot.
+/// Whether `rect` lies wholly on the monitors (non-overlapping rects, virtual coords). A
+/// remembered region partly off them would crop to a sliver, or to the black gaps of the
+/// virtual desktop's bounding box.
+pub fn on_monitors(rect: PxRect, monitors: &[PxRect]) -> bool {
+    let covered: i64 = monitors
+        .iter()
+        .filter_map(|m| m.intersect(&rect))
+        .map(|r| r.area())
+        .sum();
+    rect.area() > 0 && covered >= rect.area()
+}
+
 pub fn crop_frozen(frozen: &Frozen, rect: PxRect) -> Rgba {
     frozen
         .image
@@ -137,4 +149,26 @@ pub fn source_for_rect(windows: &[WinInfo], rect: PxRect) -> SourceInfo {
         .unwrap_or_default();
     s.scale = monitors::at_point(center(rect)).map(|m| m.scale);
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn region_must_be_wholly_on_monitors() {
+        // Two side-by-side 1920x1080 monitors, the second one lower by 200 px.
+        let mons = [
+            PxRect::new(0, 0, 1920, 1080),
+            PxRect::new(1920, 200, 1920, 1080),
+        ];
+        assert!(on_monitors(PxRect::new(100, 100, 400, 300), &mons));
+        // Spanning both monitors, inside each.
+        assert!(on_monitors(PxRect::new(1800, 300, 400, 300), &mons));
+        // Into the gap above the second monitor.
+        assert!(!on_monitors(PxRect::new(1800, 50, 400, 300), &mons));
+        // The second monitor was unplugged.
+        assert!(!on_monitors(PxRect::new(1800, 300, 400, 300), &mons[..1]));
+        assert!(!on_monitors(PxRect::new(0, 0, 0, 0), &mons));
+    }
 }

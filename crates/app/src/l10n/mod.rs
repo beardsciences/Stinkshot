@@ -54,11 +54,25 @@ pub const CHOICES: &[(&str, &str)] = &[
     ("pseudo", "settings.language.pseudo"),
 ];
 
+#[cfg(not(test))]
 static LANG: AtomicU8 = AtomicU8::new(Lang::En as u8);
 
+// Tests run in parallel threads: each has its own language, so a test that switches to
+// Spanish cannot change the strings another test compares against.
+#[cfg(test)]
+thread_local! {
+    static LANG: AtomicU8 = const { AtomicU8::new(Lang::En as u8) };
+}
+
 /// Current language.
+#[cfg(not(test))]
 pub fn lang() -> Lang {
     Lang::from_u8(LANG.load(Ordering::Relaxed))
+}
+
+#[cfg(test)]
+pub fn lang() -> Lang {
+    Lang::from_u8(LANG.with(|l| l.load(Ordering::Relaxed)))
 }
 
 /// Applies the `general.language` config value ("system", "en", "pseudo", ...).
@@ -66,7 +80,10 @@ pub fn lang() -> Lang {
 /// (`stinkshot_core::devhooks`).
 pub fn apply(setting: &str) {
     let l = resolve(setting, pseudo_env(), system_locale);
+    #[cfg(not(test))]
     LANG.store(l as u8, Ordering::Relaxed);
+    #[cfg(test)]
+    LANG.with(|v| v.store(l as u8, Ordering::Relaxed));
 }
 
 fn pseudo_env() -> bool {
@@ -91,14 +108,23 @@ fn resolve(setting: &str, pseudo_env: bool, locale: impl FnOnce() -> String) -> 
         .unwrap_or(Lang::En)
 }
 
-/// The user's Windows locale name, e.g. "en-US". Empty when unknown.
+/// The Windows display language as a locale name, e.g. "en-US". Empty when unknown.
 #[cfg(windows)]
 fn system_locale() -> String {
-    use windows::Win32::Globalization::GetUserDefaultLocaleName;
+    use windows::Win32::Globalization::{
+        GetUserDefaultLocaleName, GetUserDefaultUILanguage, LCIDToLocaleName,
+    };
     // LOCALE_NAME_MAX_LENGTH wide chars, as the API requires.
     let mut buf = [0u16; 85];
-    // SAFETY: the buffer is valid for writes of its full length.
-    let n = unsafe { GetUserDefaultLocaleName(&mut buf) };
+    // The Windows display language, not the Region format (which can be Spanish (Mexico) on
+    // an English Windows). The format's locale only if that fails.
+    // SAFETY: plain calls; the buffer is valid for writes of its full length.
+    let mut n =
+        unsafe { LCIDToLocaleName(u32::from(GetUserDefaultUILanguage()), Some(&mut buf), 0) };
+    if n <= 1 {
+        // SAFETY: as above.
+        n = unsafe { GetUserDefaultLocaleName(&mut buf) };
+    }
     if n <= 1 {
         return String::new();
     }

@@ -333,30 +333,41 @@ pub fn panel(
                         BackgroundKind::Blurred => {}
                     }
 
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(tr!("overlay.beautify.padding"))
-                                .size(13.0)
-                                .color(pal.text),
-                        );
-                        ui.add(
-                            egui::Slider::new(&mut v.padding, 0..=256)
-                                .suffix(tr!("overlay.px_suffix")),
-                        );
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(tr!("overlay.beautify.corners"))
-                                .size(13.0)
-                                .color(pal.text),
-                        );
-                        ui.add(
-                            egui::Slider::new(&mut v.corner_radius, 0.0..=48.0)
-                                .step_by(1.0)
-                                .fixed_decimals(0)
-                                .suffix(tr!("overlay.px_suffix")),
-                        );
-                    });
+                    // A grid so both sliders and their value boxes line up whatever the
+                    // label widths (they differ by language).
+                    egui::Grid::new("beautify_sliders")
+                        .num_columns(2)
+                        .spacing(ui.spacing().item_spacing)
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(tr!("overlay.beautify.padding"))
+                                    .size(13.0)
+                                    .color(pal.text),
+                            );
+                            let r = theme::widgets::slider(
+                                ui,
+                                &mut v.padding,
+                                0..=256,
+                                |s| s,
+                                |b| b.suffix(tr!("overlay.px_suffix")),
+                            );
+                            crate::a11y::name(&r, tr!("overlay.beautify.padding"));
+                            ui.end_row();
+                            ui.label(
+                                RichText::new(tr!("overlay.beautify.corners"))
+                                    .size(13.0)
+                                    .color(pal.text),
+                            );
+                            let r = theme::widgets::slider(
+                                ui,
+                                &mut v.corner_radius,
+                                0.0..=48.0,
+                                |s| s.step_by(1.0),
+                                |b| b.fixed_decimals(0).suffix(tr!("overlay.px_suffix")),
+                            );
+                            crate::a11y::name(&r, tr!("overlay.beautify.corners"));
+                            ui.end_row();
+                        });
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(tr!("overlay.beautify.shadow"))

@@ -133,6 +133,79 @@ pub fn clamp_into(r: PxRect, bounds: PxRect) -> PxRect {
     PxRect::new(x, y, w, h)
 }
 
+/// Where a regular window (Settings, History, the tour) opens: centered on the monitor that
+/// was under the cursor when it was asked for. Without a position Windows uses its default
+/// spot near the top left of the primary monitor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    pub area: MonArea,
+    /// The primary monitor's scale: winit creates the window there, and converts the
+    /// position from points with it.
+    pub create_scale: f32,
+}
+
+impl Placement {
+    /// On the monitor under the cursor now.
+    pub fn under_cursor() -> Self {
+        let create_scale = stinkshot_platform::monitors::list()
+            .into_iter()
+            .find(|m| m.primary)
+            .map_or(1.0, |m| m.scale);
+        Self {
+            area: area_under_cursor(),
+            create_scale: create_scale.max(0.1),
+        }
+    }
+
+    /// `want` (client points) shrunk to fit the work area with the title bar and a margin,
+    /// never below `min`. A 1080p laptop at 150% has about 690 points of height to spare.
+    pub fn fit(&self, want: Vec2, min: Vec2) -> Vec2 {
+        const MARGIN: f32 = 24.0;
+        const TITLE_BAR: f32 = 32.0;
+        let s = self.area.scale.max(0.1);
+        let room = Vec2::new(
+            self.area.work.w as f32 / s - 2.0 * MARGIN,
+            self.area.work.h as f32 / s - 2.0 * MARGIN - TITLE_BAR,
+        );
+        want.min(room).max(min).round()
+    }
+
+    /// Top-left for the viewport builder, in the primary monitor's points (see
+    /// `create_scale`), that centers a client area of `inner` points on this monitor. A first
+    /// guess that puts the window on the right monitor (the title bar is not counted);
+    /// `center` corrects it.
+    pub fn open_pos(&self, inner: Vec2) -> egui::Pos2 {
+        let (w, h) = (px(inner.x, self.area.scale), px(inner.y, self.area.scale));
+        let r = clamp_into(centered_in(self.area.work, w, h), self.area.work);
+        egui::pos2(pts(r.x, self.create_scale), pts(r.y, self.create_scale))
+    }
+
+    /// The outer rect `outer` (physical px) centered on the work area, kept inside it.
+    pub fn centered(&self, outer: PxRect) -> PxRect {
+        clamp_into(
+            centered_in(self.area.work, outer.w, outer.h),
+            self.area.work,
+        )
+    }
+
+    /// Center the created window, frame and title bar included, without resizing it.
+    /// A move onto a monitor with another scale resizes the window (winit keeps its size in
+    /// points), so it is centered again at the new size.
+    pub fn center(&self, hwnd: Hwnd) {
+        use stinkshot_platform::window_util as wu;
+        for _ in 0..2 {
+            let Some(r) = wu::get_rect(hwnd) else {
+                return;
+            };
+            let c = self.centered(r);
+            if (c.x, c.y) == (r.x, r.y) {
+                return;
+            }
+            wu::move_to(hwnd, c.x, c.y);
+        }
+    }
+}
+
 pub fn centered_in(work: PxRect, w: i32, h: i32) -> PxRect {
     PxRect::new(work.x + (work.w - w) / 2, work.y + (work.h - h) / 2, w, h)
 }
@@ -921,6 +994,56 @@ pub fn apply_hud_style(hwnd: Hwnd, rect: PxRect, exclude_capture: bool, no_activ
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placement_centers_on_its_monitor() {
+        // A 150% monitor to the left of the primary one, taskbar at the bottom.
+        let place = Placement {
+            area: MonArea {
+                work: PxRect::new(-2560, 0, 2560, 1380),
+                scale: 1.5,
+            },
+            create_scale: 1.5,
+        };
+        // 560 x 450 pt is 840 x 675 px, centered in the work area.
+        let p = place.open_pos(Vec2::new(560.0, 450.0));
+        assert_eq!((px(p.x, 1.5), px(p.y, 1.5)), (-2560 + 860, 352));
+        // A 100% primary: winit converts the position with its scale, so the same physical
+        // spot is given in its points.
+        let mixed = Placement {
+            create_scale: 1.0,
+            ..place
+        };
+        let p = mixed.open_pos(Vec2::new(560.0, 450.0));
+        assert_eq!((p.x, p.y), (-1700.0, 352.0));
+        // The created window (frame and title bar included) is centered as a whole.
+        let outer = PxRect::new(-1700, 352, 856, 720);
+        assert_eq!(place.centered(outer), PxRect::new(-1708, 330, 856, 720));
+        // Larger than the work area: kept on the monitor, top-left in.
+        let big = place.centered(PxRect::new(0, 0, 3000, 1600));
+        assert_eq!((big.x, big.y), (-2560, 0));
+        // 1920 x 1032 work area at 150% is 1280 x 688 pt: Settings shrinks to fit.
+        let laptop = Placement {
+            area: MonArea {
+                work: PxRect::new(0, 0, 1920, 1032),
+                scale: 1.5,
+            },
+            create_scale: 1.5,
+        };
+        let min = Vec2::new(760.0, 520.0);
+        assert_eq!(
+            laptop.fit(Vec2::new(1040.0, 760.0), min),
+            Vec2::new(1040.0, 608.0)
+        );
+        // Already fits: unchanged.
+        let small = Vec2::new(560.0, 450.0);
+        assert_eq!(laptop.fit(small, Vec2::new(400.0, 300.0)), small);
+        // Room to spare: the size asked for.
+        assert_eq!(
+            place.fit(Vec2::new(1040.0, 760.0), min),
+            Vec2::new(1040.0, 760.0)
+        );
+    }
 
     #[test]
     fn hex_roundtrip() {

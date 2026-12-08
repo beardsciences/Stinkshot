@@ -79,6 +79,8 @@ pub(crate) mod soak;
 const ROOT_TITLE: &str = "StinkShot.Root";
 const MAX_TOASTS: usize = 6;
 /// How long Quit waits for recordings, exports and saves in flight before closing anyway.
+/// Shortest Scrolling Capture region, in logical px (see `region_chosen`).
+const SCROLL_MIN_HEIGHT_PT: f32 = 160.0;
 const QUIT_GRACE: Duration = Duration::from_secs(30);
 /// How long after a tray click a double click may still cancel the overlay it opened.
 const TRAY_DOUBLE_CLICK_GRACE: Duration = Duration::from_millis(900);
@@ -759,6 +761,8 @@ struct HwndState {
     a11y: Option<crate::a11y::Attached>,
     /// Shown but still cloaked (`Surface::reveal_when_painted`).
     reveal: Option<Reveal>,
+    /// The theme its title bar was styled for (`on_created`), to follow a theme change.
+    dark: Option<bool>,
 }
 
 /// A window shown cloaked, waiting for its first frames to be on screen.
@@ -806,8 +810,11 @@ impl<T> Slot<T> {
 struct ToastSlot {
     slot: Slot<Toast>,
     index: usize,
-    /// Its buttons act on a history item (dropped when the History folder changes).
-    has_item: bool,
+    /// The history item its buttons act on (dropped when the History folder changes or
+    /// the item is deleted).
+    item: Option<ItemId>,
+    /// An update offer (dropped when Check for Updates is turned off).
+    update: bool,
 }
 
 /// Ctrl+C / Ctrl+X / Ctrl+V as egui's clipboard events, with the text read from the system
@@ -882,7 +889,7 @@ fn drive(
     focus: bool,
 ) -> SurfaceStatus {
     let title = surf.title();
-    let id = egui::ViewportId::from_hash_of(&title);
+    let id = egui::ViewportId::from_hash_of(surf.viewport_key());
     // Created hidden and shown cloaked by `adopt` (see `Surface::reveal_when_painted`).
     // Only where the window can be found by title: otherwise it would never be shown.
     let reveal = surf.reveal_when_painted() && window_util::SUPPORTED;
@@ -907,6 +914,12 @@ fn drive(
     reveal_tick(&title, st);
     if let Some((hwnd, dpi)) = &mut st.icon {
         crate::app_icon::refresh_native(*hwnd, dpi);
+        // Theme changed while open: egui repaints in the new colors, the title bar and
+        // Mica tint follow here.
+        if st.dark.is_some_and(|d| d != shared.dark) {
+            window_util::set_dark_mode(*hwnd, shared.dark);
+            st.dark = Some(shared.dark);
+        }
     }
     adopt(ctx, id, &title, surf, shared, st, focus, reveal);
     let mut extra = 0;
@@ -962,6 +975,7 @@ fn adopt(
     st.icon = Some((hwnd, crate::app_icon::apply_native(hwnd)));
     st.a11y = crate::a11y::attach(ctx, id, hwnd);
     surf.on_created(hwnd, shared);
+    st.dark = Some(shared.dark);
     if reveal {
         sysutil::set_cloaked(hwnd, true);
         sysutil::show_window_no_activate(hwnd);
@@ -1482,19 +1496,27 @@ impl Shell {
         if self.toasts.len() >= MAX_TOASTS {
             self.toasts.remove(0);
         }
+        // The lowest free slot on this monitor: toasts on another one stack on their own.
+        let area = crate::toast::ui_common::area_under_cursor();
         let mut index = 0;
-        while self.toasts.iter().any(|t| t.index == index) {
+        while self
+            .toasts
+            .iter()
+            .any(|t| t.index == index && t.slot.s.area().work == area.work)
+        {
             index += 1;
         }
         let id = self.new_id();
-        let has_item = matches!(
-            kind,
-            ToastKind::Capture { item: Some(_), .. } | ToastKind::Recording { item: Some(_), .. }
-        );
+        let item = match &kind {
+            ToastKind::Capture { item, .. } | ToastKind::Recording { item, .. } => *item,
+            _ => None,
+        };
+        let update = matches!(kind, ToastKind::Update { .. });
         self.toasts.push(ToastSlot {
-            slot: Slot::new(Toast::new(kind, id, index)),
+            slot: Slot::new(Toast::on(kind, id, index, area)),
             index,
-            has_item,
+            item,
+            update,
         });
         self.touch();
     }
@@ -1561,7 +1583,7 @@ impl Shell {
         for p in &mut self.pins {
             p.s.forget_item();
         }
-        self.toasts.retain(|t| !t.has_item);
+        self.toasts.retain(|t| t.item.is_none());
         self.touch();
     }
 
@@ -1696,6 +1718,12 @@ impl Shell {
             return;
         }
         const MARGIN: u32 = 64;
+        // Canvas and picture both stay within what a stored picture may be.
+        let max = stinkshot_core::annotate::MAX_PICTURE_SIDE - 2 * MARGIN;
+        let img = img.thumbnail(max, max);
+        if img.width == 0 {
+            return;
+        }
         let w = (img.width + 2 * MARGIN).max(1920);
         let h = (img.height + 2 * MARGIN).max(1080);
         let base = Rgba::filled(w, h, [255, 255, 255, 255]);
@@ -1751,8 +1779,14 @@ impl Shell {
         }
     }
 
-    fn busy_with_recording(&self) -> bool {
-        !matches!(self.rec, Rec::Idle)
+    /// A recording is counting down, starting, running or finalizing. In the Trim window and
+    /// during its export, captures work again; only a new recording waits. (Not while
+    /// finalizing: the Trim window would open over the capture and take its keys.)
+    fn recording_live(&self) -> bool {
+        matches!(
+            self.rec,
+            Rec::Countdown { .. } | Rec::Starting { .. } | Rec::Active { .. } | Rec::Stopping
+        )
     }
 
     // ----------------------------------------------------------- command routing
@@ -1931,6 +1965,21 @@ impl Shell {
         if let Some(h) = &mut self.history_win {
             h.s.invalidate();
         }
+        // An item deleted (from History or elsewhere) unlinks the windows showing it, so a
+        // later save adds a new item instead of writing to a dead id.
+        let history = self.shared.history.clone();
+        let gone = |id: Option<ItemId>| id.is_some_and(|id| matches!(history.get(id), Ok(None)));
+        for e in &mut self.editors {
+            if gone(e.s.item()) {
+                e.s.forget_item();
+            }
+        }
+        for p in &mut self.pins {
+            if gone(p.s.item()) {
+                p.s.forget_item();
+            }
+        }
+        self.toasts.retain(|t| !gone(t.item));
         self.touch();
     }
 
@@ -1941,7 +1990,7 @@ impl Shell {
         if self.overlay.is_some() || self.window_capture_pending || self.scroll.is_some() {
             return true;
         }
-        if self.busy_with_recording() {
+        if self.recording_live() {
             self.notify(
                 tr!("shell.busy.recording"),
                 tr!("shell.busy.recording.capture"),
@@ -1958,7 +2007,7 @@ impl Shell {
             Some(tr!("shell.busy.capture_open"))
         } else if self.scroll.is_some() || self.window_capture_pending {
             Some(tr!("shell.busy.capture"))
-        } else if self.busy_with_recording() {
+        } else if self.recording_live() {
             Some(tr!("shell.busy.recording.edit"))
         } else {
             None
@@ -2202,7 +2251,13 @@ impl Shell {
             return;
         };
         let img = capture_ops::crop_frozen(&frozen, rect);
-        if img.width == 0 || img.height == 0 {
+        let monitors: Vec<stinkshot_core::PxRect> = stinkshot_platform::monitors::list()
+            .iter()
+            .map(|m| m.rect)
+            .collect();
+        // Also when only part of it is gone (a monitor was unplugged or moved since).
+        let off = !monitors.is_empty() && !capture_ops::on_monitors(rect, &monitors);
+        if img.width == 0 || img.height == 0 || off {
             self.next_overlay_notice = Some(tr!("shell.notice.last_region_off_screen"));
             self.open_overlay(OverlayMode::Capture, frozen, windows);
             return;
@@ -2432,6 +2487,10 @@ impl Shell {
         log::info!("quitting");
         match std::mem::replace(&mut self.rec, Rec::Idle) {
             Rec::Active { rec, .. } => {
+                // The frame and HUD go now: the file can take seconds to finish, and a frozen
+                // HUD with a dead Stop button would look like a hung recording.
+                self.record_frame = None;
+                self.record_hud = None;
                 // Finish the file and save it to history untrimmed, so a recording in
                 // progress is not lost. The window closes only once this (and every other
                 // tracked job) is done, see `finish_quit`. If it does not get that far, the
@@ -2545,7 +2604,18 @@ impl Shell {
                 }
             }
             RegionPurpose::Scrolling => {
-                if rect.w < 16 || rect.h < 16 {
+                // One wheel notch scrolls about 100-120 logical px and frames must overlap
+                // to be matched, so a shorter band can never stitch past its first frame.
+                let scale = stinkshot_platform::monitors::list()
+                    .iter()
+                    .find(|m| {
+                        m.rect.contains(stinkshot_core::PxPoint {
+                            x: rect.x + rect.w / 2,
+                            y: rect.y + rect.h / 2,
+                        })
+                    })
+                    .map_or(1.0, |m| m.scale.max(0.1));
+                if rect.w < 16 || (rect.h as f32) < SCROLL_MIN_HEIGHT_PT * scale {
                     self.notify(
                         tr!("shell.selection.too_small"),
                         tr!("shell.selection.too_small.scroll"),
@@ -2562,6 +2632,16 @@ impl Shell {
                 self.touch();
             }
             RegionPurpose::Record => {
+                // Captures work while the last recording finalizes or sits in Trim (see
+                // `recording_live`), but a new recording would replace it unsaved.
+                if !matches!(self.rec, Rec::Idle) {
+                    self.notify(
+                        tr!("shell.busy.recording"),
+                        tr!("shell.busy.recording.record"),
+                        false,
+                    );
+                    return;
+                }
                 let min = stinkshot_record::MIN_RECORD_SIDE;
                 if rect.w < min || rect.h < min {
                     self.notify(
@@ -2784,7 +2864,8 @@ impl Shell {
 
     /// Region After Delay: start (or restart) the countdown.
     fn start_delay(&mut self, secs: Option<u32>) {
-        if self.quitting {
+        // Refused now, like the other captures, not after a countdown that ends in nothing.
+        if self.capture_blocked() {
             return;
         }
         let secs = secs
@@ -2893,7 +2974,14 @@ impl Shell {
                     rec.set_mic_muted(!t.mic);
                     rec.set_system_muted(!t.system);
                     rec.set_webcam_visible(t.webcam);
-                    rec.set_overlays(t.overlays, t.overlays);
+                    // The HUD's one switch covers the overlays Settings turned on; with none
+                    // turned on there, it shows both.
+                    let rc = &self.shared.config.recording;
+                    let any = rc.show_clicks || rc.show_keys;
+                    rec.set_overlays(
+                        t.overlays && (rc.show_clicks || !any),
+                        t.overlays && (rc.show_keys || !any),
+                    );
                 }
             }
             wake::wake_after(Duration::from_millis(200));
@@ -2974,7 +3062,7 @@ impl Shell {
                             editing: None,
                             source,
                         };
-                        if self.overlay.is_some() || self.busy_with_recording() {
+                        if self.overlay.is_some() || self.recording_live() {
                             self.queued_annotate = Some(mode);
                         } else {
                             self.open_overlay(mode, frozen, windows);
@@ -3022,7 +3110,9 @@ impl Shell {
                 editing,
                 source,
                 name,
+                path,
             } => {
+                let editing = editing.filter(|_| self.in_history(&path));
                 // Re-edits open in an Editor Window: nothing freezes, so this works during
                 // a recording or a scroll capture and beside an open overlay (#5).
                 self.open_editor(crate::state::EditorRequest {
@@ -3036,8 +3126,14 @@ impl Shell {
                 });
             }
             WorkerMsg::CanvasPicture(img) => self.add_to_canvas(img),
-            WorkerMsg::PinReady { image, title, item } => {
-                self.add_pin(image, title, Some(item), None)
+            WorkerMsg::PinReady {
+                image,
+                title,
+                item,
+                path,
+            } => {
+                let item = Some(item).filter(|_| self.in_history(&path));
+                self.add_pin(image, title, item, None)
             }
             WorkerMsg::ScrollProgress {
                 frames,
@@ -3053,6 +3149,7 @@ impl Shell {
                 result,
                 cancelled,
                 partial,
+                capture_error,
                 source,
             } => {
                 self.scroll = None;
@@ -3072,11 +3169,12 @@ impl Shell {
                     }
                     Ok(img) => {
                         if partial {
-                            self.notify(
-                                tr!("shell.scroll.stopped"),
-                                tr!("shell.scroll.stopped.body"),
-                                false,
-                            );
+                            let body = if capture_error {
+                                tr!("shell.scroll.stopped.error")
+                            } else {
+                                tr!("shell.scroll.stopped.body")
+                            };
+                            self.notify(tr!("shell.scroll.stopped"), body, false);
                         }
                         let doc = Doc::new(img.width, img.height);
                         let mode = OverlayMode::Annotate {
@@ -3086,7 +3184,7 @@ impl Shell {
                             editing: None,
                             source,
                         };
-                        if self.overlay.is_some() || self.busy_with_recording() {
+                        if self.overlay.is_some() || self.recording_live() {
                             self.queued_annotate = Some(mode);
                         } else {
                             self.open_annotate(mode);
@@ -3303,16 +3401,29 @@ impl Shell {
             tr!("shell.saved.recording").to_string()
         };
         let body = recording_body(x.duration, x.width, x.height, x.bytes);
-        let _ = (path, kind);
+        let _ = kind;
+        let item = self.in_history(&path).then_some(id);
         self.push_toast(ToastKind::Recording {
             thumb: x.thumb.map(|t| t.thumbnail(360, 220)),
             title,
             body,
-            item: Some(id),
+            item,
         });
     }
 
+    /// Whether the item whose file is `path` belongs to the History in use: a job that
+    /// finished after a History folder change holds an id from the old folder. (The folder,
+    /// not the exact path: a background recompress may rename the file. Items sit directly
+    /// in it, so a new folder that contains the old one does not match.)
+    fn in_history(&self, path: &std::path::Path) -> bool {
+        self.shared.history.owns(path)
+    }
+
     fn capture_saved(&mut self, mut s: workers::CaptureSaved) {
+        if s.item.is_some() && !s.path.as_deref().is_some_and(|p| self.in_history(p)) {
+            s.item = None;
+            s.editing = false;
+        }
         if let Some(t) = &mut self.tray {
             t.flash_capture();
         }
@@ -3391,6 +3502,10 @@ impl Shell {
         self.update_inflight = false;
         let forced = std::mem::take(&mut self.update_forced);
         let install = std::mem::take(&mut self.install_after_check);
+        // Check for Updates was turned off while this check ran: drop its answer.
+        if !self.shared.config.privacy.check_for_updates {
+            return;
+        }
         match result {
             Ok(release) => {
                 self.shared.update_check_failed = false;
@@ -3636,6 +3751,7 @@ impl Shell {
                 t.update_labels(&new);
             }
         } else if (old.general.accent != new.general.accent
+            || old.general.language != new.general.language
             || old.privacy.check_for_updates != new.privacy.check_for_updates)
             && let Some(t) = &mut self.tray
         {
@@ -3685,8 +3801,15 @@ impl Shell {
         if !old.privacy.check_for_updates && new.privacy.check_for_updates {
             self.maybe_check_updates(false);
         }
-        if old.privacy.check_for_updates && !new.privacy.check_for_updates {
+        // Off: drop the offer everywhere, unless Update Now is already under way (it
+        // finishes; the release is still needed to run the installer).
+        if old.privacy.check_for_updates
+            && !new.privacy.check_for_updates
+            && !self.update_installing
+        {
             self.update_release = None;
+            self.shared.update = crate::state::UpdateState::None;
+            self.toasts.retain(|t| !t.update);
             if let Some(t) = &mut self.tray {
                 t.set_update(None);
             }
@@ -3935,7 +4058,15 @@ impl Shell {
         closed |= drive_opt(ctx, shared, &mut self.record_frame, false);
         closed |= drive_opt(ctx, shared, &mut self.record_hud, false);
         closed |= drive_opt(ctx, shared, &mut self.scroll_hud, false);
-        if drive_opt(ctx, shared, &mut self.trim, true) {
+        // A Trim window reopened for a retry while a capture is open stays behind it.
+        let trim_focus = self.overlay.is_none() && self.scroll.is_none();
+        if let Some(t) = &mut self.trim
+            && !t.st.created
+        {
+            // Decided once, when the window is created (`with_active`, `on_created`).
+            t.s.steal_focus = trim_focus;
+        }
+        if drive_opt(ctx, shared, &mut self.trim, trim_focus) {
             self.trim_closed_by_user = true;
             closed = true;
         }

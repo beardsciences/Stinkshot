@@ -58,11 +58,15 @@ pub enum WorkerMsg {
         source: SourceInfo,
         /// File name for the window title.
         name: Option<String>,
+        /// The edited item's file, to check it is still that item when this arrives.
+        path: PathBuf,
     },
     PinReady {
         image: Rgba,
         title: String,
         item: ItemId,
+        /// The item's file, to check it is still that item when this arrives.
+        path: PathBuf,
     },
     /// A history picture loaded for Add to Canvas.
     CanvasPicture(Rgba),
@@ -75,6 +79,8 @@ pub enum WorkerMsg {
         result: Result<Rgba, String>,
         cancelled: bool,
         partial: bool,
+        /// The partial result ended on a capture error, not on a page that stopped matching.
+        capture_error: bool,
         source: SourceInfo,
     },
     RecorderStarted(Result<Recorder, String>),
@@ -732,17 +738,35 @@ pub fn scroll_capture(
                     result: Err("cancelled".into()),
                     cancelled: true,
                     partial: false,
+                    capture_error: false,
                     source,
                 });
                 return;
             }
             let (failed, error) = (outcome.failed, outcome.error);
             let frames = stitcher.frames();
+            // Stop Here before the first frame (during Start From Top's rewind, or right
+            // away): keep what is on screen now rather than report nothing captured.
+            if frames == 0
+                && error.is_none()
+                && control.load(Ordering::Relaxed) == SCROLL_STOP
+                && let Ok(img) = capture::capture_rect(rect, false)
+            {
+                env.send(WorkerMsg::ScrollDone {
+                    result: Ok(img),
+                    cancelled: false,
+                    partial: false,
+                    capture_error: false,
+                    source,
+                });
+                return;
+            }
             if frames == 0 {
                 env.send(WorkerMsg::ScrollDone {
                     result: Err(error.unwrap_or_else(|| "no frames were captured".into())),
                     cancelled: false,
                     partial: false,
+                    capture_error: false,
                     source,
                 });
                 return;
@@ -752,6 +776,7 @@ pub fn scroll_capture(
                 result: Ok(img),
                 cancelled: false,
                 partial: failed || error.is_some(),
+                capture_error: !failed && error.is_some(),
                 source,
             });
         },
@@ -759,6 +784,7 @@ pub fn scroll_capture(
             result: Err("The scroll capture task crashed.".into()),
             cancelled: false,
             partial: false,
+            capture_error: false,
             source: SourceInfo::default(),
         },
     );
@@ -1203,7 +1229,7 @@ pub fn copy_item_text(env: &Env, id: ItemId) {
 
 pub fn pin_item(env: &Env, id: ItemId) {
     job(env, "pin-item", move |env| {
-        let run = || -> anyhow::Result<(Rgba, String)> {
+        let run = || -> anyhow::Result<(Rgba, String, PathBuf)> {
             let meta = env
                 .history
                 .get(id)?
@@ -1216,13 +1242,14 @@ pub fn pin_item(env: &Env, id: ItemId) {
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            Ok((Rgba::load(&meta.path)?, title))
+            Ok((Rgba::load(&meta.path)?, title, meta.path))
         };
         match run() {
-            Ok((image, title)) => env.send(WorkerMsg::PinReady {
+            Ok((image, title, path)) => env.send(WorkerMsg::PinReady {
                 image,
                 title,
                 item: id,
+                path,
             }),
             Err(e) => env.notify(
                 tr!("shell.item.pin_failed"),
@@ -1260,6 +1287,7 @@ pub fn add_to_canvas(env: &Env, id: ItemId) {
 pub fn edit_item(env: &Env, id: ItemId) {
     job(env, "edit-item", move |env| {
         let mut name = None;
+        let mut path = PathBuf::new();
         let mut run = || -> anyhow::Result<(Rgba, Doc, SourceInfo)> {
             let meta = env
                 .history
@@ -1278,6 +1306,7 @@ pub fn edit_item(env: &Env, id: ItemId) {
                 .path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned());
+            path = meta.path.clone();
             if let Some((base, doc)) = annotate::load_editable(&meta.path)? {
                 return Ok((base, doc, source));
             }
@@ -1294,6 +1323,7 @@ pub fn edit_item(env: &Env, id: ItemId) {
                     editing: Some(id),
                     source,
                     name,
+                    path,
                 });
             }
             Err(e) => env.notify(
@@ -1497,6 +1527,27 @@ fn clean_temp_recordings(history: &History) {
             .map(|t| t < cutoff)
             .unwrap_or(false);
         if old && let Err(err) = std::fs::remove_file(e.path()) {
+            log::debug!("temp cleanup {}: {err}", e.path().display());
+        }
+    }
+    // Trim and GIF temp files left beside their output by an export cut short by quit.
+    let Ok(entries) = std::fs::read_dir(history.folder()) else {
+        return;
+    };
+    let cutoff = std::time::SystemTime::now() - Duration::from_secs(24 * 3600);
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let temp = name.starts_with('.')
+            && (name.ends_with(".trim.tmp.mp4") || name.ends_with(".gif.tmp"));
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .map(|t| t < cutoff)
+            .unwrap_or(false);
+        if temp
+            && old
+            && let Err(err) = std::fs::remove_file(e.path())
+        {
             log::debug!("temp cleanup {}: {err}", e.path().display());
         }
     }

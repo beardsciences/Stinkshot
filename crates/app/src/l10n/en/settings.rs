@@ -39,7 +39,8 @@ pub fn get(key: &str) -> Option<&'static str> {
         }
         "settings.hotkeys.chord_snip" => "Snipping Tool Snip",
         "settings.hotkeys.chord_record" => "Snipping Tool Recording",
-        "settings.hotkeys.snipping_tool" => "Snipping Tool",
+        "settings.hotkeys.snipping_tool" => "Opens Snipping Tool.",
+        "settings.hotkeys.chord_opens" => "Opens Stinkshot ({action}).",
         "settings.hotkeys.also_used" => "Also used by {list}.",
         "settings.hotkeys.record_alt" => "Also {key}.",
         "settings.hotkeys.press_keys" => "Press Keys\u{2026}",
@@ -68,8 +69,9 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.history.folder.desc" => "{path}",
         "settings.history.ocr.desc" => "Offline.",
         "settings.history.ocr.add_language" => "Add a Language",
-        "settings.history.ocr.desc_missing" => "Needs a Windows language with text recognition.",
-        "settings.history.stats" => "{count} items, {size} used.",
+        "settings.history.ocr.desc_missing" => "Needs a Windows text recognition language.",
+        "settings.history.stats" => "{count} captures, {size} used.",
+        "settings.history.stats_one" => "1 capture, {size} used.",
         "settings.open_history" => "Open History",
         "settings.general.start_with_windows" => "Start With Windows",
         "settings.general.start_with_windows.desc" => "Starts in the tray.",
@@ -103,6 +105,9 @@ pub fn get(key: &str) -> Option<&'static str> {
         }
         "settings.hotkeys.printscreen" => "Take Over Print Screen",
         "settings.hotkeys.printscreen.locked" => "Set by Replace Snipping Tool.",
+        "settings.hotkeys.printscreen.desc" => {
+            "Print Screen opens Stinkshot instead of Snipping Tool."
+        }
         "settings.hotkeys.shortcuts" => "Actions",
         "settings.hotkeys.clear" => "Clear",
         "settings.hotkeys.chord_fixed" => "Fixed by Windows.",
@@ -202,7 +207,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.history.keep" => "Keep Captures For",
         "settings.history.keep.desc" => "Older captures are deleted for good.",
         "settings.history.limit" => "Storage Limit",
-        "settings.history.limit.desc" => "Oldest are deleted for good past this size.",
+        "settings.history.limit.desc" => "Past this size, the oldest are deleted for good.",
         "settings.history.pending" => {
             "Applying this permanently deletes {n} captures ({size}) now. Starred ones are kept."
         }
@@ -228,9 +233,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.about.copy_failed" => "Could Not Copy",
         "settings.about.updates" => "Updates",
         "settings.about.update.toggle" => "Check for Updates",
-        "settings.about.update.toggle.desc" => {
-            "Off by default. When on, checks stinkshot.com once a day."
-        }
+        "settings.about.update.toggle.desc" => "Checks stinkshot.com once a day.",
         "settings.about.update.store" => "Updates Come From the Microsoft Store",
         "settings.about.update.up_to_date" => "Up to Date",
         "settings.about.update.checking" => "Checking\u{2026}",
@@ -240,7 +243,8 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.about.update.min_ago" => "{n} min ago",
         "settings.about.update.h_ago" => "{n} h ago",
         "settings.about.update.days_ago" => "{n} days ago",
-        "settings.about.update.last_checked" => "Last checked {ago}",
+        "settings.about.update.day_ago" => "1 day ago",
+        "settings.about.update.last_checked" => "Last checked {ago}.",
         "settings.about.update.check_now" => "Check Now",
         "settings.about.update.ready" => "Stinkshot {tag} Is Available",
         "settings.about.update.ready.desc" => "Installs and restarts Stinkshot.",
@@ -327,6 +331,7 @@ pub const KEYS: &[&str] = &[
     "settings.hotkeys.chord_snip",
     "settings.hotkeys.chord_record",
     "settings.hotkeys.snipping_tool",
+    "settings.hotkeys.chord_opens",
     "settings.hotkeys.also_used",
     "settings.hotkeys.record_alt",
     "settings.hotkeys.press_keys",
@@ -353,6 +358,7 @@ pub const KEYS: &[&str] = &[
     "settings.history.ocr.desc_missing",
     "settings.history.ocr.add_language",
     "settings.history.stats",
+    "settings.history.stats_one",
     "settings.open_history",
     "settings.general.start_with_windows",
     "settings.general.start_with_windows.desc",
@@ -380,6 +386,7 @@ pub const KEYS: &[&str] = &[
     "settings.hotkeys.replace_snip.desc",
     "settings.hotkeys.printscreen",
     "settings.hotkeys.printscreen.locked",
+    "settings.hotkeys.printscreen.desc",
     "settings.hotkeys.shortcuts",
     "settings.hotkeys.clear",
     "settings.hotkeys.chord_fixed",
@@ -497,6 +504,7 @@ pub const KEYS: &[&str] = &[
     "settings.about.update.min_ago",
     "settings.about.update.h_ago",
     "settings.about.update.days_ago",
+    "settings.about.update.day_ago",
     "settings.about.update.last_checked",
     "settings.about.update.check_now",
     "settings.about.update.ready",

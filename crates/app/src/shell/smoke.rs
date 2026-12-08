@@ -6,6 +6,10 @@
 //! Settings window it closes and exits 0. Any failure, panic or a run longer than `TIMEOUT`
 //! exits 1 with a message on stderr.
 //!
+//! On Windows the Settings window gets the shell's `on_created` once its window exists, and
+//! the test fails unless the window is then centered on its monitor (`uc::Placement`; a
+//! window without a position opens near the top left instead).
+//!
 //! On Windows it then shows a recording countdown (top left of the primary monitor, about a
 //! second) the way the shell drives it, and fails if the window was on screen (visible and
 //! not cloaked) before `REVEAL_AFTER_PRESENTS` frames were presented on it, or never came
@@ -148,6 +152,8 @@ fn start() -> anyhow::Result<u32> {
                 shared,
                 settings,
                 frames: seen,
+                settings_hwnd: None,
+                placed: false,
                 countdown: None,
             }))
         }),
@@ -166,6 +172,10 @@ struct Smoke {
     shared: Shared,
     settings: SettingsWindow,
     frames: Arc<AtomicU32>,
+    /// The Settings window once found (Windows), after `on_created` ran on it.
+    settings_hwnd: Option<stinkshot_platform::Hwnd>,
+    /// The Settings placement check passed (Windows).
+    placed: bool,
     /// The countdown phase (Windows): the probe, its shell state and the passes so far.
     countdown: Option<(RevealProbe, HwndState, u32)>,
 }
@@ -227,6 +237,24 @@ impl Surface for RevealProbe {
 }
 
 impl Smoke {
+    /// Fails unless the Settings window is centered on the monitor it opened on.
+    fn check_settings_placed(&self, h: stinkshot_platform::Hwnd) {
+        let Some(r) = stinkshot_platform::window_util::get_rect(h) else {
+            fail("could not read the Settings window's rect");
+        };
+        let want = self.settings.place.centered(r);
+        if (r.x - want.x).abs() > 2 || (r.y - want.y).abs() > 2 {
+            fail(&format!(
+                "the Settings window opened at {},{}, not centered at {},{} (work area {:?})",
+                r.x, r.y, want.x, want.y, self.settings.place.area.work
+            ));
+        }
+        eprintln!(
+            "smoke: Settings centered at {},{} ({}x{})",
+            r.x, r.y, r.w, r.h
+        );
+    }
+
     /// One shell pass of the countdown phase; true when it is over and passed.
     fn countdown_pass(&mut self, ctx: &egui::Context) -> bool {
         let (probe, st, passes) = self.countdown.get_or_insert_with(|| {
@@ -279,7 +307,7 @@ impl eframe::App for Smoke {
         let builder = self
             .settings
             .viewport_builder(&self.shared)
-            .with_title(title)
+            .with_title(title.clone())
             .with_icon(crate::app_icon::window_icon());
         let (settings, shared) = (&mut self.settings, &mut self.shared);
         // Counts only frames drawn in a native window of its own (not embedded in the root).
@@ -307,7 +335,21 @@ impl eframe::App for Smoke {
             }
             (SurfaceStatus::Open, false) => {}
         }
+        if cfg!(windows) && self.settings_hwnd.is_none() {
+            if let Some(h) = sysutil::find_own_window(&title) {
+                self.settings.on_created(h, &self.shared);
+                self.settings_hwnd = Some(h);
+            }
+        } else if let Some(h) = self.settings_hwnd
+            && !self.placed
+            && self.frames.load(Ordering::SeqCst) >= FRAMES
+        {
+            // A few frames after `on_created`, so a later move by winit would show.
+            self.check_settings_placed(h);
+            self.placed = true;
+        }
         if cfg!(windows)
+            && self.placed
             && self.frames.load(Ordering::SeqCst) >= FRAMES
             && self.countdown_pass(&ctx)
         {

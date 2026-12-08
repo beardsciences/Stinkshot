@@ -17,6 +17,10 @@ pub fn find_own_window(_title: &str) -> Option<Hwnd> {
 /// Does nothing on this OS yet.
 pub fn set_rect(_hwnd: Hwnd, _rect: PxRect) {}
 
+pub fn move_to(_hwnd: Hwnd, _x: i32, _y: i32) {}
+
+pub fn set_dark_mode(_hwnd: Hwnd, _dark: bool) {}
+
 /// Always None on this OS yet.
 pub fn get_rect(_hwnd: Hwnd) -> Option<PxRect> {
     None

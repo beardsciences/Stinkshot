@@ -107,6 +107,43 @@ pub fn set_rect(hwnd: Hwnd, rect: PxRect) {
             log::debug!("set_rect size: {e}");
         }
     }
+    // A DPI change during the move can rescale the window after the size above was applied
+    // (winit keeps its size in points): apply the exact rect once more if it did not hold.
+    if get_rect(hwnd).is_some_and(|r| r != rect) {
+        // SAFETY: as above.
+        if let Err(e) = unsafe {
+            SetWindowPos(
+                w,
+                None,
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        } {
+            log::debug!("set_rect again: {e}");
+        }
+    }
+}
+
+/// Move the window's top-left to (`x`, `y`) in physical px, keeping its size.
+pub fn move_to(hwnd: Hwnd, x: i32, y: i32) {
+    // SAFETY: plain window-management call on a caller-provided handle; failures are logged.
+    let r = unsafe {
+        SetWindowPos(
+            h(hwnd),
+            None,
+            x,
+            y,
+            0,
+            0,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE,
+        )
+    };
+    if let Err(e) = r {
+        log::debug!("move_to: {e}");
+    }
 }
 
 /// The window's current outer rect in physical px (GetWindowRect).
@@ -284,6 +321,19 @@ pub fn set_no_frame(hwnd: Hwnd) {
         DWMWA_WINDOW_CORNER_PREFERENCE,
         DWMWCP_DONOTROUND.0 as u32,
     );
+}
+
+/// Dark or light title bar and Mica tint, for a theme change after `apply_mica`.
+pub fn set_dark_mode(hwnd: Hwnd, dark: bool) {
+    let w = h(hwnd);
+    set_dwm_u32(w, DWMWA_USE_IMMERSIVE_DARK_MODE, dark as u32);
+    // A visible window's caption is not always repainted for the new attribute until the
+    // frame changes.
+    let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+    // SAFETY: plain window-management call on a caller-provided handle; failures are logged.
+    if let Err(e) = unsafe { SetWindowPos(w, None, 0, 0, 0, 0, flags) } {
+        log::debug!("set_dark_mode: {e}");
+    }
 }
 
 /// Mica backdrop + immersive dark title bar + rounded corners (DWM attributes).

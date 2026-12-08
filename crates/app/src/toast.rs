@@ -72,8 +72,33 @@ fn button_widths(needs: &[f32], avail: f32) -> Vec<f32> {
     }
     let total: f32 = needs.iter().sum();
     if total <= avail {
-        let extra = (avail - total) / n;
-        needs.iter().map(|w| w + extra).collect()
+        // Labels too long for an equal share keep their need; the others split what is left
+        // equally. Repeats, since taking a long one out shrinks the share of the rest.
+        let mut wide = vec![false; needs.len()];
+        loop {
+            let taken: f32 = needs
+                .iter()
+                .zip(&wide)
+                .filter(|(_, w)| **w)
+                .map(|(n, _)| *n)
+                .sum();
+            let rest = wide.iter().filter(|w| !**w).count().max(1) as f32;
+            let share = (avail - taken) / rest;
+            let mut changed = false;
+            for (need, w) in needs.iter().zip(wide.iter_mut()) {
+                if !*w && *need > share {
+                    *w = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return needs
+                    .iter()
+                    .zip(&wide)
+                    .map(|(need, w)| if *w { *need } else { share })
+                    .collect();
+            }
+        }
     } else {
         needs.iter().map(|w| w * avail / total).collect()
     }
@@ -284,9 +309,19 @@ pub struct Toast {
 }
 
 impl Toast {
+    /// The monitor this toast stacks on.
+    pub fn area(&self) -> uc::MonArea {
+        self.area
+    }
+
     /// `id` makes the title unique so several toasts can coexist; `stack_index` 0 = lowest.
+    #[cfg(test)]
     pub fn new(kind: ToastKind, id: u64, stack_index: usize) -> Self {
-        let area = uc::area_under_cursor();
+        Self::on(kind, id, stack_index, uc::area_under_cursor())
+    }
+
+    /// On the monitor with work area `area` (the stack is per monitor).
+    pub fn on(kind: ToastKind, id: u64, stack_index: usize, area: uc::MonArea) -> Self {
         let mut t = Self {
             kind,
             id,
@@ -776,6 +811,10 @@ mod tests {
         let w = button_widths(&[50.0, 50.0, 50.0, 95.0], 338.0);
         assert!((w.iter().sum::<f32>() - 338.0).abs() < 1e-3);
         assert!(w[3] >= 95.0 && w[0] == w[1] && w[1] == w[2]);
+        // Short labels of different lengths still come out equal.
+        let w = button_widths(&[40.0, 50.0, 30.0, 120.0], 338.0);
+        assert!((w.iter().sum::<f32>() - 338.0).abs() < 1e-3);
+        assert!(w[3] == 120.0 && w[0] == w[1] && w[1] == w[2]);
         // Nothing fits: proportional, still filling the row exactly.
         let w = button_widths(&[200.0, 200.0], 300.0);
         assert_eq!(w, vec![150.0, 150.0]);

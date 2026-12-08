@@ -445,9 +445,8 @@ impl Act {
         match self {
             Act::Edit | Act::Pin | Act::AddToCanvas | Act::CopyImage => image,
             Act::CopyText => {
-                image
-                    && ocr_available
-                    && m.ocr_text.as_deref().is_some_and(|t| !t.trim().is_empty())
+                // Not indexed yet (or indexing is off): Copy Text recognizes it on demand.
+                image && ocr_available && m.ocr_text.as_deref().is_none_or(|t| !t.trim().is_empty())
             }
             Act::Open | Act::Reveal | Act::ToggleStar | Act::Delete => true,
         }
@@ -459,9 +458,6 @@ impl Act {
         }
         Some(match self {
             Act::CopyText if !ocr_available => tr!("history.act.no_ocr"),
-            Act::CopyText if m.kind == ItemKind::Image && m.ocr_text.is_none() => {
-                tr!("history.act.indexing")
-            }
             Act::CopyText if m.kind == ItemKind::Image => tr!("history.act.no_text"),
             _ => tr!("history.act.images_only"),
         })
@@ -610,6 +606,11 @@ fn load_thumb(history: &History, id: ItemId) -> Option<egui::ColorImage> {
 // Window
 // ---------------------------------------------------------------------------------------
 
+/// Client size History opens at, in points.
+const HISTORY_SIZE: egui::Vec2 = vec2(1280.0, 820.0);
+/// Smallest client size, in points: fits a 1080p screen at 175% with the title bar.
+pub(crate) const HISTORY_MIN: egui::Vec2 = vec2(900.0, 520.0);
+
 pub struct HistoryWindow {
     filter: Filter,
     search: String,
@@ -637,6 +638,15 @@ pub struct HistoryWindow {
     scroll_top: bool,
     /// A grid card had keyboard focus last frame (grid shortcuts are its own then).
     grid_focus: bool,
+    /// The arrows moved the selection while a card had focus: the focus ring follows it.
+    focus_follow: bool,
+    /// The delete prompt opened while a card had keyboard focus.
+    dialog_from_grid: bool,
+    /// The card that had keyboard focus last frame.
+    focused_card: Option<ItemId>,
+    /// A text field had focus when the last frame ended. egui drops focus on Esc before
+    /// the frame runs, so the Esc handling asks this instead.
+    typing_prev: bool,
     /// The delete dialog opened this frame: the Enter that opened it must not confirm it.
     confirm_fresh: bool,
     focus_search: bool,
@@ -644,6 +654,7 @@ pub struct HistoryWindow {
     cols: usize,
     hwnd: Option<Hwnd>,
     load_error: Option<String>,
+    pub(crate) place: uc::Placement,
 }
 
 /// Inline text when the history index can not be read (details go to the log).
@@ -677,12 +688,17 @@ impl HistoryWindow {
             scroll_to: None,
             scroll_top: false,
             grid_focus: false,
+            focus_follow: false,
+            dialog_from_grid: false,
+            focused_card: None,
+            typing_prev: false,
             confirm_fresh: false,
             focus_search: false,
             was_focused: true,
             cols: 3,
             hwnd: None,
             load_error: None,
+            place: uc::Placement::under_cursor(),
         };
         w.refresh(shared);
         w
@@ -845,6 +861,7 @@ impl HistoryWindow {
             Act::Delete => {
                 self.confirm_delete = Some(id);
                 self.confirm_fresh = true;
+                self.dialog_from_grid = self.grid_focus;
             }
             Act::ToggleStar => {
                 let starred = !meta.starred;
@@ -894,16 +911,19 @@ impl Surface for HistoryWindow {
     }
 
     fn viewport_builder(&self, _shared: &Shared) -> egui::ViewportBuilder {
+        let size = self.place.fit(HISTORY_SIZE, HISTORY_MIN);
         egui::ViewportBuilder::default()
             .with_title(self.title())
-            .with_inner_size(vec2(1280.0, 820.0))
-            .with_min_inner_size(vec2(900.0, 560.0))
+            .with_inner_size(size)
+            .with_position(self.place.open_pos(size))
+            .with_min_inner_size(HISTORY_MIN)
             .with_resizable(true)
     }
 
     fn on_created(&mut self, hwnd: Hwnd, shared: &Shared) {
         self.hwnd = Some(hwnd);
         stinkshot_platform::window_util::apply_mica(hwnd, shared.dark);
+        self.place.center(hwnd);
         stinkshot_platform::window_util::force_foreground(hwnd);
     }
 
@@ -920,6 +940,10 @@ impl Surface for HistoryWindow {
             self.textures = Lru::new(TEX_CACHE);
             self.requested.clear();
             self.failed.clear();
+            // An open delete prompt or a selection would point at whatever has the same id in
+            // the new folder.
+            self.confirm_delete = None;
+            self.selected = None;
             self.dirty = true;
         }
         if self.worker.is_none() {
@@ -970,10 +994,14 @@ impl Surface for HistoryWindow {
         let folder = shared.history.folder().to_path_buf();
 
         // Keyboard (not while typing in the search box or a dialog).
-        let typing = ctx.egui_wants_keyboard_input();
+        let typing = ctx.text_edit_focused();
         // Grid shortcuts only while the grid has the keyboard: a focused button or dropdown
         // keeps its own Enter and arrows instead of also acting on the selected capture.
-        let grid_keys = !typing && (self.grid_focus || ctx.memory(|m| m.focused().is_none()));
+        // An open dropdown or context menu keeps Esc, Enter and the arrows (egui popups do not
+        // consume them), so they neither close the window nor act on the grid behind it.
+        let popup_open = egui::Popup::is_any_open(ctx);
+        let grid_keys =
+            !typing && !popup_open && (self.grid_focus || ctx.memory(|m| m.focused().is_none()));
         let mut close_by_esc = false;
         let mut want_act: Option<(Act, ItemId)> = None;
         // Ctrl+, opens Settings (the Windows convention), also while typing in the search box.
@@ -983,7 +1011,7 @@ impl Surface for HistoryWindow {
             let (cmd_f, esc) = ctx.input(|i| {
                 (
                     i.modifiers.command && i.key_pressed(Key::F),
-                    i.key_pressed(Key::Escape),
+                    i.key_pressed(Key::Escape) && !popup_open,
                 )
             });
             if cmd_f {
@@ -1008,6 +1036,9 @@ impl Surface for HistoryWindow {
                         move_selection(self.selected_index(), n, self.cols, self.items.len())
                 {
                     self.select_index(i);
+                    self.focus_follow |= self.grid_focus;
+                    // The arrow moved the selection; egui must not move focus as well.
+                    ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
                 }
                 if let Some(idx) = self.selected_index() {
                     let id = self.items[idx].id;
@@ -1028,6 +1059,7 @@ impl Surface for HistoryWindow {
                 }
             }
             if esc {
+                let typing = typing || self.typing_prev;
                 if self.selected.is_some() && !typing {
                     self.selected = None;
                 } else if !self.search.is_empty() {
@@ -1064,6 +1096,15 @@ impl Surface for HistoryWindow {
         let scroll_to = self.scroll_to.take();
         let scroll_top = std::mem::take(&mut self.scroll_top);
         let mut grid_focus = false;
+        // Stays set until the selected card is drawn (the grid is virtualized and scrolls to
+        // it over a frame or two).
+        let follow = self.focus_follow;
+        // Sampled here: the grid's scroll area zeroes the delta when it takes the wheel.
+        let wheel = ctx.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO);
+        let mut followed = false;
+        let focused_before = self.focused_card;
+        let mut focused_card = None;
+        let mut focus_sel = None;
         let date = self.date;
         let more = self.more;
         let applied = self.applied_search.clone();
@@ -1282,7 +1323,9 @@ impl Surface for HistoryWindow {
                             let active = matches!(&filter, Filter::App(a) if a == name);
                             let r = Rect::from_min_size(
                                 pos2(sidebar.left() + 12.0, ui.cursor().top()),
-                                vec2(SIDEBAR_W - 24.0 - 6.0, SIDEBAR_ROW_H),
+                                // As wide as the rows above (counts line up); the scroll bar has the
+                                // 12 pt beside them.
+                                vec2(SIDEBAR_W - 24.0, SIDEBAR_ROW_H),
                             );
                             ui.allocate_rect(r, Sense::hover());
                             let resp = ui.interact(
@@ -1355,7 +1398,13 @@ impl Surface for HistoryWindow {
             let folder_w = (text_w(tr!("history.open_folder"), uc::font(13.0)) + 28.0).max(108.0);
             let combo_font = egui::TextStyle::Button.resolve(ui.style());
             // The combo is as wide as its selected text plus padding and the chevron.
-            let date_w = (text_w(date.label(), combo_font) + 32.0).max(130.0);
+            let combo_w = (text_w(date.label(), combo_font) + 32.0).max(130.0);
+            // Laid out at the width the combo drew last frame, so the gaps on both sides
+            // stay even (its button adds padding and the chevron to `combo_w`).
+            let combo_w_id = ui.scope_id().with("hist_date_w");
+            let date_w = ui
+                .data(|d| d.get_temp::<f32>(combo_w_id))
+                .unwrap_or(combo_w);
             let search_rect = Rect::from_min_max(
                 header.min,
                 pos2(
@@ -1411,7 +1460,9 @@ impl Surface for HistoryWindow {
                         .frame(egui::Frame::NONE)
                         .margin(egui::Margin::ZERO)
                         .align(egui::Align2::LEFT_CENTER)
-                        .hint_text(tr!("history.search.hint"))
+                        .hint_text(
+                            egui::RichText::new(tr!("history.search.hint")).color(p.text_tertiary),
+                        )
                         .font(uc::font(14.0))
                         .min_size(te_rect.size())
                         .desired_width(te_rect.width()),
@@ -1461,14 +1512,21 @@ impl Surface for HistoryWindow {
                     let combo = egui::ComboBox::from_id_salt("hist_date")
                         .icon(widgets::combo_chevron)
                         .selected_text(d.label())
-                        .width(date_w - 28.0)
+                        .width(combo_w - 28.0)
                         .show_ui(ui, |ui| {
                             crate::theme::popup_rows(ui);
                             for opt in DateFilter::ALL {
-                                ui.selectable_value(&mut d, opt, opt.label());
+                                if ui.selectable_value(&mut d, opt, opt.label()).clicked() {
+                                    ui.close();
+                                }
                             }
                         });
                     crate::a11y::name(&combo.response, tr!("history.date.filter"));
+                    let drawn = combo.response.rect.width();
+                    if (drawn - date_w).abs() > 0.5 {
+                        ui.data_mut(|d| d.insert_temp(combo_w_id, drawn));
+                        ui.ctx().request_repaint();
+                    }
                     if d != date {
                         new_date = Some(d);
                     }
@@ -1506,9 +1564,10 @@ impl Surface for HistoryWindow {
                 );
                 top += 24.0;
             }
-            if !ocr_available {
-                // Text search needs a recognition language; the button opens the Windows page
-                // that adds one, like Settings > History.
+            if !ocr_available && !total_empty {
+                // Text search needs a recognition language (not worth a nag while there is
+                // nothing to search); the button opens the Windows page that adds one, like
+                // Settings > History.
                 let label = tr!("history.no_ocr.add");
                 let btn_w = ui
                     .painter()
@@ -1772,6 +1831,42 @@ impl Surface for HistoryWindow {
                                     || crate::a11y::item_name(m),
                                 );
                                 grid_focus |= resp.has_focus();
+                                // Focus and selection are one cursor: Tab onto a card
+                                // selects it, the arrows move the selection (not egui's
+                                // focus) and the ring follows.
+                                if resp.has_focus() {
+                                    ui.memory_mut(|mem| {
+                                        mem.set_focus_lock_filter(
+                                            resp.id,
+                                            egui::EventFilter {
+                                                horizontal_arrows: true,
+                                                vertical_arrows: true,
+                                                ..Default::default()
+                                            },
+                                        )
+                                    });
+                                }
+                                if follow {
+                                    if selected == Some(m.id) {
+                                        resp.request_focus();
+                                        followed = true;
+                                        grid_focus = true;
+                                    } else if resp.has_focus() {
+                                        // The card left behind gives up the keyboard, or
+                                        // Enter would click it as well.
+                                        resp.surrender_focus();
+                                    }
+                                } else if resp.has_focus()
+                                    && focused_before != Some(m.id)
+                                    && selected != Some(m.id)
+                                {
+                                    // Newly focused (Tab, or a screen reader's focus
+                                    // action, which never reports `gained_focus`).
+                                    focus_sel = Some(m.id);
+                                }
+                                if resp.has_focus() {
+                                    focused_card = Some(m.id);
+                                }
                                 // The star and trash buttons sit on top of the card and
                                 // take its hover, so `resp.hovered()` alone goes false
                                 // over them; the buttons would hide, the card would get
@@ -1799,8 +1894,19 @@ impl Surface for HistoryWindow {
                                     let sresp = ui.interact(
                                         star_r,
                                         ui.scope_id().with(("hist_star", m.id)),
-                                        Sense::click(),
+                                        Sense::CLICK,
                                     );
+                                    sresp.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::Role::Button,
+                                            true,
+                                            if m.starred {
+                                                tr!("history.act.unstar")
+                                            } else {
+                                                tr!("history.act.star")
+                                            },
+                                        )
+                                    });
                                     let (icon, col) = if m.starred {
                                         (Icon::StarFilled, STAR_COLOR)
                                     } else {
@@ -1852,8 +1958,15 @@ impl Surface for HistoryWindow {
                                     let dresp = ui.interact(
                                         del_r,
                                         ui.scope_id().with(("hist_del", m.id)),
-                                        Sense::click(),
+                                        Sense::CLICK,
                                     );
+                                    dresp.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::Role::Button,
+                                            true,
+                                            tr!("history.act.delete"),
+                                        )
+                                    });
                                     ui.painter().circle_filled(
                                         del_r.center(),
                                         15.0,
@@ -1994,6 +2107,23 @@ impl Surface for HistoryWindow {
         // ---------------- Apply the frame's results ----------------
         self.cols = cols_out;
         self.grid_focus = grid_focus;
+        if focus_sel.is_some() {
+            self.selected = focus_sel;
+        }
+        // A click or a wheel scroll takes over: the ring no longer chases the selection.
+        let pointer = wheel || ctx.input(|i| i.pointer.any_pressed());
+        self.focus_follow = follow
+            && !followed
+            && !pointer
+            && self.selected.is_some()
+            && ctx.memory(|m| m.focused().is_none());
+        // The delete prompt took the keyboard from a focused card: give it back.
+        if self.confirm_delete.is_none() && std::mem::take(&mut self.dialog_from_grid) {
+            self.focus_follow = self.selected.is_some();
+            ctx.request_repaint();
+        }
+        self.focused_card = focused_card;
+        self.typing_prev = ctx.text_edit_focused();
         if search_changed {
             self.debounce.push(self.search.clone(), Instant::now());
             ctx.request_repaint_after(Duration::from_millis(160));
@@ -2517,11 +2647,11 @@ mod tests {
         assert_eq!(results_line(1, false, ""), "1 capture");
         assert_eq!(
             results_line(6, false, "invoice 4471"),
-            "6 captures contain text matching \u{201c}invoice 4471\u{201d}"
+            "6 captures match \u{201c}invoice 4471\u{201d}"
         );
         assert_eq!(
             results_line(1, false, "x"),
-            "1 capture contains text matching \u{201c}x\u{201d}"
+            "1 capture matches \u{201c}x\u{201d}"
         );
         assert_eq!(results_line(400, true, ""), "400+ captures");
     }
@@ -2537,14 +2667,11 @@ mod tests {
         assert!(!Act::CopyText.enabled(&img, false));
         assert_eq!(
             Act::CopyText.disabled_reason(&img, false),
-            Some("Needs a Text Recognition Language in Windows")
+            Some("Needs a Windows Text Recognition Language")
         );
         let mut pending = meta(3, ItemKind::Image);
         pending.ocr_text = None;
-        assert_eq!(
-            Act::CopyText.disabled_reason(&pending, true),
-            Some("Still Indexing Text")
-        );
+        assert!(Act::CopyText.enabled(&pending, true));
         pending.ocr_text = Some("  ".into());
         assert_eq!(
             Act::CopyText.disabled_reason(&pending, true),
