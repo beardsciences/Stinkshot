@@ -1632,7 +1632,13 @@ impl SettingsWindow {
             }
             // Short form: the row already names the action, shows the key and sits in
             // Settings > Hotkeys; "Also used by" above already covers a duplicate.
+            // Record's second key (kept from a custom Record GIF key) fails on this row too.
             let alert = error_for(&self.hotkey_errors, &current)
+                .or_else(|| {
+                    (field == HotkeyField::Record)
+                        .then(|| error_for(&self.hotkey_errors, &hk_snapshot.record_alt))
+                        .flatten()
+                })
                 .and_then(crate::hotkeys::ErrorKind::of)
                 .filter(|kind| *kind != crate::hotkeys::ErrorKind::Duplicate || dupes.is_empty())
                 .map(crate::hotkeys::ErrorKind::row_text);

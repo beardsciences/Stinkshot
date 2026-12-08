@@ -478,7 +478,16 @@ impl Config {
         backup_name.push(format!(".bad-{stamp}"));
         let backup = path.with_file_name(backup_name);
         match Self::load_from(path) {
-            Ok(cfg) => (cfg, false),
+            Ok(cfg) => {
+                // Rewrite a file that still has settings a migration replaced, so the old
+                // keys cannot win over a later hand edit of the new ones.
+                if Self::has_legacy_keys(path)
+                    && let Err(e) = cfg.save_to(path)
+                {
+                    log::warn!("could not rewrite migrated config: {e:#}");
+                }
+                (cfg, false)
+            }
             Err(e) if read_failed(&e) => {
                 // Not a bad file: one this run could not get at. Leave it exactly as it is.
                 log::error!(
@@ -576,6 +585,21 @@ impl Config {
         Some((cfg, dropped))
     }
 
+    /// The file still names `hotkeys.record_mp4` or `hotkeys.record_gif` (before Record was
+    /// one command).
+    fn has_legacy_keys(path: &Path) -> bool {
+        let Ok(text) = Self::read_text(path) else {
+            return false;
+        };
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        let Ok(table) = text.parse::<toml::Table>() else {
+            return false;
+        };
+        table
+            .get("hotkeys")
+            .and_then(|h| h.as_table())
+            .is_some_and(|h| h.contains_key("record_mp4") || h.contains_key("record_gif"))
+    }
     pub fn load_from(path: &Path) -> anyhow::Result<Config> {
         let text = Self::read_text(path).with_context(|| format!("reading {}", path.display()))?;
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
@@ -843,6 +867,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn migrated_hotkeys_are_rewritten_once() {
+        let d = tmp("legacy-rewrite");
+        let p = d.join("config.toml");
+        std::fs::write(
+            &p,
+            "[hotkeys]
+record_mp4 = \"Control+Alt+KeyR\"
+record_gif = \"Control+Alt+KeyG\"
+",
+        )
+        .unwrap();
+        let (cfg, unread) = Config::load_or_repair(&p);
+        assert!(!unread);
+        assert_eq!(cfg.hotkeys.record, "Control+Alt+KeyR");
+        assert!(!Config::has_legacy_keys(&p), "old keys still in the file");
+        // A later hand edit of the new key now sticks.
+        let text = std::fs::read_to_string(&p)
+            .unwrap()
+            .replace("record = \"Control+Alt+KeyR\"", "record = \"Alt+F10\"");
+        std::fs::write(&p, text).unwrap();
+        assert_eq!(Config::load_or_repair(&p).0.hotkeys.record, "Alt+F10");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -46,13 +46,21 @@ pub struct Group {
 /// are left out: a list of "Not Set" rows reads as unfinished, and Change Hotkeys is right
 /// below.
 pub fn hotkey_rows(cfg: &Hotkeys) -> Vec<(String, String)> {
-    Action::ALL
-        .iter()
-        .filter_map(|a| {
-            let key = crate::hotkeys::display(a.hotkey(cfg));
-            (!key.is_empty()).then(|| (key, a.label().to_string()))
-        })
-        .collect()
+    let mut rows: Vec<(String, String)> = Vec::new();
+    for a in Action::ALL {
+        let key = crate::hotkeys::display(a.hotkey(cfg));
+        if !key.is_empty() {
+            rows.push((key, a.label().to_string()));
+        }
+        // Record's second key (kept from a custom Record GIF key), right after Record.
+        if a == Action::Record {
+            let alt = crate::hotkeys::display(&cfg.record_alt);
+            if !alt.is_empty() {
+                rows.push((alt, a.label().to_string()));
+            }
+        }
+    }
+    rows
 }
 
 /// Overlay shortcut groups, straight from the overlay's own cheat sheet.
