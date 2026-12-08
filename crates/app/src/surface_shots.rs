@@ -7,6 +7,7 @@
 //!
 //! Ignored by default (needs a GPU):
 //! `STINKSHOT_SHOTS_DIR=<dir> cargo test -p stinkshot surface_shots -- --ignored --nocapture`
+//! `STINKSHOT_SHOTS_LIGHT=1` renders the light theme.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -83,13 +84,22 @@ fn shoot(
     surface: &mut dyn Surface,
     out: &Path,
 ) {
-    let dark = wgpu::Color {
-        r: 0.11,
-        g: 0.11,
-        b: 0.12,
-        a: 1.0,
+    let clear = if shared.dark {
+        wgpu::Color {
+            r: 0.11,
+            g: 0.11,
+            b: 0.12,
+            a: 1.0,
+        }
+    } else {
+        wgpu::Color {
+            r: 0.95,
+            g: 0.95,
+            b: 0.95,
+            a: 1.0,
+        }
     };
-    render(gpu, shared, size, secs, script, surface, dark)
+    render(gpu, shared, size, secs, script, surface, clear)
         .save(out)
         .expect("save shot");
 }
@@ -304,7 +314,9 @@ fn surface_shots() {
     for lang in ["en", "es"] {
         crate::l10n::apply(lang);
         let shot = |name: &str| dir.join(format!("{name}-{lang}.png"));
-        let mut sh = shared(history.clone(), fonts.clone(), true);
+        // STINKSHOT_SHOTS_LIGHT=1 renders the light theme instead.
+        let light = std::env::var_os("STINKSHOT_SHOTS_LIGHT").is_some();
+        let mut sh = shared(history.clone(), fonts.clone(), !light);
 
         // Trim window: no real recording, so the preview and filmstrip stay on their
         // loaders. Tab twice puts the focus ring on the playhead.
@@ -409,6 +421,19 @@ fn surface_shots() {
             &shot("history-search2"),
         );
 
+        // History at its minimum size (a small or zoomed screen).
+        let mut hw = crate::history_ui::HistoryWindow::new(&sh);
+        hw.soak_search("invoice");
+        shoot(
+            &gpu,
+            &mut sh,
+            crate::history_ui::HISTORY_MIN,
+            3.0,
+            &none,
+            &mut hw,
+            &shot("history-min"),
+        );
+
         // History with nothing in it.
         let empty = Arc::new(
             stinkshot_history::History::open(&{
@@ -419,7 +444,7 @@ fn surface_shots() {
             })
             .expect("history"),
         );
-        let mut esh = shared(empty, fonts.clone(), true);
+        let mut esh = shared(empty, fonts.clone(), !light);
         let mut hw = crate::history_ui::HistoryWindow::new(&esh);
         shoot(
             &gpu,
@@ -459,6 +484,18 @@ fn surface_shots() {
                 );
             }
         }
+        // Settings at its minimum size: the page scrolls, the sidebar footer stays put.
+        let mut sw = crate::settings_ui::SettingsWindow::new(&sh);
+        sw.show_section(S::General);
+        shoot(
+            &gpu,
+            &mut sh,
+            crate::settings_ui::SETTINGS_MIN,
+            1.5,
+            &none,
+            &mut sw,
+            &shot("settings-min"),
+        );
         // About with update checks on: the status row, then a newer release.
         sh.config.privacy.check_for_updates = true;
         sh.config.privacy.last_update_check = Some(chrono::Utc::now() - chrono::Duration::hours(2));
@@ -509,7 +546,8 @@ fn surface_shots() {
         shoot(
             &gpu,
             &mut sh,
-            Vec2::new(528.0, 108.0),
+            // The real window size, so the shot shows what fits.
+            Vec2::new(crate::record_ui::HUD_W, crate::record_ui::HUD_H),
             1.0,
             &none,
             &mut hud,
@@ -595,5 +633,59 @@ fn countdown_window_alpha() {
             }
         }
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every window that is not the capture overlay asks for a position when it opens. Without one
+/// Windows puts it at its default spot near the top left of the primary monitor, which
+/// renders cannot show. The overlay, the editor and pins place themselves from a capture.
+#[test]
+fn surfaces_open_placed() {
+    let dir = std::env::temp_dir().join(format!("stinkshot-placed-{}", std::process::id()));
+    let fonts = Arc::new(Fonts::load_system().unwrap());
+    let sh = shared(demo_history(&dir.join("history")), fonts, true);
+    let region = PxRect::new(100, 100, 800, 600);
+    let info = stinkshot_record::MediaInfo {
+        duration: Duration::from_secs(5),
+        width: 1280,
+        height: 720,
+        fps: 30.0,
+        has_audio: false,
+    };
+    let toggles = crate::record_ui::HudToggles {
+        mic: false,
+        system: false,
+        webcam: false,
+        overlays: false,
+    };
+    let kind = crate::toast::ToastKind::Message {
+        title: "t".into(),
+        body: String::new(),
+        error: false,
+    };
+    let surfaces: Vec<Box<dyn Surface>> = vec![
+        Box::new(crate::settings_ui::SettingsWindow::new(&sh)),
+        Box::new(crate::history_ui::HistoryWindow::new(&sh)),
+        Box::new(crate::tour::TourWindow::new()),
+        Box::new(crate::record_ui::TrimWindow::new(dir.join("x.mp4"), info)),
+        Box::new(crate::record_ui::Countdown::new(3, region)),
+        Box::new(crate::record_ui::RecordFrame::new(region)),
+        Box::new(crate::record_ui::RecordHud::new(
+            region,
+            String::new(),
+            toggles,
+        )),
+        Box::new(crate::record_ui::ScrollHud::new(region)),
+        Box::new(crate::toast::Toast::new(kind, 1, 0)),
+    ];
+    for s in &surfaces {
+        let b = s.viewport_builder(&sh);
+        assert!(
+            b.position.is_some(),
+            "{} opens without a position",
+            s.title()
+        );
+    }
+    drop(surfaces);
     let _ = std::fs::remove_dir_all(&dir);
 }

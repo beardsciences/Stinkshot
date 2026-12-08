@@ -212,6 +212,9 @@ impl EditorWindow {
         let mut ov = Overlay::new(req, shared);
         ov.windowed = true;
         ov.fixed_rect = rect;
+        if !carried {
+            ov.mark_clean();
+        }
         ov.carried_edits = carried;
         ov.bar_origin = None;
         let bars = bars_height_pt(f32::INFINITY, ov.bar_sizes.0, ov.bar_sizes.1);
@@ -460,6 +463,7 @@ impl Surface for EditorWindow {
         }
         let before = shared.outbox.len();
         self.ov.ensure_base_texture(ctx);
+        self.ov.host_prompt = self.confirm;
         let mut status = if self.confirm && !self.ov.closed {
             // The prompt owns the keyboard (Esc keeps editing): no events reach the editor.
             let keep = ctx.input_mut(|i| std::mem::take(&mut i.events));
@@ -469,6 +473,9 @@ impl Surface for EditorWindow {
         } else {
             self.ov.frame(ctx, shared)
         };
+        if std::mem::take(&mut self.ov.ask_discard) {
+            self.confirm = true;
+        }
         if self.confirm && status == SurfaceStatus::Open {
             self.discard_prompt(ctx, shared);
             if self.ov.closed {

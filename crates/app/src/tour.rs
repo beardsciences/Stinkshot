@@ -149,11 +149,15 @@ fn logo_entrance(t: f32) -> (f32, f32) {
     (scale, k)
 }
 
+/// Client size of the tour window, in points.
+const TOUR_SIZE: egui::Vec2 = vec2(560.0, 450.0);
+
 pub struct TourWindow {
     step: usize,
     done: bool,
     /// First frame shown: the logo's bounce-in on the first step.
     shown: Option<std::time::Instant>,
+    place: uc::Placement,
 }
 
 impl TourWindow {
@@ -162,6 +166,7 @@ impl TourWindow {
             step: 0,
             done: false,
             shown: None,
+            place: uc::Placement::under_cursor(),
         }
     }
 
@@ -172,6 +177,7 @@ impl TourWindow {
             step: step.min(STEPS.len() - 1),
             done: false,
             shown: None,
+            place: uc::Placement::under_cursor(),
         }
     }
 }
@@ -181,10 +187,16 @@ impl Surface for TourWindow {
         tr!("shell.tour.window_title").into()
     }
 
+    /// The title is translated: a language change renames the window, not replaces it.
+    fn viewport_key(&self) -> String {
+        "StinkShot.Tour".into()
+    }
+
     fn viewport_builder(&self, _shared: &Shared) -> egui::ViewportBuilder {
         egui::ViewportBuilder::default()
             .with_title(self.title())
-            .with_inner_size(vec2(560.0, 450.0))
+            .with_inner_size(TOUR_SIZE)
+            .with_position(self.place.open_pos(TOUR_SIZE))
             .with_resizable(false)
             .with_maximize_button(false)
             .with_minimize_button(false)
@@ -192,6 +204,7 @@ impl Surface for TourWindow {
 
     fn on_created(&mut self, hwnd: Hwnd, shared: &Shared) {
         stinkshot_platform::window_util::apply_mica(hwnd, shared.dark);
+        self.place.center(hwnd);
         stinkshot_platform::window_util::force_foreground(hwnd);
     }
 
@@ -203,10 +216,21 @@ impl Surface for TourWindow {
         let mut close = ctx.input(|i| i.viewport().close_requested())
             || ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let (mut next, mut back, mut help, mut try_capture) = (false, false, false, false);
-        if ctx.input(|i| i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::Enter)) {
+        // Enter is the accent button: Next, and Try a Capture on the last step (where the
+        // right arrow has nowhere to go).
+        // (A button with keyboard focus takes Enter itself.)
+        let free = ctx.memory(|m| m.focused().is_none());
+        let enter = free && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+        // The arrows too: with a button focused they walk between the buttons.
+        let right = free && ctx.input(|i| i.key_pressed(egui::Key::ArrowRight));
+        let left = free && ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft));
+        if !last && (enter || right) {
             next = true;
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
+        if last && enter {
+            try_capture = true;
+        }
+        if left {
             back = true;
         }
 
@@ -228,7 +252,7 @@ impl Surface for TourWindow {
                 let col = if i == self.step {
                     accent
                 } else {
-                    theme::subtle_fill(shared.dark, 3)
+                    p.text_tertiary.gamma_multiply(0.55)
                 };
                 ui.painter().circle_filled(c, 4.0, col);
             }
@@ -291,10 +315,14 @@ impl Surface for TourWindow {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.spacing_mut().item_spacing.y = 4.0;
+                            // Rows sized to the text, not to a button: the first step's six
+                            // rows otherwise crowd the buttons below.
+                            ui.spacing_mut().interact_size.y = 24.0;
                             // The key column fits the widest key (translations run longer),
-                            // at least 150 so the names line up across steps.
-                            let key_w = rows
+                            // at least 150, and measured over every step so the names line up across steps.
+                            let key_w = STEPS
                                 .iter()
+                                .flat_map(|s| detail_rows(*s, &shared.config))
                                 .map(|(k, _)| {
                                     ui.fonts_mut(|f| {
                                         f.layout_no_wrap(k.clone(), theme::semibold(13.0), p.text)
@@ -348,8 +376,8 @@ impl Surface for TourWindow {
                         help = true;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // The last step offers a first capture as its main action; Done (and
-                        // Enter) just closes.
+                        // The last step offers a first capture as its main action (Enter);
+                        // Done just closes.
                         if last {
                             if widgets::accent_button(ui, tr!("shell.tour.try_capture")).clicked() {
                                 try_capture = true;

@@ -96,6 +96,10 @@ pub fn chip(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
         .layout_no_wrap(label.to_owned(), font, pal.text);
     let size = Vec2::new(galley.size().x + 18.0, 26.0);
     let (r, resp) = ui.allocate_exact_size(size, Sense::click());
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::RadioButton, enabled, selected, label)
+    });
     let bg = if selected {
         theme::accent_soft(accent, 70)
     } else if resp.hovered() {

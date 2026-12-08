@@ -53,7 +53,13 @@ pub struct Tray {
     menu: Menu,
     header: MenuItem,
     entries: Vec<Entry>,
+    /// The More submenu and the fixed entries with their label keys, relabeled when the
+    /// language changes.
+    more: Submenu,
+    fixed: Vec<(MenuItem, &'static str)>,
     update_item: Option<MenuItem>,
+    /// The update entry's release tag and whether it installs (Update Now) or links.
+    update_label: Option<(String, bool)>,
     update_url: Option<String>,
     rx: Receiver<Msg>,
     last_double: Option<Instant>,
@@ -87,6 +93,15 @@ fn entry_text(label: &str, hotkey: &str) -> String {
         label.to_string()
     } else {
         format!("{label}\t{key}")
+    }
+}
+
+/// The update entry: Update to vX when this copy can install it, else a link.
+fn update_text(tag: &str, install: bool) -> String {
+    if install {
+        tr!("shell.tray.update_now", tag = tag)
+    } else {
+        tr!("shell.tray.update_available", tag = tag)
     }
 }
 
@@ -166,13 +181,15 @@ impl Tray {
             item,
             hotkey,
         });
+        let mut fixed = Vec::new();
         for (id, key) in [
             (ID_SETTINGS, "shell.tray.settings"),
             (ID_HELP, "shell.tray.help"),
             (ID_QUIT, "shell.tray.quit"),
         ] {
-            menu.append(&MenuItem::with_id(id, crate::l10n::lookup(key), true, None))
-                .context("tray menu")?;
+            let item = MenuItem::with_id(id, crate::l10n::lookup(key), true, None);
+            menu.append(&item).context("tray menu")?;
+            fixed.push((item, key));
         }
 
         let accent = accent_of(config);
@@ -231,7 +248,10 @@ impl Tray {
             menu,
             header,
             entries,
+            more,
+            fixed,
             update_item: None,
+            update_label: None,
             update_url: None,
             rx,
             last_double: None,
@@ -312,9 +332,16 @@ impl Tray {
         }
     }
 
-    /// Refresh hotkey labels (and accent / header) after settings change.
+    /// Refresh hotkey labels (and accent / header / language) after settings change.
     pub fn update_labels(&mut self, config: &Config) {
         self.header.set_text(header_text(config));
+        self.more.set_text(tr!("shell.tray.more"));
+        for (item, key) in &self.fixed {
+            item.set_text(crate::l10n::lookup(key));
+        }
+        if let (Some(item), Some((tag, install))) = (&self.update_item, &self.update_label) {
+            item.set_text(update_text(tag, *install));
+        }
         for e in &mut self.entries {
             e.hotkey = e.action.hotkey(&config.hotkeys).clone();
         }
@@ -334,19 +361,22 @@ impl Tray {
             log::debug!("remove update item: {e}");
         }
         self.update_url = None;
+        self.update_label = None;
         if let Some(r) = release {
-            let label = if r.installer.is_some() && crate::update::can_self_update() {
-                tr!("shell.tray.update_now", tag = r.tag)
-            } else {
-                tr!("shell.tray.update_available", tag = r.tag)
-            };
-            let item = MenuItem::with_id(ID_UPDATE, label, !r.url.is_empty(), None);
+            let install = r.installer.is_some() && crate::update::can_self_update();
+            let item = MenuItem::with_id(
+                ID_UPDATE,
+                update_text(&r.tag, install),
+                !r.url.is_empty(),
+                None,
+            );
             if let Err(e) = self.menu.insert(&item, 1) {
                 log::warn!("tray update item: {e}");
                 return;
             }
             self.update_url = Some(r.url.clone());
             self.update_item = Some(item);
+            self.update_label = Some((r.tag.clone(), install));
         }
     }
 

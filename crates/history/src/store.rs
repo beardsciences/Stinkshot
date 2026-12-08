@@ -366,7 +366,7 @@ impl History {
     /// A name with a wildcard is refused too: the shell would expand it when recycling. So is
     /// any file that is not an image, video or GIF by its extension: Open hands the path to
     /// the shell, which would run an `.exe`, `.lnk` or script a damaged index named.
-    fn owns(&self, path: &Path) -> bool {
+    pub fn owns(&self, path: &Path) -> bool {
         let same = |a: &Path, b: &Path| {
             let key = |p: &Path| -> Vec<String> {
                 p.components()

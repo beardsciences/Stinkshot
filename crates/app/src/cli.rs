@@ -82,8 +82,8 @@ enum Sub {
         /// Write the capture to this file (png, jpg or webp by extension) and exit.
         #[arg(short, long)]
         out: Option<PathBuf>,
-        /// Include the mouse cursor.
-        #[arg(long)]
+        /// Include the mouse cursor (with --out).
+        #[arg(long, requires = "out")]
         cursor: bool,
     },
     /// Capture a full monitor. With --out, runs headless.
@@ -91,11 +91,12 @@ enum Sub {
         /// Write the capture to this file (png, jpg or webp by extension) and exit.
         #[arg(short, long)]
         out: Option<PathBuf>,
-        /// Monitor number, 1-based, in system order. Default: the monitor under the cursor.
-        #[arg(short, long, value_parser = monitor_number)]
+        /// Monitor number, 1-based, in system order (with --out). Default: the monitor
+        /// under the cursor.
+        #[arg(short, long, value_parser = monitor_number, requires = "out")]
         monitor: Option<usize>,
-        /// Include the mouse cursor.
-        #[arg(long)]
+        /// Include the mouse cursor (with --out).
+        #[arg(long, requires = "out")]
         cursor: bool,
     },
     /// Scrolling capture.

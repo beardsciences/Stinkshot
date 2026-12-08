@@ -266,10 +266,15 @@ pub enum SurfaceStatus {
 
 /// A window the shell shows as an egui immediate viewport.
 pub trait Surface {
-    /// Unique and stable for the surface's lifetime. Also used as the OS window title
-    /// (so `sysutil::find_own_window` can locate the HWND).
+    /// Unique, and stable for the surface's lifetime unless `viewport_key` is overridden.
+    /// Also used as the OS window title (so `sysutil::find_own_window` can locate the HWND).
     fn title(&self) -> String;
     fn viewport_builder(&self, shared: &Shared) -> egui::ViewportBuilder;
+    /// What the egui viewport id is derived from: the title unless that can change while the
+    /// window is open (a translated title), which would replace the window with a new one.
+    fn viewport_key(&self) -> String {
+        self.title()
+    }
     /// Draw one frame. Runs inside the viewport's context.
     fn show(&mut self, ctx: &egui::Context, shared: &mut Shared) -> SurfaceStatus;
     /// Called once after the OS window exists (HWND found by title): apply topmost,

@@ -721,12 +721,15 @@ fn swatch(
     let resp = resp.on_hover_text(tip);
     ui.painter()
         .circle_filled(r.center(), 9.0, color32([c[0], c[1], c[2], 255]));
+    // A hairline, so black (or any color close to the panel's) still reads as a swatch.
+    ui.painter().circle_stroke(
+        r.center(),
+        8.5,
+        egui::Stroke::new(1.0, pal.text.gamma_multiply(0.22)),
+    );
     if c[..3] == current[..3] {
         ui.painter()
             .circle_stroke(r.center(), 11.5, egui::Stroke::new(1.5, pal.text));
-    } else {
-        ui.painter()
-            .circle_stroke(r.center(), 9.0, egui::Stroke::new(1.0, pal.stroke));
     }
     if resp.clicked() {
         out.push(UiAction::Color(c));
@@ -745,7 +748,9 @@ pub fn color_popup(
     pal: &Palette,
     out: &mut Vec<UiAction>,
 ) {
-    let h = if recent.is_empty() { 44.0 } else { 86.0 };
+    // Settings allows up to 12 colors: eight to a row (keys 1-8 pick the first row).
+    let rows = palette.len().div_ceil(8).max(1) as f32;
+    let h = 6.0 + rows * 38.0 + if recent.is_empty() { 0.0 } else { 42.0 };
     popup_area(
         ctx,
         "stinkshot-ov-color",
@@ -755,19 +760,23 @@ pub fn color_popup(
         pal,
         |ui| {
             ui.spacing_mut().item_spacing = Vec2::new(2.0, 4.0);
-            ui.horizontal(|ui| {
-                for (i, c) in palette.iter().take(8).enumerate() {
-                    let hex = super::hover::hex_string([c[0], c[1], c[2]]);
-                    let labels = (
-                        tr!("overlay.color.n", n = i + 1),
-                        tr!("overlay.a11y.color_n", n = i + 1, hex = hex),
-                    );
-                    swatch(ui, *c, current, labels, pal, out);
-                }
-            });
+            for (row, chunk) in palette.chunks(8).enumerate() {
+                ui.horizontal(|ui| {
+                    for (k, c) in chunk.iter().enumerate() {
+                        let n = row * 8 + k + 1;
+                        let hex = super::hover::hex_string([c[0], c[1], c[2]]);
+                        let labels = (
+                            tr!("overlay.color.n", n = n),
+                            tr!("overlay.a11y.color_n", n = n, hex = hex),
+                        );
+                        swatch(ui, *c, current, labels, pal, out);
+                    }
+                });
+            }
             if !recent.is_empty() {
                 ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(Vec2::new(64.0, 34.0), Sense::hover());
+                    // Two swatches wide, so recent colors line up under the palette.
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(70.0, 34.0), Sense::hover());
                     ui.painter().text(
                         Pos2::new(r.left() + 8.0, r.center().y),
                         Align2::LEFT_CENTER,

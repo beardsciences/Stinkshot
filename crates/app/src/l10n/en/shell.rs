@@ -27,7 +27,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.action.ocr.desc" => "Select a region and copy the recognized text.",
         "shell.action.repeat_last.desc" => "Capture the previous region again.",
         "shell.action.delayed_region.desc" => {
-            "Wait a few seconds, then select a region. Open the menu or tooltip first."
+            "Wait a few seconds to open a menu or tooltip, then select a region."
         }
         "shell.action.selected_text.desc" => "Capture the text highlighted in the active app.",
         "shell.action.selected_paragraph.desc" => {
@@ -74,7 +74,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.toast.pin.tip" => "Pin to Screen",
         "shell.toast.copy_text.tip" => "Copy Recognized Text",
         "shell.toast.dismiss" => "Dismiss",
-        "shell.toast.ocr_missing" => "Needs a Text Recognition Language in Windows",
+        "shell.toast.ocr_missing" => "Needs a Windows Text Recognition Language",
         "shell.tray.update_check_on" => "Update Checks On",
         "shell.tray.stop_recording" => "Stop Recording",
         "shell.pin.copied" => "Copied",
@@ -149,6 +149,9 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.capture.window_failed" => "Could Not Capture the Window",
         "shell.scroll.stopped" => "Scrolling Capture Stopped Early",
         "shell.scroll.stopped.body" => "The page stopped matching. What was captured is kept.",
+        "shell.scroll.stopped.error" => {
+            "The screen could not be captured. What was captured is kept."
+        }
         "shell.scroll.failed.body" => {
             "Nothing could be captured from that area. Try again with the page scrolled to the top."
         }
@@ -258,8 +261,12 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.trim.hint.arrows" => "Arrows",
         "shell.trim.hint.move" => "Move",
         "shell.trim.hint.second" => "1 s",
+        "shell.trim.hint.shift_arrows" => "Shift+Arrows",
         "shell.trim.hint.space" => "Space",
         "shell.trim.hint.play" => "Play",
+        "shell.trim.playhead" => "Playhead",
+        "shell.trim.start" => "Trim Start",
+        "shell.trim.end" => "Trim End",
         "shell.trim.gif_warning" => "Long clips make very large GIFs. MP4 is smaller.",
         "shell.trim.discard" => "Discard",
         "shell.trim.keep_editing" => "Keep Editing",
@@ -271,6 +278,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.hud.off" => "{name} Off",
         "shell.hud.stop_trim_key" => "Stop and Trim ({key})",
         "shell.hud.dropped" => "{summary} \u{b7} {n} Frames Skipped",
+        "shell.hud.dropped_one" => "{summary} \u{b7} 1 Frame Skipped",
         "shell.trim.save_prompt.body" => {
             "Not saved yet. Save Untrimmed keeps the whole recording as {fmt}."
         }
@@ -433,8 +441,8 @@ pub fn get(key: &str) -> Option<&'static str> {
         }
         "shell.tour.privacy.title" => "Your Captures Never Leave Your PC",
         "shell.tour.privacy.captures" => "Captures",
-        "shell.tour.privacy.updates" => "Update Check",
-        "shell.tour.privacy.updates.what" => "Off until you turn it on",
+        "shell.tour.privacy.updates" => "Check for Updates",
+        "shell.tour.privacy.updates.what" => "Off Until You Turn It On",
         "shell.a11y.item" => "{source}, {w} by {h}, {date}",
         _ => return None,
     })
@@ -554,6 +562,7 @@ pub const KEYS: &[&str] = &[
     "shell.capture.window_failed",
     "shell.scroll.stopped",
     "shell.scroll.stopped.body",
+    "shell.scroll.stopped.error",
     "shell.scroll.failed.body",
     "shell.scroll.failed",
     "shell.record.finish_failed.body",
@@ -647,6 +656,10 @@ pub const KEYS: &[&str] = &[
     "shell.trim.hint.arrows",
     "shell.trim.hint.move",
     "shell.trim.hint.second",
+    "shell.trim.hint.shift_arrows",
+    "shell.trim.playhead",
+    "shell.trim.start",
+    "shell.trim.end",
     "shell.trim.hint.space",
     "shell.trim.hint.play",
     "shell.trim.gif_warning",
@@ -660,6 +673,7 @@ pub const KEYS: &[&str] = &[
     "shell.hud.off",
     "shell.hud.stop_trim_key",
     "shell.hud.dropped",
+    "shell.hud.dropped_one",
     "shell.trim.save_prompt.body",
     "shell.trim.keep",
     "shell.scroll.stitching",

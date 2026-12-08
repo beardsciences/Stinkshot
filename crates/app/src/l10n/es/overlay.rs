@@ -31,7 +31,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "overlay.tip.beautify" => "Embellecer ({key})",
         "overlay.tip.beautify_on" => "Embellecer ({key}) \u{b7} Activado",
         "overlay.tip.copy_text" => "Copiar texto ({key})",
-        "overlay.tip.copy_text_no_ocr" => "Copiar texto (requiere idioma de OCR)",
+        "overlay.tip.copy_text_no_ocr" => "Copiar texto (requiere reconocimiento de texto)",
         "overlay.tip.pin" => "Fijar en pantalla ({key})",
         "overlay.tip.save_as" => "Guardar como ({key})",
         "overlay.tip.save" => "Guardar ({key})",
@@ -118,7 +118,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "overlay.control.semantic_zoom" => "Vista con zoom",
         "overlay.control.app_bar" => "Barra de la aplicación",
         "overlay.control.element" => "Elemento",
-        "overlay.busy.finishing" => "Terminando\u{2026}",
+        "overlay.busy.finishing" => "Terminando",
         // Region purposes.
         "overlay.purpose.ocr" => "Selecciona el área para copiar el texto",
         "overlay.purpose.scrolling" => "Selecciona el área para la captura con desplazamiento",
@@ -160,7 +160,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "overlay.hint.nudge" => "Mover un poco",
         "overlay.hint.adjust_region" => "Ajustar región",
         // Hint bar notices.
-        "overlay.notice.discard_prompt" => "Presiona Esc otra vez para descartar",
+        "overlay.notice.discard_prompt" => "Presiona Esc o Cancelar otra vez para descartar",
         "overlay.notice.pick_from_image" => "Toma un color de la imagen",
         "overlay.notice.pick_color_format" => "Toma un color \u{b7} {format}",
         "overlay.notice.copied_hex" => "{hex} copiado",
@@ -295,7 +295,8 @@ pub fn get(key: &str) -> Option<&'static str> {
         "overlay.scan.no_columns" => "No se encontraron columnas",
         "overlay.scan.no_codes" => "No se encontraron códigos",
         "overlay.scan.no_text" => "No se encontró texto",
-        "overlay.scan.no_ocr" => "Requiere un idioma con reconocimiento de texto en Windows.",
+        "overlay.scan.qr" => "Código QR",
+        "overlay.scan.no_ocr" => "Requiere un idioma de Windows con reconocimiento de texto.",
         "overlay.scan.ocr_failed" => {
             "No se pudo leer el texto. Prueba con una selección más grande."
         }
@@ -303,7 +304,8 @@ pub fn get(key: &str) -> Option<&'static str> {
         "overlay.scan.read_failed" => "No se pudo leer esta imagen",
         // Find Sensitive Info panel.
         "overlay.redact.tip" => "Buscar información sensible ({key})",
-        "overlay.redact.no_ocr" => "Buscar información sensible (requiere idioma de OCR)",
+        "overlay.redact.no_ocr" => "Buscar información sensible (requiere reconocimiento de texto)",
+        "overlay.redact.title" => "Buscar información sensible",
         "overlay.redact.finding" => "Buscando información sensible\u{2026}",
         "overlay.redact.none_found" => "No se encontró información sensible",
         "overlay.redact.found_one" => "1 elemento encontrado",
@@ -335,12 +337,12 @@ pub fn get(key: &str) -> Option<&'static str> {
         "overlay.select_text.reading" => "Leyendo texto\u{2026}",
         "overlay.select_text.none" => "No se encontró texto",
         "overlay.select_text.failed" => "No se pudo leer el texto",
-        "overlay.select_text.no_ocr" => "Seleccionar texto (requiere idioma de OCR)",
+        "overlay.select_text.no_ocr" => "Seleccionar texto (requiere reconocimiento de texto)",
         "overlay.keys.select_all_text" => {
             "Seleccionar todo el texto (herramienta Seleccionar texto)"
         }
         "overlay.keys.free_resize" => "Ampliar una región ajustada más allá de su ventana",
-        "overlay.ocr.add_language" => "Añadir idioma",
+        "overlay.ocr.add_language" => "Agregar un idioma",
         "overlay.notice.language_settings" => "Configuración de idioma abierta",
         "overlay.notice.pick_window" => "Haz clic en una ventana",
         "overlay.mode.region" => "Región",

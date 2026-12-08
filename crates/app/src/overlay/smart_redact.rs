@@ -352,7 +352,7 @@ impl Overlay {
         if self.doc != pre {
             self.undo.push(&pre);
             self.selected.clear();
-            self.tool = Tool::Select;
+            self.back_to_select();
         }
     }
 
@@ -489,7 +489,7 @@ pub fn panel(
                     PanelView::NoOcr => {
                         ui.set_width(PANEL_W);
                         ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                        if super::panels::header(ui, tr!("overlay.redact.no_ocr"), pal) {
+                        if super::panels::header(ui, tr!("overlay.redact.title"), pal) {
                             out.push(SmartAction::Close);
                         }
                         super::panels::caption(ui, tr!("overlay.scan.no_ocr"), pal);
@@ -614,21 +614,8 @@ fn review(
         );
         ui.add_space(4.0);
         for st in RedactStyle::ALL {
-            let active = r.style == st;
-            let text = RichText::new(st.label()).size(12.0).color(if active {
-                theme::accent_fg(accent, dark)
-            } else {
-                pal.text
-            });
-            let resp = ui.add(
-                egui::Button::new(text)
-                    .fill(if active {
-                        theme::accent_soft(accent, 56)
-                    } else {
-                        theme::subtle_fill(dark, 1)
-                    })
-                    .corner_radius(6),
-            );
+            // The same chip as Beautify's and the color picker's segmented choices.
+            let resp = super::panels::chip(ui, st.label(), r.style == st);
             if resp.clicked() {
                 out.push(SmartAction::Style(st));
             }

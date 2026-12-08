@@ -438,6 +438,10 @@ impl Pin {
         self.item = None;
     }
 
+    pub fn item(&self) -> Option<ItemId> {
+        self.item
+    }
+
     /// Follow the Pins settings and the window's DPI: resize around the image when the
     /// toolbar strip changes, switch the window style when Show Pins in Task View changes.
     fn follow_settings(&mut self, ctx: &egui::Context, shared: &Shared, ppp: f32) {
@@ -643,7 +647,8 @@ impl Surface for Pin {
                 || (i.modifiers.command && i.key_pressed(Key::C));
             (esc, copy)
         });
-        let mut close = esc;
+        // Esc that dismisses the context menu must not close the pin as well.
+        let mut close = esc && !egui::Popup::is_any_open(ctx);
         let mut want_copy = copy;
         let mut edit = false;
         let mut reset_zoom = false;
@@ -876,18 +881,20 @@ impl Surface for Pin {
                 pct = (self.opacity * 100.0).round() as i32
             ));
         }
-        if reset_zoom && (self.zoom - 1.0).abs() > f32::EPSILON {
+        // 100%, or the largest zoom a window can still be drawn at (a very tall capture).
+        let reset_to = 1.0_f32.min(zoom_cap(dims, ctx.input(|i| i.max_texture_side)));
+        if reset_zoom && (self.zoom - reset_to).abs() > f32::EPSILON {
             let old = window_size_px(dims, self.zoom);
-            let new = window_size_px(dims, 1.0);
+            let new = window_size_px(dims, reset_to);
             let off = self.chrome.image_offset(old);
             let center = (
                 off.0 as f32 + old.0 as f32 / 2.0,
                 off.1 as f32 + old.1 as f32 / 2.0,
             );
             let r = zoomed_rect(self.chrome, (self.rect.x, self.rect.y), old, new, center);
-            self.zoom = 1.0;
+            self.zoom = reset_to;
             self.apply_rect(ctx, r);
-            self.set_chip("100%".into());
+            self.set_chip(format!("{}%", (reset_to * 100.0).round() as i32));
         }
         if want_copy {
             self.start_copy();

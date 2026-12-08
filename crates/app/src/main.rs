@@ -38,6 +38,8 @@ mod shell;
 mod state;
 #[cfg(test)]
 mod surface_shots;
+#[cfg(test)]
+mod ui_tests;
 // Win32 helpers; other systems get a stand-in with the same API.
 #[cfg_attr(not(windows), path = "unsupported/sysutil.rs")]
 mod sysutil;

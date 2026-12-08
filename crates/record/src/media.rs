@@ -117,7 +117,9 @@ fn temp_for(output: &Path) -> PathBuf {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "trim".into());
-    output.with_file_name(format!("{stem}.trim.tmp.mp4"))
+    // Hidden (leading dot): the History rescan skips it, so a trim cut short (or still
+    // running) never shows up as a broken video.
+    output.with_file_name(format!(".{stem}.trim.tmp.mp4"))
 }
 
 /// Cut [start, end) into `output`, re-encoding video (frame accurate) and audio.

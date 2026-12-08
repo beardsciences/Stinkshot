@@ -279,6 +279,83 @@ fn first_lines(text: &str, n: usize) -> String {
     s
 }
 
+/// Rows shown in the table preview.
+const PREVIEW_ROWS: usize = 3;
+/// Gap between preview columns.
+const COLUMN_GAP: f32 = 12.0;
+
+/// True when the table holds every non-blank line of the text.
+fn covers_text(tb: &Table, text: &str) -> bool {
+    tb.rows.len() >= text.lines().filter(|l| !l.trim().is_empty()).count()
+}
+
+/// The first rows of a table in aligned columns, long cells cut short.
+fn table_preview(ui: &mut egui::Ui, tb: &Table, pal: &Palette) {
+    let font = egui::FontId::proportional(12.5);
+    let rows: Vec<&Vec<String>> = tb.rows.iter().take(PREVIEW_ROWS).collect();
+    let cols = tb.columns.max(1);
+    // Natural column widths; when they don't fit, no column gets more than a fair share.
+    let mut widths: Vec<f32> = (0..cols)
+        .map(|c| {
+            rows.iter()
+                .filter_map(|r| r.get(c))
+                .map(|cell| {
+                    ui.painter()
+                        .layout_no_wrap(cell.clone(), font.clone(), pal.text_secondary)
+                        .size()
+                        .x
+                })
+                .fold(0.0_f32, f32::max)
+                .ceil()
+        })
+        .collect();
+    let room = ui.available_width() - COLUMN_GAP * (cols - 1) as f32;
+    if widths.iter().sum::<f32>() > room {
+        let share = (room / cols as f32).max(24.0);
+        for w in &mut widths {
+            *w = w.min(share);
+        }
+    }
+    let row_h = ui.text_style_height(&egui::TextStyle::Body).max(16.0);
+    ui.spacing_mut().item_spacing.y = 2.0;
+    for row in rows {
+        // Not `ui.horizontal`: that row is at least a button tall.
+        let full = Vec2::new(ui.available_width(), row_h);
+        ui.allocate_ui_with_layout(
+            full,
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = COLUMN_GAP;
+                for (cell, &w) in row.iter().zip(&widths) {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(w, row_h),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_width(w);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(cell)
+                                        .font(font.clone())
+                                        .color(pal.text_secondary),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(cell);
+                        },
+                    );
+                }
+            },
+        );
+    }
+    if tb.rows.len() > PREVIEW_ROWS {
+        ui.label(
+            RichText::new("\u{2026}")
+                .font(font)
+                .color(pal.text_secondary),
+        );
+    }
+}
+
 pub fn panel(
     ctx: &Context,
     pos: Pos2,
@@ -354,7 +431,14 @@ fn ready(
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.set_width(PANEL_W - 96.0);
-                            ui.label(RichText::new(c.format).size(11.5).color(pal.text_tertiary));
+                            // Symbology names are standard ("EAN-13"); only the common one has a
+                            // translated name.
+                            let format = if c.format == "QR Code" {
+                                tr!("overlay.scan.qr")
+                            } else {
+                                c.format
+                            };
+                            ui.label(RichText::new(format).size(11.5).color(pal.text_tertiary));
                             let shown = first_lines(&c.text, 2);
                             ui.add(
                                 egui::Label::new(RichText::new(shown).size(13.0).color(pal.text))
@@ -383,14 +467,20 @@ fn ready(
         }
         Some(t) if t.is_empty() => panels::caption(ui, tr!("overlay.scan.no_text"), pal),
         Some(t) => {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(first_lines(t, 3))
-                        .size(12.5)
-                        .color(pal.text_secondary),
-                )
-                .wrap(),
-            );
+            match r.table.as_ref().filter(|tb| covers_text(tb, t)) {
+                // The whole text is a table: preview it in columns, as it will paste.
+                Some(tb) => table_preview(ui, tb, pal),
+                None => {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(first_lines(t, 3))
+                                .size(12.5)
+                                .color(pal.text_secondary),
+                        )
+                        .wrap(),
+                    );
+                }
+            }
             ui.horizontal(|ui| {
                 copy_button(
                     ui,

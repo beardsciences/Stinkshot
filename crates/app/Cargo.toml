@@ -77,6 +77,8 @@ stinkshot-logo.workspace = true
 
 [dev-dependencies]
 gif.workspace = true
+# UI tests: drives surfaces headless and finds widgets through AccessKit (src/ui_tests.rs).
+egui_kittest = "0.37"
 
 # examples/scroll_harness.rs draws its test window with GDI.
 [target.'cfg(windows)'.dev-dependencies.windows]

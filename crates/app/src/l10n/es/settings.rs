@@ -15,7 +15,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.nav.about" => "Acerca de",
         "settings.custom" => "Personalizado",
         "settings.open_history_tip" => "Abrir historial (Ctrl+H)",
-        "settings.search.hint" => "Buscar opciones",
+        "settings.search.hint" => "Buscar configuración",
         "settings.search.clear" => "Borrar búsqueda",
         "settings.search.none" => "Ninguna opción coincide",
         "settings.search.kw.general" => "preferencias opciones inicio apariencia",
@@ -38,7 +38,8 @@ pub fn get(key: &str) -> Option<&'static str> {
         }
         "settings.hotkeys.chord_snip" => "Recorte (Herramienta Recortes)",
         "settings.hotkeys.chord_record" => "Grabación (Herramienta Recortes)",
-        "settings.hotkeys.snipping_tool" => "Herramienta Recortes",
+        "settings.hotkeys.snipping_tool" => "Abre la Herramienta Recortes.",
+        "settings.hotkeys.chord_opens" => "Abre Stinkshot ({action}).",
         "settings.hotkeys.also_used" => "También lo usa: {list}.",
         "settings.hotkeys.record_alt" => "También {key}.",
         "settings.hotkeys.press_keys" => "Presiona las teclas\u{2026}",
@@ -70,7 +71,8 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.history.ocr.desc_missing" => {
             "Requiere un idioma de Windows con reconocimiento de texto."
         }
-        "settings.history.stats" => "{count} elementos, {size} en uso.",
+        "settings.history.stats" => "{count} capturas, {size} en uso.",
+        "settings.history.stats_one" => "1 captura, {size} en uso.",
         "settings.open_history" => "Abrir historial",
         "settings.general.start_with_windows" => "Iniciar con Windows",
         "settings.general.start_with_windows.desc" => "Se inicia en la bandeja.",
@@ -106,6 +108,9 @@ pub fn get(key: &str) -> Option<&'static str> {
         }
         "settings.hotkeys.printscreen" => "Usar la tecla Print Screen",
         "settings.hotkeys.printscreen.locked" => "Lo controla Reemplazar la Herramienta Recortes.",
+        "settings.hotkeys.printscreen.desc" => {
+            "Print Screen abre Stinkshot en lugar de la Herramienta Recortes."
+        }
         "settings.hotkeys.shortcuts" => "Acciones",
         "settings.hotkeys.clear" => "Quitar",
         "settings.hotkeys.chord_fixed" => "Lo define Windows.",
@@ -138,7 +143,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.capture.window" => "Captura de ventana",
         "settings.capture.beautify_window" => "Embellecer capturas de ventana",
         "settings.capture.beautify_window.desc" => {
-            "Las enmarca con los ajustes de Embellecer del editor."
+            "Las enmarca con la configuración de Embellecer del editor."
         }
         "settings.capture.saving" => "Al guardar",
         "settings.capture.format" => "Formato de imagen",
@@ -191,14 +196,14 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.recording.mic" => "Micrófono",
         "settings.recording.default_device" => "Dispositivo predeterminado",
         "settings.recording.mic_device" => "Dispositivo de micrófono",
-        "settings.recording.mic_device.desc" => "Dispositivo predeterminado usa el de Windows.",
+        "settings.recording.mic_device.desc" => "El predeterminado sigue al de Windows.",
         "settings.recording.scanning" => "Buscando dispositivos\u{2026}",
         "settings.recording.webcam" => "Burbuja de cámara web",
         "settings.recording.webcam_device" => "Dispositivo de cámara web",
         "settings.recording.webcam_size" => "Tamaño de la cámara web",
         "settings.recording.refresh" => "Actualizar dispositivos",
         "settings.recording.gif" => "Exportar GIF",
-        "settings.recording.gif_fps" => "FPS del GIF",
+        "settings.recording.gif_fps" => "Fotogramas por segundo del GIF",
         "settings.recording.gif_width" => "Ancho máximo del GIF",
         "settings.history.folder" => "Carpeta del historial",
         "settings.history.use_default" => "Usar la predeterminada",
@@ -243,9 +248,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.about.copy_failed" => "No se pudo copiar",
         "settings.about.updates" => "Actualizaciones",
         "settings.about.update.toggle" => "Buscar actualizaciones",
-        "settings.about.update.toggle.desc" => {
-            "Desactivado por defecto. Si lo activas, consulta stinkshot.com una vez al día."
-        }
+        "settings.about.update.toggle.desc" => "Consulta stinkshot.com una vez al día.",
         "settings.about.update.store" => "Las actualizaciones llegan desde Microsoft Store",
         "settings.about.update.up_to_date" => "Al día",
         "settings.about.update.checking" => "Comprobando\u{2026}",
@@ -255,7 +258,8 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.about.update.min_ago" => "hace {n} min",
         "settings.about.update.h_ago" => "hace {n} h",
         "settings.about.update.days_ago" => "hace {n} días",
-        "settings.about.update.last_checked" => "Última comprobación: {ago}",
+        "settings.about.update.day_ago" => "hace 1 día",
+        "settings.about.update.last_checked" => "Última comprobación: {ago}.",
         "settings.about.update.check_now" => "Comprobar ahora",
         "settings.about.update.ready" => "Stinkshot {tag} está disponible",
         "settings.about.update.ready.desc" => "Se instala y reinicia Stinkshot.",
@@ -288,7 +292,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.help.tray.click" => "Clic",
         "settings.help.tray.click.what" => "Capturar una región",
         "settings.help.tray.dbl" => "Doble clic",
-        "settings.help.tray.dbl.what" => "Abrir el historial",
+        "settings.help.tray.dbl.what" => "Abrir historial",
         "settings.help.tray.right" => "Clic derecho",
         "settings.help.tray.right.what" => "Todos los modos de captura y la configuración",
         "settings.help.files" => "Ubicación de los archivos",

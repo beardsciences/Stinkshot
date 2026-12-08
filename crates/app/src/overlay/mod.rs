@@ -453,6 +453,9 @@ pub struct Overlay {
     color_btn: Rect,
     width_btn: Rect,
     prefs_dirty: bool,
+    /// The editor color from before the Redact tool took over `color` with its own (black):
+    /// restored when another tool is picked, and what is saved as the editor color meanwhile.
+    color_before_redact: Option<[u8; 4]>,
     /// The tool the user picked last (`[editor] last_tool`): the editor opens with it and a
     /// new region switches to it.
     last_tool: Tool,
@@ -491,6 +494,11 @@ pub struct Overlay {
     closed: bool,
     /// First Esc with unsaved annotations: a second Esc within `DISCARD_WINDOW` cancels.
     discard_armed: Option<Instant>,
+    /// Editor Window: the Cancel button was clicked with unsaved annotations; the window
+    /// shows its Discard Changes prompt.
+    pub(crate) ask_discard: bool,
+    /// The Editor Window is showing its Keep or Discard prompt this frame.
+    pub(crate) host_prompt: bool,
 
     /// Inline hint-bar notice (replaces toasts while the screen is frozen).
     notice: Option<Notice>,
@@ -529,9 +537,9 @@ pub struct Overlay {
     /// Editor Window: annotations came from the overlay (not saved anywhere yet), so closing
     /// asks even before the first edit here.
     carried_edits: bool,
-    /// Editor Window: the document as last saved back to its history item (the window stays
-    /// open after Save); no prompt on close while it is unchanged.
-    clean_doc: Option<Doc>,
+    /// Editor Window: the document and crop as opened or last saved back to its history item
+    /// (the window stays open after Save); no prompt on close while both are unchanged.
+    pub(crate) clean: Option<(Doc, PxRect)>,
     /// Settings > Capture > After Selecting a Region.
     after_region: stinkshot_core::config::AfterRegion,
     /// Pictures added while a save was in progress; placed once it is done.
@@ -869,6 +877,7 @@ impl Overlay {
             color_btn: Rect::NOTHING,
             width_btn: Rect::NOTHING,
             prefs_dirty: false,
+            color_before_redact: None,
             last_tool: Tool::from_last(&cfg.last_tool),
             window_only: false,
             ocr_mode: false,
@@ -892,6 +901,8 @@ impl Overlay {
             finishing: None,
             closed: false,
             discard_armed: None,
+            ask_discard: false,
+            host_prompt: false,
             notice: notice.map(|t| Notice {
                 text: t.to_string(),
                 until: None,
@@ -913,7 +924,7 @@ impl Overlay {
             windowed: false,
             fixed_rect: None,
             carried_edits: false,
-            clean_doc: None,
+            clean: None,
             after_region: config.capture.after_region,
             pending_pictures: Vec::new(),
             nudge_run: None,
@@ -2041,6 +2052,23 @@ impl Overlay {
         self.cancel(shared);
     }
 
+    /// The Cancel button: like Esc, unsaved annotations are not dropped on one click (a
+    /// second click within the window discards; an Editor Window asks).
+    pub(super) fn cancel_clicked(&mut self, shared: &mut Shared) {
+        if !self.has_unsaved_edits() {
+            self.cancel(shared);
+        } else if self.windowed {
+            self.ask_discard = true;
+        } else {
+            let now = Instant::now();
+            if esc_needs_confirm(true, self.discard_armed, now) {
+                self.discard_armed = Some(now);
+            } else {
+                self.cancel(shared);
+            }
+        }
+    }
+
     /// Re-editing a history item (Save writes back to it).
     fn editing_item(&self) -> bool {
         matches!(self.annotate_meta, Some((_, Some(_), _)))
@@ -2048,10 +2076,20 @@ impl Overlay {
 
     /// Annotations the user drew or changed in this session (lost on cancel).
     fn has_unsaved_edits(&self) -> bool {
-        self.annotating()
-            && !self.doc.shapes.is_empty()
-            && (self.undo.can_undo() || self.carried_edits)
-            && self.clean_doc.as_ref() != Some(&self.doc)
+        if !self.annotating() {
+            return false;
+        }
+        match &self.clean {
+            Some((doc, crop)) => self.carried_edits || *doc != self.doc || *crop != self.crop,
+            None => !self.doc.shapes.is_empty() && (self.undo.can_undo() || self.carried_edits),
+        }
+    }
+
+    /// The state an Editor Window compares against before asking to discard.
+    pub(crate) fn mark_clean(&mut self) {
+        self.sync_doc_size();
+        self.clean = Some((self.doc.clone(), self.crop));
+        self.carried_edits = false;
     }
 
     /// True while the discard prompt is showing.

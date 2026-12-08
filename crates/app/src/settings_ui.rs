@@ -240,7 +240,7 @@ fn snip_chord_row(chord: SnipChord, action: HotkeyField, replace: bool) -> (Stri
         SnipChord::Record => tr!("settings.hotkeys.chord_record"),
     };
     let desc = if replace {
-        action.label().to_string()
+        tr!("settings.hotkeys.chord_opens", action = action.label())
     } else {
         tr!("settings.hotkeys.snipping_tool").to_string()
     };
@@ -338,7 +338,9 @@ fn preset_combo<T: Copy + PartialEq>(
         .show_ui(ui, |ui| {
             crate::theme::popup_rows(ui);
             for o in options {
-                ui.selectable_value(v, o, label(o));
+                if ui.selectable_value(v, o, label(o)).clicked() {
+                    ui.close();
+                }
             }
         });
 }
@@ -405,6 +407,8 @@ fn last_check_text(
         tr!("settings.about.update.min_ago", n = s / 60)
     } else if s < 86_400 {
         tr!("settings.about.update.h_ago", n = s / 3600)
+    } else if s < 2 * 86_400 {
+        tr!("settings.about.update.day_ago").to_string()
     } else {
         tr!("settings.about.update.days_ago", n = s / 86_400)
     };
@@ -457,7 +461,14 @@ struct PendingRetention {
     max_gb: f32,
     preview: RetentionPreview,
     rx: Option<Receiver<Option<(u32, u64)>>>,
+    /// The history the preview counted; a folder change makes the count stale.
+    history: std::sync::Arc<stinkshot_history::History>,
 }
+
+/// Client size Settings opens at, in points.
+const SETTINGS_SIZE: egui::Vec2 = vec2(1040.0, 760.0);
+/// Smallest client size, in points.
+pub(crate) const SETTINGS_MIN: egui::Vec2 = vec2(760.0, 520.0);
 
 pub struct SettingsWindow {
     section: Section,
@@ -480,10 +491,16 @@ pub struct SettingsWindow {
     hotkey_checked_at: Option<Instant>,
     /// Settings search text; results replace the page while it is not blank.
     search: String,
+    /// Clear the search once this frame has drawn.
+    clear_search: bool,
+    /// A text field had focus when the last frame ended. egui drops focus on Esc before the
+    /// frame runs, so the Esc handling asks this instead.
+    focus_prev: bool,
     /// Best row score per page from the last results frame, to put the best page first.
     search_scores: Vec<(Section, u32)>,
     /// Tighter Keep Captures For / Storage Limit values that are not saved yet.
     retention: Option<PendingRetention>,
+    pub(crate) place: uc::Placement,
 }
 
 impl SettingsWindow {
@@ -511,8 +528,11 @@ impl SettingsWindow {
             hotkey_check_requested: false,
             hotkey_checked_at: None,
             search: String::new(),
+            clear_search: false,
+            focus_prev: false,
             search_scores: Vec::new(),
             retention: None,
+            place: uc::Placement::under_cursor(),
         }
     }
 
@@ -629,6 +649,7 @@ impl SettingsWindow {
     fn stage_retention(&mut self, ctx: &egui::Context, shared: &Shared, value: (u32, f32)) {
         let (tx, rx) = channel();
         let history = shared.history.clone();
+        let counted = history.clone();
         let c = ctx.clone();
         let (days, bytes) = (value.0, gb_to_bytes(value.1));
         let started = uc::spawn_worker("retention-preview", move || {
@@ -648,6 +669,7 @@ impl SettingsWindow {
                 RetentionPreview::Failed
             },
             rx: started.then_some(rx),
+            history: counted,
         });
     }
 
@@ -655,6 +677,13 @@ impl SettingsWindow {
         let Some(field) = self.capturing else {
             return false;
         };
+        // Switching to another window cancels: the global hotkeys stay paused while a field
+        // records, and PrintScreen below is read system-wide.
+        if ctx.input(|i| i.viewport().focused) == Some(false) {
+            self.capturing = None;
+            self.print_prev = false;
+            return false;
+        }
         let down = uc::async_key_down(uc::VK_SNAPSHOT);
         let polled = if down && !self.print_prev {
             Some("PrintScreen")
@@ -691,16 +720,19 @@ impl Surface for SettingsWindow {
     }
 
     fn viewport_builder(&self, _shared: &Shared) -> egui::ViewportBuilder {
+        let size = self.place.fit(SETTINGS_SIZE, SETTINGS_MIN);
         egui::ViewportBuilder::default()
             .with_title(self.title())
-            .with_inner_size(vec2(1040.0, 760.0))
-            .with_min_inner_size(vec2(760.0, 520.0))
+            .with_inner_size(size)
+            .with_position(self.place.open_pos(size))
+            .with_min_inner_size(SETTINGS_MIN)
             .with_resizable(true)
     }
 
     fn on_created(&mut self, hwnd: Hwnd, shared: &Shared) {
         self.hwnd = Some(hwnd);
         stinkshot_platform::window_util::apply_mica(hwnd, shared.dark);
+        self.place.center(hwnd);
         stinkshot_platform::window_util::force_foreground(hwnd);
     }
 
@@ -718,11 +750,16 @@ impl Surface for SettingsWindow {
             && !key_consumed
             && self.capturing.is_none()
             && !ctx.egui_wants_keyboard_input()
+            // Esc out of a focused field only leaves the field, unless there is search text
+            // to clear.
+            && (!self.focus_prev || !self.search.is_empty())
             && !egui::Popup::is_any_open(ctx)
             && ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let esc_close = esc_free && self.search.is_empty();
-        if esc_free {
-            self.search.clear();
+        if esc_free && !self.search.is_empty() {
+            // After the frame, so a field in the results still commits its text.
+            self.clear_search = true;
+            ctx.request_repaint();
         }
         if self.capturing.is_some() {
             ctx.request_repaint_after(Duration::from_millis(50));
@@ -742,7 +779,10 @@ impl Surface for SettingsWindow {
 
         let p = uc::pal(shared);
         let accent = uc::accent(shared);
-        let mut section = self.section;
+        let section = self.section;
+        // A nav click takes effect after this frame: the page being left still draws once,
+        // so a field that just lost focus to the click commits its text.
+        let mut nav_to = None;
 
         uc::root_ui(ctx, p.bg, |ui, rect| {
             let nav = egui::Rect::from_min_size(
@@ -832,8 +872,9 @@ impl Surface for SettingsWindow {
                     p.text,
                 );
                 if resp.clicked() {
-                    section = sec;
-                    self.search.clear();
+                    nav_to = Some(sec);
+                    ui.ctx().request_repaint();
+                    self.clear_search = true;
                 }
             }
 
@@ -893,6 +934,12 @@ impl Surface for SettingsWindow {
             });
         });
 
+        let section = nav_to.unwrap_or(section);
+        // Cleared after the frame for the same reason: the results drew once more.
+        if std::mem::take(&mut self.clear_search) {
+            self.search.clear();
+        }
+        self.focus_prev = ctx.text_edit_focused();
         if section != self.section {
             self.section = section;
             self.stats_at = None;
@@ -1009,7 +1056,9 @@ impl SettingsWindow {
                     .frame(egui::Frame::NONE)
                     .margin(egui::Margin::ZERO)
                     .align(Align2::LEFT_CENTER)
-                    .hint_text(tr!("settings.search.hint"))
+                    .hint_text(
+                        egui::RichText::new(tr!("settings.search.hint")).color(p.text_tertiary),
+                    )
                     .font(uc::font(13.0))
                     .min_size(te_rect.size())
                     .desired_width(te_rect.width()),
@@ -1043,7 +1092,8 @@ impl SettingsWindow {
                 p.text_secondary,
             );
             if cresp.on_hover_text(tr!("settings.search.clear")).clicked() {
-                self.search.clear();
+                self.clear_search = true;
+                ui.ctx().request_repaint();
                 te.inner.request_focus();
             }
         }
@@ -1161,7 +1211,9 @@ fn combo_row<T: Copy + PartialEq>(
             .show_ui(ui, |ui| {
                 crate::theme::popup_rows(ui);
                 for (o, l) in opts {
-                    ui.selectable_value(v, *o, *l);
+                    if ui.selectable_value(v, *o, *l).clicked() {
+                        ui.close();
+                    }
                 }
             });
     });
@@ -1181,10 +1233,15 @@ fn slider_row<N: egui::emath::Numeric>(
         ui.spacing_mut().interact_size.y = 24.0;
         // Value box the same height so the two share a centre line.
         ui.spacing_mut().button_padding.y = 3.0;
-        ui.add(
-            egui::Slider::new(v, range)
-                .suffix(suffix.to_string())
-                .custom_formatter(|v, _| slider_text(v)),
+        widgets::slider(
+            ui,
+            v,
+            range,
+            |s| s,
+            |b| {
+                b.suffix(suffix.to_string())
+                    .custom_formatter(|v, _| slider_text(v))
+            },
         );
     });
 }
@@ -1275,7 +1332,9 @@ fn group_title(ui: &mut Ui, p: &theme::Palette, text: &str) {
 /// `current` whenever the field is not focused.
 fn commit_text(ui: &mut Ui, id: &str, current: &str, width: f32, hint: &str) -> Option<String> {
     let te_id = ui.scope_id().with(("commit_text", id));
-    let focused = ui.memory(|m| m.has_focus(te_id));
+    // Last frame counts: a widget drawn earlier may have taken the focus this frame, and the
+    // text typed so far is what gets committed.
+    let focused = ui.memory(|m| m.has_focus(te_id) || m.had_focus_last_frame(te_id));
     let mut buf: String = if focused {
         ui.data(|d| d.get_temp::<String>(te_id))
             .unwrap_or_else(|| current.to_string())
@@ -1313,6 +1372,13 @@ fn swatch_row(ui: &mut Ui, colors: &[String], selected: &str, ring: Color32) -> 
         crate::a11y::describe(&resp, egui::accesskit::Role::RadioButton, hex, Some(is_sel));
         ui.painter()
             .rect_filled(r.shrink(3.0), CornerRadius::same(13), c);
+        // A hairline so a swatch the color of the card (white on light, black on dark) shows.
+        ui.painter().rect_stroke(
+            r.shrink(3.0),
+            CornerRadius::same(13),
+            Stroke::new(1.0, ring.gamma_multiply(0.22)),
+            StrokeKind::Inside,
+        );
         if is_sel {
             ui.painter().rect_stroke(
                 r.shrink(0.5),
@@ -1324,7 +1390,7 @@ fn swatch_row(ui: &mut Ui, colors: &[String], selected: &str, ring: Color32) -> 
             ui.painter().rect_stroke(
                 r.shrink(1.5),
                 CornerRadius::same(13),
-                Stroke::new(1.0, Color32::from_white_alpha(120)),
+                Stroke::new(1.0, ring.gamma_multiply(0.5)),
                 StrokeKind::Inside,
             );
         }
@@ -1345,6 +1411,15 @@ fn color_button(ui: &mut Ui, hex: &str) -> (Option<String>, egui::Response) {
     let mut c = uc::hex_to_color(hex).unwrap_or(Color32::WHITE);
     let resp =
         egui::color_picker::color_edit_button_srgba(ui, &mut c, egui::color_picker::Alpha::Opaque);
+    // A hairline so a color matching the card (white on light, black on dark) still shows.
+    let v = ui.visuals();
+    ui.painter().rect_stroke(
+        resp.rect,
+        v.widgets.inactive.corner_radius,
+        Stroke::new(1.0, v.text_color().gamma_multiply(0.22)),
+        StrokeKind::Inside,
+    );
+    let resp = resp.on_hover_text(tr!("settings.custom"));
     (resp.changed().then(|| uc::color_to_hex(c)), resp)
 }
 
@@ -1377,7 +1452,12 @@ impl SettingsWindow {
                 .show_ui(ui, |ui| {
                     crate::theme::popup_rows(ui);
                     for (value, key) in THEMES {
-                        ui.selectable_value(&mut g.theme, value.to_string(), l10n::lookup(key));
+                        if ui
+                            .selectable_value(&mut g.theme, value.to_string(), l10n::lookup(key))
+                            .clicked()
+                        {
+                            ui.close();
+                        }
                     }
                 });
         });
@@ -1405,6 +1485,9 @@ impl SettingsWindow {
                         );
                         if r.changed() {
                             l10n::apply(&g.language);
+                        }
+                        if r.clicked() {
+                            ui.close();
                         }
                     }
                 });
@@ -1530,7 +1613,7 @@ impl SettingsWindow {
             toggle_row(
                 ui,
                 tr!("settings.hotkeys.printscreen"),
-                "",
+                tr!("settings.hotkeys.printscreen.desc"),
                 &mut shared.config.hotkeys.take_over_printscreen,
             );
         }
@@ -1650,29 +1733,44 @@ impl SettingsWindow {
                     // A quiet x instead of a Clear button on every row. Rows without a key
                     // keep the space so the key buttons line up.
                     if !current.is_empty() && !capturing {
-                        if widgets::icon_button(
-                            ui,
-                            Icon::Close,
-                            tr!("settings.hotkeys.clear"),
-                            false,
-                        )
-                        .clicked()
-                        {
+                        // Own id scope: the x must not take over the key button's id (and
+                        // with it the focus) when it appears after a recording.
+                        let x = ui
+                            .push_id("clear", |ui| {
+                                widgets::icon_button(
+                                    ui,
+                                    Icon::Close,
+                                    tr!("settings.hotkeys.clear"),
+                                    false,
+                                )
+                            })
+                            .inner;
+                        if x.clicked() && !key_consumed {
                             clear = true;
                         }
                     } else {
                         ui.add_space(34.0 + ui.spacing().item_spacing.x);
+                        // Keeps the key button's id the same with or without the x.
+                        ui.skip_ahead_auto_ids(1);
                     }
                     let label = if capturing {
                         tr!("settings.hotkeys.press_keys").to_string()
                     } else {
                         display(&current)
                     };
-                    let resp = if capturing {
-                        widgets::accent_button(ui, &label)
-                    } else {
-                        widgets::button(ui, &label)
-                    };
+                    let resp = ui
+                        .push_id("key", |ui| {
+                            if capturing {
+                                widgets::accent_button(ui, &label)
+                            } else {
+                                widgets::button(ui, &label)
+                            }
+                        })
+                        .inner;
+                    if !capturing && resp.has_focus() {
+                        // Recording is over: Tab, arrows and Esc move focus again.
+                        ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, Default::default()));
+                    }
                     if capturing {
                         // Keep Tab / arrows / Esc from moving focus while recording.
                         resp.request_focus();
@@ -1717,9 +1815,13 @@ impl SettingsWindow {
         for (chord, action) in routes.into_iter().filter(|_| snip::SUPPORTED) {
             let (title, desc) = snip_chord_row(chord, action, replace);
             widgets::setting_row(ui, &title, &desc, |ui| {
-                ui.add_enabled_ui(false, |ui| {
-                    widgets::button(ui, chord.display())
-                        .on_disabled_hover_text(tr!("settings.hotkeys.chord_fixed"));
+                ui.horizontal(|ui| {
+                    // The space of the other rows' x, so all the key buttons line up.
+                    ui.add_space(34.0 + ui.spacing().item_spacing.x);
+                    ui.add_enabled_ui(false, |ui| {
+                        widgets::button(ui, chord.display())
+                            .on_disabled_hover_text(tr!("settings.hotkeys.chord_fixed"));
+                    });
                 });
             });
         }
@@ -1848,7 +1950,8 @@ impl SettingsWindow {
                     ui,
                     "pattern",
                     &c.filename_pattern,
-                    260.0,
+                    // Wide enough to show the default pattern whole.
+                    340.0_f32.min(ui.available_width() - 40.0).max(160.0),
                     "Stinkshot_{yyyy}-{MM}-{dd}", // l10n-ok
                 ) {
                     let t = t.trim().to_string();
@@ -2090,7 +2193,9 @@ impl SettingsWindow {
                         .show_ui(ui, |ui| {
                             crate::theme::popup_rows(ui);
                             for (v, l) in opts {
-                                ui.selectable_value(value, v.clone(), l.as_str());
+                                if ui.selectable_value(value, v.clone(), l.as_str()).clicked() {
+                                    ui.close();
+                                }
                             }
                         });
                 });
@@ -2234,17 +2339,13 @@ impl SettingsWindow {
                 &mut shared.config.history.ocr_index,
             );
         } else {
-            // No language can read text: the toggle does nothing until one is added, and a
+            // No language can read text: a switch would read On while nothing is indexed, and a
             // button that opens the right Windows page beats spelling out the path to it.
             widgets::setting_row(
                 ui,
                 tr!("settings.history.ocr"),
                 tr!("settings.history.ocr.desc_missing"),
                 |ui| {
-                    ui.add_enabled_ui(false, |ui| {
-                        widgets::toggle(ui, &mut shared.config.history.ocr_index);
-                    });
-                    ui.add_space(8.0);
                     if widgets::button(ui, tr!("settings.history.ocr.add_language")).clicked()
                         && let Err(e) = stinkshot_platform::system::open_path(std::path::Path::new(
                             LANGUAGE_SETTINGS_URI,
@@ -2299,6 +2400,14 @@ impl SettingsWindow {
             tr!("settings.history.limit"),
             tr!("settings.history.limit.desc"),
         ) {
+            // The History folder changed under a staged change: count again in the new one.
+            if let Some(r) = &self.retention
+                && !std::sync::Arc::ptr_eq(&r.history, &shared.history)
+            {
+                let value = (r.keep_days, r.max_gb);
+                let ctx = ui.ctx().clone();
+                self.stage_retention(&ctx, shared, value);
+            }
             self.retention_pending(ui, shared);
         }
         let h = &mut shared.config.history;
@@ -2313,11 +2422,15 @@ impl SettingsWindow {
         {
             ui.add_space(2.0);
             ui.label(
-                RichText::new(tr!(
-                    "settings.history.stats",
-                    count = uc::fmt_thousands(s.count),
-                    size = uc::fmt_bytes(s.bytes)
-                ))
+                RichText::new(if s.count == 1 {
+                    tr!("settings.history.stats_one", size = uc::fmt_bytes(s.bytes))
+                } else {
+                    tr!(
+                        "settings.history.stats",
+                        count = uc::fmt_thousands(s.count),
+                        size = uc::fmt_bytes(s.bytes)
+                    )
+                })
                 .size(12.0)
                 .color(p.text_tertiary),
             );
@@ -2836,18 +2949,18 @@ mod tests {
     fn last_check_text_buckets() {
         let now = chrono::Utc::now();
         assert_eq!(last_check_text(None, now), "");
-        assert_eq!(last_check_text(Some(now), now), "Last checked just now");
+        assert_eq!(last_check_text(Some(now), now), "Last checked just now.");
         assert_eq!(
             last_check_text(Some(now - chrono::Duration::minutes(5)), now),
-            "Last checked 5 min ago"
+            "Last checked 5 min ago."
         );
         assert_eq!(
             last_check_text(Some(now - chrono::Duration::hours(3)), now),
-            "Last checked 3 h ago"
+            "Last checked 3 h ago."
         );
         assert_eq!(
             last_check_text(Some(now - chrono::Duration::days(2)), now),
-            "Last checked 2 days ago"
+            "Last checked 2 days ago."
         );
     }
 
@@ -2895,9 +3008,9 @@ mod tests {
     fn snip_chord_rows() {
         let (t, d) = snip_chord_row(SnipChord::Region, HotkeyField::Region, true);
         assert_eq!(t, "Snipping Tool Snip");
-        assert_eq!(d, "Region");
+        assert_eq!(d, "Opens Stinkshot (Region).");
         let (t, d) = snip_chord_row(SnipChord::Record, HotkeyField::Record, false);
         assert_eq!(t, "Snipping Tool Recording");
-        assert_eq!(d, "Snipping Tool");
+        assert_eq!(d, "Opens Snipping Tool.");
     }
 }
