@@ -9,6 +9,8 @@ write entries for people who use Stinkshot, not for people who read the diff.
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-09
+
 ### Changed
 
 - Record MP4 and Record GIF are now one Record command (Ctrl+Alt+R, the tray, the capture mode
@@ -53,6 +55,22 @@ write entries for people who use Stinkshot, not for people who read the diff.
   and bar, the scrolling capture bar and notifications also appear only once they are drawn.
 - On PCs whose graphics give windows no transparency, the countdown is a solid disc instead
   of a box covering the screen. Save Diagnostics now says whether windows are transparent.
+- Keyboard: in History, the focus ring and the selection move together with the arrow keys,
+  Home and End, and focus comes back after the delete prompt closes. In Settings, Esc clears
+  the search before it closes the window, a dropdown closes after a pick with Enter or Space,
+  and Up and Down work in every slider's value box. In the Trim window, Tab reaches Play and
+  the arrow keys walk the buttons. In the tour, arrow keys no longer also move focus.
+- Tab in the editor no longer puts keyboard focus on a toolbar button, so the next key still
+  goes to the tool keys.
+- Text typed in a Settings field is kept when you leave the page before pressing Enter.
+- Esc closes a pin only when no menu is open on it.
+- The text caret in an annotation stays solid right after it moves.
+- Screen readers: the star and delete buttons on a History card and the Beautify sliders
+  have names.
+- Disabled sliders no longer show an accent fill, and disabled controls are easier to read.
+- Notification buttons with long labels (Spanish) are no longer cut off.
+- The format you saved last is remembered only when the save worked.
+- Spanish: several labels and descriptions corrected.
 
 ## [0.1.7] - 2026-12-01
 
@@ -358,7 +376,8 @@ Tagged in the repository; no downloads were published.
 - No upload targets, accounts or telemetry. The update check is the only network request and
   is off by default.
 
-[Unreleased]: https://code.mccullough.dev/christian/stinkshot/compare/v0.1.7...main
+[Unreleased]: https://code.mccullough.dev/christian/stinkshot/compare/v0.1.8...main
+[0.1.8]: https://code.mccullough.dev/christian/stinkshot/compare/v0.1.7...v0.1.8
 [0.1.7]: https://code.mccullough.dev/christian/stinkshot/compare/v0.1.6...v0.1.7
 [0.1.6]: https://code.mccullough.dev/christian/stinkshot/compare/v0.1.5...v0.1.6
 [0.1.5]: https://code.mccullough.dev/christian/stinkshot/compare/v0.1.4...v0.1.5
