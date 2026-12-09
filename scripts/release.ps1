@@ -211,7 +211,7 @@ try {
     if ($commit -notmatch '^[0-9a-f]{40}$') { Fail "git rev-parse HEAD returned '$commit'." }
     $today = Get-Date -Format 'yyyy-MM-dd'
 
-    $changelog = Get-Content -Raw (Join-Path $Repo 'CHANGELOG.md')
+    $changelog = Get-Content -Raw -Encoding UTF8 (Join-Path $Repo 'CHANGELOG.md')
     $section = [regex]::Match($changelog, "(?ms)^## \[$([regex]::Escape($Version))\][^\n]*\n(.*?)(?=^## \[|\z)")
     if (-not $section.Success) {
         if ($AllowDirty) { Write-Warning "CHANGELOG.md has no [$Version] section; release notes will be empty." }
