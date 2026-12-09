@@ -62,5 +62,10 @@ pub fn on_screen(_hwnd: stinkshot_platform::Hwnd) -> bool {
     false
 }
 
+/// No compositor frame counter here: callers fall back to counting painted frames.
+pub fn dwm_composed_frames() -> Option<u64> {
+    None
+}
+
 /// Does nothing yet.
 pub fn set_cloaked(_hwnd: stinkshot_platform::Hwnd, _cloaked: bool) {}
