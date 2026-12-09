@@ -350,6 +350,7 @@ pub fn panel(
                                 0..=256,
                                 |s| s,
                                 |b| b.suffix(tr!("overlay.px_suffix")),
+                                0.0,
                             );
                             crate::a11y::name(&r, tr!("overlay.beautify.padding"));
                             ui.end_row();
@@ -364,6 +365,7 @@ pub fn panel(
                                 0.0..=48.0,
                                 |s| s.step_by(1.0),
                                 |b| b.fixed_decimals(0).suffix(tr!("overlay.px_suffix")),
+                                1.0,
                             );
                             crate::a11y::name(&r, tr!("overlay.beautify.corners"));
                             ui.end_row();

@@ -619,3 +619,61 @@ fn history_focus_and_selection_move_together() {
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn history_bar_delete_returns_focus() {
+    let dir = scratch("history-bar-delete");
+    let sh = shared(&dir);
+    let s = crate::history_ui::HistoryWindow::new(&sh);
+    let mut h = harness(sh, Box::new(s), (1280.0, 820.0));
+    settle(&mut h);
+    let tile = h
+        .query_all_by_label_contains(" by 40, ")
+        .find_map(|n| n.accesskit_node().label())
+        .expect("no cards");
+    h.get_by_label(&tile).focus();
+    settle(&mut h);
+    let bar = |h: &Harness<'_, Rig>| {
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Delete\u{2026}")
+            .accesskit_node()
+            .is_focused()
+    };
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Delete\u{2026}")
+        .focus();
+    settle(&mut h);
+    assert!(bar(&h), "the bar button did not take focus");
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+    assert!(h.query_by_label("Delete This Capture?").is_some());
+    h.key_press(egui::Key::Escape);
+    settle(&mut h);
+    assert!(h.query_by_label("Delete This Capture?").is_none());
+    assert!(bar(&h), "focus was lost after the prompt closed");
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_value_box_steps_with_arrow_keys() {
+    let dir = scratch("settings-box-keys");
+    let sh = shared(&dir);
+    let s = crate::settings_ui::SettingsWindow::new(&sh);
+    let mut h = harness(sh, Box::new(s), (900.0, 2400.0));
+    settle(&mut h);
+    let value = |h: &Harness<'_, Rig>| {
+        h.query_all_by_role(egui::accesskit::Role::SpinButton)
+            .next()
+            .and_then(|n| n.accesskit_node().numeric_value())
+    };
+    let before = value(&h).expect("no value box on the first page");
+    h.query_all_by_role(egui::accesskit::Role::SpinButton)
+        .next()
+        .expect("no value box")
+        .focus();
+    settle(&mut h);
+    h.key_press(egui::Key::ArrowUp);
+    settle(&mut h);
+    assert_eq!(value(&h), Some(before + 1.0), "Up did not step by one");
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}

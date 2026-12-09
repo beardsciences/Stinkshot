@@ -1242,6 +1242,8 @@ fn slider_row<N: egui::emath::Numeric>(
                 b.suffix(suffix.to_string())
                     .custom_formatter(|v, _| slider_text(v))
             },
+            // The box shows one decimal.
+            0.1,
         );
     });
 }

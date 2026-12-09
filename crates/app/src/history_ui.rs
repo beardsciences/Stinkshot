@@ -642,6 +642,9 @@ pub struct HistoryWindow {
     focus_follow: bool,
     /// The delete prompt opened while a card had keyboard focus.
     dialog_from_grid: bool,
+    /// What held keyboard focus before the delete prompt opened, to give it back.
+    focus_before_dialog: Option<egui::Id>,
+    dialog_was_open: bool,
     /// The card that had keyboard focus last frame.
     focused_card: Option<ItemId>,
     /// A text field had focus when the last frame ended. egui drops focus on Esc before
@@ -690,6 +693,8 @@ impl HistoryWindow {
             grid_focus: false,
             focus_follow: false,
             dialog_from_grid: false,
+            focus_before_dialog: None,
+            dialog_was_open: false,
             focused_card: None,
             typing_prev: false,
             confirm_fresh: false,
@@ -1103,6 +1108,9 @@ impl Surface for HistoryWindow {
         let wheel = ctx.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO);
         let mut followed = false;
         let focused_before = self.focused_card;
+        if self.confirm_delete.is_none() && !self.dialog_was_open {
+            self.focus_before_dialog = ctx.memory(|m| m.focused());
+        }
         let mut focused_card = None;
         let mut focus_sel = None;
         let date = self.date;
@@ -2118,10 +2126,19 @@ impl Surface for HistoryWindow {
             && self.selected.is_some()
             && ctx.memory(|m| m.focused().is_none());
         // The delete prompt took the keyboard from a focused card: give it back.
-        if self.confirm_delete.is_none() && std::mem::take(&mut self.dialog_from_grid) {
-            self.focus_follow = self.selected.is_some();
-            ctx.request_repaint();
+        // From anything else (the action bar's Delete), the same widget gets it back.
+        if self.confirm_delete.is_none() {
+            if std::mem::take(&mut self.dialog_from_grid) {
+                self.focus_follow = self.selected.is_some();
+                ctx.request_repaint();
+            } else if let Some(id) = self.focus_before_dialog
+                && self.dialog_was_open
+            {
+                ctx.memory_mut(|m| m.request_focus(id));
+                ctx.request_repaint();
+            }
         }
+        self.dialog_was_open = self.confirm_delete.is_some();
         self.focused_card = focused_card;
         self.typing_prev = ctx.text_edit_focused();
         if search_changed {

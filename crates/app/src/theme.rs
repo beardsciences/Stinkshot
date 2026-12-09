@@ -558,13 +558,15 @@ pub mod widgets {
 
     /// A slider with its value box. The rail gets its own color and the filled part the
     /// solid accent; the thumb and the value box keep the normal control look. `slider` and
-    /// `value_box` add options to the parts (suffix, steps, formatting).
+    /// `value_box` add options to the parts (suffix, steps, formatting). `key_step` is the least
+    /// the box's Up and Down keys move a fractional value (0 for no floor).
     pub fn slider<N: egui::emath::Numeric>(
         ui: &mut Ui,
         value: &mut N,
         range: std::ops::RangeInclusive<N>,
         slider: impl FnOnce(egui::Slider<'_>) -> egui::Slider<'_>,
         value_box: impl FnOnce(egui::DragValue<'_>) -> egui::DragValue<'_>,
+        key_step: f64,
     ) -> Response {
         let (lo, hi) = (range.start().to_f64(), range.end().to_f64());
         // The same solid accent as the switches and the accent buttons on the page.
@@ -612,8 +614,18 @@ pub mod widgets {
         );
         // Dragging the box sweeps the range over about the rail's width, like egui's own.
         let speed = (hi - lo) / f64::from(r.width().max(1.0));
-        // Whole numbers: under 1 the box's Up and Down keys would round to no change.
-        let speed = if N::INTEGRAL { speed.max(1.0) } else { speed };
+        // Up and Down in the box step by the same speed: keep that at least one whole number
+        // (or `key_step`), or the press rounds to no change. Not while dragging the box.
+        let floor = if N::INTEGRAL {
+            key_step.max(1.0)
+        } else {
+            key_step
+        };
+        let speed = if ui.input(|i| i.pointer.any_down()) {
+            speed
+        } else {
+            speed.max(floor)
+        };
         let boxed = ui.add(value_box(
             egui::DragValue::new(value).range(range).speed(speed),
         ));
