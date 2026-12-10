@@ -171,8 +171,26 @@ pub fn rgba(c: [u8; 4]) -> Color32 {
 /// Name of the semibold font family registered by `install`.
 pub const SEMIBOLD: &str = "StinkShot.Semibold";
 
-/// Semibold font at `size` points (titles, h1, step numbers).
+/// Windows Text size last applied by `install`, as `f32` bits. One system setting for every
+/// window, so a process-wide value serves the helpers that have no `Context` at hand.
+static TEXT_SCALE_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The Windows Text size factor last applied by `install` (1.0 = 100%).
+pub fn text_scale_now() -> f32 {
+    match TEXT_SCALE_BITS.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => 1.0,
+        bits => f32::from_bits(bits),
+    }
+}
+
+/// Semibold font at `size` points (titles, h1, step numbers), scaled by the Windows Text
+/// size setting.
 pub fn semibold(size: f32) -> FontId {
+    semibold_exact(size * text_scale_now())
+}
+
+/// Semibold font at exactly `size` points, for callers that scaled it already.
+pub fn semibold_exact(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(SEMIBOLD.into()))
 }
 
@@ -210,6 +228,12 @@ pub fn current(ctx: &egui::Context) -> (bool, Color32) {
 pub fn text_scale(ctx: &egui::Context) -> f32 {
     ctx.data(|d| d.get_temp::<ThemeState>(theme_id()))
         .map_or(1.0, |s| s.text_scale)
+}
+
+/// A hand-set text size in points, scaled by the Windows Text size setting. Use it for
+/// every `RichText::size` and `FontId` that is not a `TextStyle`.
+pub fn pt(ctx: &egui::Context, size: f32) -> f32 {
+    size * text_scale(ctx)
 }
 
 fn hover_tint(base: Color32, dark: bool, amount: f32) -> Color32 {
@@ -258,6 +282,7 @@ pub fn install(
         None => (dark, accent),
     };
     let ts = prefs.text_scale;
+    TEXT_SCALE_BITS.store(ts.to_bits(), std::sync::atomic::Ordering::Relaxed);
     let fonts_id = Id::unique("stinkshot.theme.fonts");
     let have_fonts = ctx.data(|d| d.get_temp::<bool>(fonts_id)).unwrap_or(false);
     if !have_fonts {
@@ -409,8 +434,8 @@ pub fn install(
     // Hover and press fades: quick enough to never feel sluggish.
     style.animation_time = 0.1;
     style.text_styles = [
-        (TextStyle::Heading, semibold(28.0 * ts)),
-        (title_style(), semibold(14.0 * ts)),
+        (TextStyle::Heading, semibold_exact(28.0 * ts)),
+        (title_style(), semibold_exact(14.0 * ts)),
         (
             TextStyle::Body,
             FontId::new(13.0 * ts, FontFamily::Proportional),
@@ -449,7 +474,9 @@ pub mod widgets {
     use egui::accesskit::Role;
     use egui::{Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, vec2};
 
-    use super::{accent_fg, accent_soft, control_stroke, current, hover_tint, palette, semibold};
+    use super::{
+        accent_fg, accent_soft, control_stroke, current, hover_tint, palette, semibold_exact,
+    };
 
     /// 0..1 hover amount that eases in and out over ~100 ms (0 while disabled).
     pub(crate) fn hover_fade(ui: &Ui, resp: &Response) -> f32 {
@@ -484,7 +511,7 @@ pub mod widgets {
     fn button_font(ui: &Ui, bold: bool) -> egui::FontId {
         let size = 13.0 * super::text_scale(ui.ctx());
         if bold {
-            semibold(size)
+            semibold_exact(size)
         } else {
             egui::FontId::proportional(size)
         }

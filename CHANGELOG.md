@@ -9,6 +9,17 @@ write entries for people who use Stinkshot, not for people who read the diff.
 
 ## [Unreleased]
 
+### Added
+
+- History selects several captures at once: Ctrl+Click, Shift+Click or Ctrl+A, then star or
+  delete them together. Esc goes back to one.
+
+### Changed
+
+- The Windows Text size setting now scales all text in Settings, History, Help, the tour, the
+  Trim window and the editor's side panels. The capture toolbar, notifications, the recording
+  bar and pinned images keep their size.
+
 ### Fixed
 
 - Tab walks History's action bar from left to right, starting at the main button.

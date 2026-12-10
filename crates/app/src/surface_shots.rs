@@ -421,6 +421,21 @@ fn surface_shots() {
             &shot("history-search2"),
         );
 
+        // History with one capture selected, and with all of them (the action bar).
+        for (all, name) in [(false, "history-selected"), (true, "history-multi")] {
+            let mut hw = crate::history_ui::HistoryWindow::new(&sh);
+            hw.soak_pick(all);
+            shoot(
+                &gpu,
+                &mut sh,
+                Vec2::new(1280.0, 800.0),
+                3.0,
+                &none,
+                &mut hw,
+                &shot(name),
+            );
+        }
+
         // History at its minimum size (a small or zoomed screen).
         let mut hw = crate::history_ui::HistoryWindow::new(&sh);
         hw.soak_search("invoice");

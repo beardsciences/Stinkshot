@@ -463,7 +463,7 @@ pub fn panel(
                             crate::logo_anim::spinner(ui, 16.0);
                             ui.label(
                                 RichText::new(tr!("overlay.redact.finding"))
-                                    .size(13.0)
+                                    .size(crate::theme::pt(ui.ctx(), 13.0))
                                     .color(pal.text),
                             );
                         });
@@ -480,7 +480,7 @@ pub fn panel(
                             );
                             ui.label(
                                 RichText::new(tr!("overlay.redact.none_found"))
-                                    .size(13.0)
+                                    .size(crate::theme::pt(ui.ctx(), 13.0))
                                     .color(pal.text),
                             );
                         });
@@ -579,14 +579,14 @@ fn review(
                     egui::pos2(rect.right() - 8.0, rect.center().y),
                     Align2::RIGHT_CENTER,
                     &f.preview,
-                    egui::FontId::monospace(12.0),
+                    egui::FontId::monospace(crate::theme::pt(ui.ctx(), 12.0)),
                     pal.text_secondary,
                 );
                 // The kind name gives way to the preview: long translations end in "...".
                 let left = cb.right() + 10.0;
                 let mut job = egui::text::LayoutJob::simple_singleline(
                     kind_label(f.kind).to_owned(),
-                    egui::FontId::proportional(12.5),
+                    egui::FontId::proportional(crate::theme::pt(ui.ctx(), 12.5)),
                     pal.text,
                 );
                 job.wrap = egui::text::TextWrapping::truncate_at_width(
@@ -609,7 +609,7 @@ fn review(
         ui.spacing_mut().item_spacing.x = 4.0;
         ui.label(
             RichText::new(tr!("overlay.redact.style"))
-                .size(12.0)
+                .size(crate::theme::pt(ui.ctx(), 12.0))
                 .color(pal.text_secondary),
         );
         ui.add_space(4.0);

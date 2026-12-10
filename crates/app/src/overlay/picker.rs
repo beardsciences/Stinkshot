@@ -126,7 +126,7 @@ pub fn panel(
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(tr!("overlay.picker.copy_as"))
-                            .size(12.5)
+                            .size(crate::theme::pt(ui.ctx(), 12.5))
                             .color(pal.text_secondary),
                     );
                     for f in ColorFormat::ALL {
@@ -141,7 +141,7 @@ pub fn panel(
                         ui.add_space(8.0);
                         ui.label(
                             RichText::new(tr!("overlay.color.recent"))
-                                .size(12.5)
+                                .size(crate::theme::pt(ui.ctx(), 12.5))
                                 .color(pal.text_secondary),
                         );
                         for (i, h) in recent.iter().enumerate() {

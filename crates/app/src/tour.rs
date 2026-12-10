@@ -302,7 +302,11 @@ impl Surface for TourWindow {
                 );
                 let body = body(step, &shared.config);
                 if !body.is_empty() {
-                    ui.label(RichText::new(body).size(14.0).color(p.text_secondary));
+                    ui.label(
+                        RichText::new(body)
+                            .size(crate::theme::pt(ui.ctx(), 14.0))
+                            .color(p.text_secondary),
+                    );
                 }
                 let rows = detail_rows(step, &shared.config);
                 if !rows.is_empty() {
@@ -336,7 +340,11 @@ impl Surface for TourWindow {
                             for (k, v) in &rows {
                                 ui.horizontal(|ui| {
                                     if v.is_empty() {
-                                        ui.label(RichText::new(k).size(13.0).color(p.text));
+                                        ui.label(
+                                            RichText::new(k)
+                                                .size(crate::theme::pt(ui.ctx(), 13.0))
+                                                .color(p.text),
+                                        );
                                     } else {
                                         // A real label (screen readers read the key).
                                         ui.allocate_ui_with_layout(
@@ -354,7 +362,9 @@ impl Surface for TourWindow {
                                         // Wraps inside the card (a long folder path).
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new(v).size(13.0).color(p.text_secondary),
+                                                RichText::new(v)
+                                                    .size(crate::theme::pt(ui.ctx(), 13.0))
+                                                    .color(p.text_secondary),
                                             )
                                             .wrap(),
                                         );

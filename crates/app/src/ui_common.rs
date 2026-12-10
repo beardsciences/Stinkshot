@@ -553,8 +553,14 @@ pub fn contain_rect(bounds: Rect, iw: f32, ih: f32) -> Rect {
 // Drawing helpers
 // ---------------------------------------------------------------------------------------
 
-pub fn font(size: f32) -> FontId {
+/// Proportional font at exactly `size` points, for fixed-size surfaces (toast, pinned image).
+pub fn font_exact(size: f32) -> FontId {
     FontId::proportional(size)
+}
+
+/// Proportional font at `size` points, scaled by the Windows Text size setting.
+pub fn font(size: f32) -> FontId {
+    FontId::proportional(size * crate::theme::text_scale_now())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

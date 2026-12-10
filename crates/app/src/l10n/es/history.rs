@@ -88,6 +88,16 @@ pub fn get(key: &str) -> Option<&'static str> {
         "history.delete.body_starred" => {
             "Está destacada. El archivo va a la Papelera de reciclaje. Enter elimina, Esc lo conserva."
         }
+        "history.multi.count" => "{n} seleccionadas",
+        "history.multi.star" => "Destacar todas",
+        "history.multi.unstar" => "Quitar estrellas",
+        "history.multi.delete.title" => "¿Eliminar {n} capturas?",
+        "history.multi.delete.body" => {
+            "Los archivos van a la Papelera de reciclaje. Enter elimina, Esc los conserva."
+        }
+        "history.multi.delete.body_starred" => {
+            "{n} están destacadas. Los archivos van a la Papelera de reciclaje. Enter elimina, Esc los conserva."
+        }
         "history.delete.cancel" => "Cancelar",
         "history.delete.confirm" => "Eliminar",
         "history.thumb.unavailable" => "Vista previa no disponible",

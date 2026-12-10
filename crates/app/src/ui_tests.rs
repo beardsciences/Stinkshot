@@ -772,3 +772,110 @@ fn history_action_bar_tabs_left_to_right() {
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Ctrl+A selects every capture: the action bar offers Star All and Delete for all of them,
+/// Delete asks once, and Esc goes back to one selected capture.
+#[test]
+fn history_multi_select_stars_and_deletes_together() {
+    let dir = scratch("history-multi");
+    let sh = shared(&dir);
+    let s = crate::history_ui::HistoryWindow::new(&sh);
+    let mut h = harness(sh, Box::new(s), (1280.0, 820.0));
+    settle(&mut h);
+    let cards = |h: &Harness<'_, Rig>| h.query_all_by_label_contains(" by 40, ").count();
+    let total = cards(&h);
+    assert!(total >= 2, "need two cards, have {total}");
+    let tile = h
+        .query_all_by_label_contains(" by 40, ")
+        .find_map(|n| n.accesskit_node().label())
+        .expect("no cards");
+    h.get_by_label(&tile).focus();
+    settle(&mut h);
+    let has_action = |h: &Harness<'_, Rig>, label: &str| {
+        h.query_all_by_role(egui::accesskit::Role::Button)
+            .any(|n| n.accesskit_node().label().as_deref() == Some(label))
+    };
+    assert!(
+        has_action(&h, "Pin to Screen"),
+        "one capture selected: no Pin button"
+    );
+
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    settle(&mut h);
+    assert!(has_action(&h, "Star All"), "no Star All after Ctrl+A");
+    assert!(
+        !has_action(&h, "Pin to Screen"),
+        "Pin is offered for several captures"
+    );
+    let selected = h
+        .query_all_by_label_contains(" by 40, ")
+        .filter(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
+        .count();
+    assert_eq!(selected, total, "not every card reads as selected");
+
+    // Esc drops back to one capture.
+    h.key_press(egui::Key::Escape);
+    settle(&mut h);
+    assert!(
+        has_action(&h, "Pin to Screen"),
+        "Esc did not end the multi-selection"
+    );
+
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    settle(&mut h);
+    h.key_press(egui::Key::Delete);
+    settle(&mut h);
+    let title = format!("Delete {total} Captures?");
+    assert!(
+        h.query_by_label(&title).is_some(),
+        "no prompt titled {title:?}"
+    );
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Delete")
+        .click();
+    settle(&mut h);
+    assert_eq!(cards(&h), 0, "cards are left after deleting all");
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Ctrl+Click adds a card to the selection and takes it out again; Shift+Click selects the
+/// range from the current card.
+#[test]
+fn history_ctrl_and_shift_click_select_several() {
+    let dir = scratch("history-multi-click");
+    let sh = shared(&dir);
+    let s = crate::history_ui::HistoryWindow::new(&sh);
+    let mut h = harness(sh, Box::new(s), (1280.0, 820.0));
+    settle(&mut h);
+    let labels: Vec<String> = h
+        .query_all_by_label_contains(" by 40, ")
+        .filter_map(|n| n.accesskit_node().label())
+        .collect();
+    assert!(labels.len() >= 3, "need three cards, have {}", labels.len());
+    let picked = |h: &Harness<'_, Rig>| {
+        h.query_all_by_label_contains(" by 40, ")
+            .filter(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
+            .count()
+    };
+    h.get_by_label(&labels[0]).click();
+    settle(&mut h);
+    assert_eq!(picked(&h), 1);
+    h.get_by_label(&labels[1])
+        .click_modifiers(egui::Modifiers::COMMAND);
+    settle(&mut h);
+    assert_eq!(picked(&h), 2, "Ctrl+Click did not add the second card");
+    h.get_by_label(&labels[1])
+        .click_modifiers(egui::Modifiers::COMMAND);
+    settle(&mut h);
+    assert_eq!(picked(&h), 1, "Ctrl+Click did not take the card out again");
+    h.get_by_label(&labels[2])
+        .click_modifiers(egui::Modifiers::SHIFT);
+    settle(&mut h);
+    assert_eq!(picked(&h), 3, "Shift+Click did not select the range");
+    // A plain click goes back to one.
+    h.get_by_label(&labels[1]).click();
+    settle(&mut h);
+    assert_eq!(picked(&h), 1);
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}

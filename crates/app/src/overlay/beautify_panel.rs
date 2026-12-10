@@ -259,7 +259,7 @@ pub fn panel(
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(tr!("overlay.beautify.apply"))
-                            .size(13.0)
+                            .size(crate::theme::pt(ui.ctx(), 13.0))
                             .color(pal.text),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -341,7 +341,7 @@ pub fn panel(
                         .show(ui, |ui| {
                             ui.label(
                                 RichText::new(tr!("overlay.beautify.padding"))
-                                    .size(13.0)
+                                    .size(crate::theme::pt(ui.ctx(), 13.0))
                                     .color(pal.text),
                             );
                             theme::widgets::slider(
@@ -356,7 +356,7 @@ pub fn panel(
                             ui.end_row();
                             ui.label(
                                 RichText::new(tr!("overlay.beautify.corners"))
-                                    .size(13.0)
+                                    .size(crate::theme::pt(ui.ctx(), 13.0))
                                     .color(pal.text),
                             );
                             theme::widgets::slider(
@@ -373,7 +373,7 @@ pub fn panel(
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(tr!("overlay.beautify.shadow"))
-                                .size(13.0)
+                                .size(crate::theme::pt(ui.ctx(), 13.0))
                                 .color(pal.text),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -393,7 +393,11 @@ pub fn panel(
                         }
                     });
                     if let Some(n) = note {
-                        ui.label(RichText::new(n).size(12.0).color(pal.text_secondary));
+                        ui.label(
+                            RichText::new(n)
+                                .size(crate::theme::pt(ui.ctx(), 12.0))
+                                .color(pal.text_secondary),
+                        );
                     }
                 }
             });

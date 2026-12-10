@@ -99,7 +99,8 @@ fn rows_card(ui: &mut Ui, shared: &Shared, rows: &[(String, String)]) {
             ui.spacing_mut().interact_size.y = 18.0;
             let stacked = ui.available_width() - key_w < 220.0;
             let key_text = |k: &str| RichText::new(k).font(theme::semibold(13.0)).color(p.text);
-            let what_text = |w: &str| RichText::new(w).size(13.0).color(p.text_secondary);
+            let what_pt = crate::theme::pt(ui.ctx(), 13.0);
+            let what_text = |w: &str| RichText::new(w).size(what_pt).color(p.text_secondary);
             for (key, what) in rows {
                 if stacked {
                     ui.add(egui::Label::new(key_text(key)).wrap());
@@ -133,7 +134,11 @@ fn group_title(ui: &mut Ui, shared: &Shared, title: &str, desc: &str) {
             .color(p.text),
     );
     if !desc.is_empty() {
-        ui.label(RichText::new(desc).size(12.0).color(p.text_tertiary));
+        ui.label(
+            RichText::new(desc)
+                .size(crate::theme::pt(ui.ctx(), 12.0))
+                .color(p.text_tertiary),
+        );
     }
     ui.add_space(2.0);
 }
@@ -204,7 +209,11 @@ pub fn page(ui: &mut Ui, shared: &mut Shared) {
     group_title(ui, shared, lookup(text::EDITOR), lookup(text::EDITOR_DESC));
     for g in editor_groups() {
         ui.add_space(4.0);
-        ui.label(RichText::new(g.title).size(12.0).color(p.text_tertiary));
+        ui.label(
+            RichText::new(g.title)
+                .size(crate::theme::pt(ui.ctx(), 12.0))
+                .color(p.text_tertiary),
+        );
         rows_card(ui, shared, &g.rows);
     }
 

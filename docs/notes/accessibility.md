@@ -46,9 +46,15 @@ Screen readers (Narrator, NVDA), keyboard-only use, contrast themes and text siz
 - Contrast theme: `theme::install` swaps every palette token for the system colors
   (`theme::high_contrast_palette`; `palette()` returns it while active), uses the system
   highlight as the accent, text-colored solid borders, no shadows.
-- Text size: all `TextStyle` sizes and the theme widgets' text scale by the factor. Not yet
-  scaled: hand-set sizes in other files (`RichText::size`, `FontId::proportional(N)`: overlay
-  chrome, Settings/History detail text). Fixed-size windows may clip at 200%+.
+- Text size: `TextStyle` sizes, `theme::semibold`, `ui_common::font` and `theme::pt(ctx, n)`
+  all multiply by the factor (`theme::text_scale_now()` holds it process-wide for helpers
+  without a `Context`). Use one of them for every hand-set size. History's card caption,
+  action bar and results line grow with it.
+- Kept at a fixed size on purpose (fixed-size surfaces that would clip): toast, recording
+  bar, countdown, pinned image (`semibold_exact`, `font_exact`), and the overlay's toolbar
+  and hint bar (`overlay/ui.rs`, still plain `FontId`s). The overlay's side panels scale.
+- Check with `STINKSHOT_TEXT_SCALE=1.5` on the `surface_shots` render (test builds only).
+  At 1.0 the renders are pixel-identical to before the change.
 
 ## Verification
 

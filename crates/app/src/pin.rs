@@ -821,7 +821,7 @@ impl Surface for Pin {
                                 r.center(),
                                 Align2::CENTER_CENTER,
                                 format!("{}%", (opacity * 100.0).round() as i32),
-                                uc::font(11.0),
+                                uc::font_exact(11.0),
                                 icon_col,
                             );
                             tr!("shell.pin.opacity.tip")
@@ -854,7 +854,7 @@ impl Surface for Pin {
             if let Some(text) = &chip {
                 let galley =
                     ui.painter()
-                        .layout_no_wrap(text.clone(), uc::font(12.0), Color32::WHITE);
+                        .layout_no_wrap(text.clone(), uc::font_exact(12.0), Color32::WHITE);
                 let size = galley.size() + vec2(16.0, 8.0);
                 let r = Rect::from_min_size(
                     pos2(

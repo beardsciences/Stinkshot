@@ -291,7 +291,7 @@ fn covers_text(tb: &Table, text: &str) -> bool {
 
 /// The first rows of a table in aligned columns, long cells cut short.
 fn table_preview(ui: &mut egui::Ui, tb: &Table, pal: &Palette) {
-    let font = egui::FontId::proportional(12.5);
+    let font = egui::FontId::proportional(crate::theme::pt(ui.ctx(), 12.5));
     let rows: Vec<&Vec<String>> = tb.rows.iter().take(PREVIEW_ROWS).collect();
     let cols = tb.columns.max(1);
     // Natural column widths; when they don't fit, no column gets more than a fair share.
@@ -375,7 +375,7 @@ pub fn panel(
                         crate::logo_anim::spinner(ui, 16.0);
                         ui.label(
                             RichText::new(tr!("overlay.scan.reading"))
-                                .size(13.0)
+                                .size(crate::theme::pt(ui.ctx(), 13.0))
                                 .color(pal.text),
                         );
                     });
@@ -438,11 +438,19 @@ fn ready(
                             } else {
                                 c.format
                             };
-                            ui.label(RichText::new(format).size(11.5).color(pal.text_tertiary));
+                            ui.label(
+                                RichText::new(format)
+                                    .size(crate::theme::pt(ui.ctx(), 11.5))
+                                    .color(pal.text_tertiary),
+                            );
                             let shown = first_lines(&c.text, 2);
                             ui.add(
-                                egui::Label::new(RichText::new(shown).size(13.0).color(pal.text))
-                                    .truncate(),
+                                egui::Label::new(
+                                    RichText::new(shown)
+                                        .size(crate::theme::pt(ui.ctx(), 13.0))
+                                        .color(pal.text),
+                                )
+                                .truncate(),
                             )
                             .on_hover_text(&c.text);
                         });
@@ -474,7 +482,7 @@ fn ready(
                     ui.add(
                         egui::Label::new(
                             RichText::new(first_lines(t, 3))
-                                .size(12.5)
+                                .size(crate::theme::pt(ui.ctx(), 12.5))
                                 .color(pal.text_secondary),
                         )
                         .wrap(),

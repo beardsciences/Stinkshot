@@ -9,7 +9,7 @@
 //! the cached thumbnail PNG and hands back a `ColorImage`; the UI thread uploads at most a few
 //! per frame into an LRU texture cache keyed by (id, file size) so re-edited items refresh.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Condvar, Mutex};
@@ -35,7 +35,11 @@ const SIDEBAR_ROW_H: f32 = 34.0;
 const SIDEBAR_ROW_GAP: f32 = 2.0;
 const THUMB_H: f32 = 150.0;
 const CARD_INFO_H: f32 = 54.0;
-const CARD_H: f32 = THUMB_H + CARD_INFO_H;
+
+/// Card height: the caption band grows with the Windows Text size setting.
+fn card_h() -> f32 {
+    THUMB_H + CARD_INFO_H * theme::text_scale_now()
+}
 const GAP: f32 = 16.0;
 const MIN_CARD_W: f32 = 250.0;
 const PAGE: usize = 400;
@@ -625,7 +629,14 @@ pub struct HistoryWindow {
     dirty: bool,
     requery_at: Option<Instant>,
     selected: Option<ItemId>,
+    /// Multi-selection (Ctrl+Click, Shift+Click, Ctrl+A). Empty while one card or none is
+    /// selected; otherwise two or more ids, and the action bar acts on all of them.
+    marked: BTreeSet<ItemId>,
+    #[cfg(test)]
+    soak_pick: Option<bool>,
     confirm_delete: Option<ItemId>,
+    /// The delete prompt is open for every marked capture.
+    confirm_delete_many: bool,
     textures: Lru<ThumbKey, egui::TextureHandle>,
     requested: HashSet<ThumbKey>,
     failed: HashSet<ThumbKey>,
@@ -682,7 +693,11 @@ impl HistoryWindow {
             dirty: false,
             requery_at: None,
             selected: None,
+            marked: BTreeSet::new(),
+            #[cfg(test)]
+            soak_pick: None,
             confirm_delete: None,
+            confirm_delete_many: false,
             textures: Lru::new(TEX_CACHE),
             requested: HashSet::new(),
             failed: HashSet::new(),
@@ -716,6 +731,14 @@ impl HistoryWindow {
         self.search = text.to_string();
         self.applied_search = text.to_string();
         self.limit = PAGE;
+        self.dirty = true;
+    }
+
+    /// Offscreen renders: select the first capture (`all` false) or every capture once the
+    /// list has loaded.
+    #[cfg(test)]
+    pub fn soak_pick(&mut self, all: bool) {
+        self.soak_pick = Some(all);
         self.dirty = true;
     }
 
@@ -792,6 +815,95 @@ impl HistoryWindow {
         {
             self.selected = None;
         }
+        self.marked
+            .retain(|id| self.items.iter().any(|m| m.id == *id));
+        self.settle_marked();
+        #[cfg(test)]
+        if !self.items.is_empty()
+            && let Some(all) = self.soak_pick.take()
+        {
+            self.selected = Some(self.items[0].id);
+            if all {
+                self.mark_all();
+            }
+        }
+    }
+
+    /// A multi-selection of fewer than two is a plain selection.
+    fn settle_marked(&mut self) {
+        if self.marked.len() < 2 {
+            if let Some(id) = self.marked.pop_first() {
+                self.selected = Some(id);
+            }
+            self.confirm_delete_many = false;
+        }
+    }
+
+    /// A click on a card: plain selects it, Ctrl toggles it in the multi-selection, Shift
+    /// selects everything from the current card to it.
+    fn click_card(&mut self, id: ItemId, mods: egui::Modifiers) {
+        if mods.shift
+            && let Some(a) = self.selected_index()
+            && let Some(b) = self.items.iter().position(|m| m.id == id)
+        {
+            let (lo, hi) = (a.min(b), a.max(b));
+            self.marked = self.items[lo..=hi].iter().map(|m| m.id).collect();
+        } else if mods.command {
+            if self.marked.is_empty()
+                && let Some(cur) = self.selected
+            {
+                self.marked.insert(cur);
+            }
+            if !self.marked.remove(&id) {
+                self.marked.insert(id);
+                self.selected = Some(id);
+            } else if self.selected == Some(id) {
+                self.selected = self.marked.first().copied();
+            }
+        } else {
+            self.marked.clear();
+            self.selected = Some(id);
+        }
+        self.settle_marked();
+    }
+
+    fn mark_all(&mut self) {
+        self.marked = self.items.iter().map(|m| m.id).collect();
+        if self.selected.is_none() {
+            self.selected = self.marked.first().copied();
+        }
+        self.settle_marked();
+    }
+
+    /// Stars every marked capture, or removes the stars when all of them have one.
+    fn star_marked(&mut self, shared: &mut Shared) {
+        let all = self
+            .items
+            .iter()
+            .filter(|m| self.marked.contains(&m.id))
+            .all(|m| m.starred);
+        for m in &mut self.items {
+            if self.marked.contains(&m.id) && m.starred == all {
+                m.starred = !all;
+                self.stats.starred = if all {
+                    self.stats.starred.saturating_sub(1)
+                } else {
+                    self.stats.starred + 1
+                };
+                shared.outbox.push(Command::StarItem(m.id, !all));
+            }
+        }
+        self.requery_at = Some(Instant::now() + Duration::from_millis(700));
+    }
+
+    fn delete_marked_now(&mut self, shared: &mut Shared) {
+        for id in std::mem::take(&mut self.marked) {
+            self.confirm_delete_now(shared, id);
+        }
+    }
+
+    fn dialog_open(&self) -> bool {
+        self.confirm_delete.is_some() || self.confirm_delete_many
     }
 
     fn selected_index(&self) -> Option<usize> {
@@ -801,6 +913,7 @@ impl HistoryWindow {
 
     fn select_index(&mut self, i: usize) {
         if let Some(m) = self.items.get(i) {
+            self.marked.clear();
             self.selected = Some(m.id);
             self.scroll_to = Some(m.id);
         }
@@ -948,6 +1061,8 @@ impl Surface for HistoryWindow {
             // An open delete prompt or a selection would point at whatever has the same id in
             // the new folder.
             self.confirm_delete = None;
+            self.confirm_delete_many = false;
+            self.marked.clear();
             self.selected = None;
             self.dirty = true;
         }
@@ -1010,9 +1125,9 @@ impl Surface for HistoryWindow {
         let mut close_by_esc = false;
         let mut want_act: Option<(Act, ItemId)> = None;
         // Ctrl+, opens Settings (the Windows convention), also while typing in the search box.
-        let want_settings = self.confirm_delete.is_none()
+        let want_settings = !self.dialog_open()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Comma));
-        if self.confirm_delete.is_none() {
+        if !self.dialog_open() {
             let (cmd_f, esc) = ctx.input(|i| {
                 (
                     i.modifiers.command && i.key_pressed(Key::F),
@@ -1045,7 +1160,18 @@ impl Surface for HistoryWindow {
                     // The arrow moved the selection; egui must not move focus as well.
                     ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
                 }
-                if let Some(idx) = self.selected_index() {
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::A)) {
+                    self.mark_all();
+                }
+                if !self.marked.is_empty() {
+                    // Several captures: Delete asks once for all of them; Enter and Copy
+                    // have no single target.
+                    if ctx.input(|i| i.key_pressed(Key::Delete)) {
+                        self.confirm_delete_many = true;
+                        self.confirm_fresh = true;
+                        self.dialog_from_grid = self.grid_focus;
+                    }
+                } else if let Some(idx) = self.selected_index() {
                     let id = self.items[idx].id;
                     let (enter, del, copy) = ctx.input(|i| {
                         (
@@ -1065,7 +1191,9 @@ impl Surface for HistoryWindow {
             }
             if esc {
                 let typing = typing || self.typing_prev;
-                if self.selected.is_some() && !typing {
+                if !self.marked.is_empty() && !typing {
+                    self.marked.clear();
+                } else if self.selected.is_some() && !typing {
                     self.selected = None;
                 } else if !self.search.is_empty() {
                     self.search.clear();
@@ -1098,6 +1226,17 @@ impl Surface for HistoryWindow {
         let total_empty = stats.count == 0 && !self.filtering();
         let load_error = self.load_error.clone();
         let selected = self.selected;
+        let marked = self.marked.clone();
+        let is_sel = |id: ItemId| {
+            if marked.is_empty() {
+                selected == Some(id)
+            } else {
+                marked.contains(&id)
+            }
+        };
+        let mut bulk_star = false;
+        let mut bulk_delete = false;
+        let mut click_mods = egui::Modifiers::NONE;
         let scroll_to = self.scroll_to.take();
         let scroll_top = std::mem::take(&mut self.scroll_top);
         let mut grid_focus = false;
@@ -1108,7 +1247,7 @@ impl Surface for HistoryWindow {
         let wheel = ctx.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO);
         let mut followed = false;
         let focused_before = self.focused_card;
-        if self.confirm_delete.is_none() && !self.dialog_was_open {
+        if !self.dialog_open() && !self.dialog_was_open {
             self.focus_before_dialog = ctx.memory(|m| m.focused());
         }
         let mut focused_card = None;
@@ -1571,7 +1710,7 @@ impl Surface for HistoryWindow {
                     uc::font(13.0),
                     p.text_secondary,
                 );
-                top += 24.0;
+                top += 24.0 * theme::text_scale_now();
             }
             if !ocr_available && !total_empty {
                 // Text search needs a recognition language (not worth a nag while there is
@@ -1640,12 +1779,12 @@ impl Surface for HistoryWindow {
 
             // ---------------- Main: action bar (bottom) ----------------
             let sel_meta = selected.and_then(|id| items.iter().find(|m| m.id == id));
-            let bar_h = 56.0;
+            let bar_h = 56.0 + 28.0 * (theme::text_scale_now() - 1.0);
             let bar_rect = Rect::from_min_size(
                 pos2(inner.left(), inner.bottom() - bar_h),
                 vec2(inner.width(), bar_h),
             );
-            let grid_bottom = if sel_meta.is_some() {
+            let grid_bottom = if sel_meta.is_some() || marked.len() > 1 {
                 bar_rect.top() - 12.0
             } else {
                 inner.bottom()
@@ -1784,7 +1923,7 @@ impl Surface for HistoryWindow {
                         let (cols, card_w) = grid_layout(avail_w, MIN_CARD_W, GAP);
                         cols_out = cols;
                         let nrows = items.len().div_ceil(cols);
-                        let pitch = CARD_H + GAP;
+                        let pitch = card_h() + GAP;
                         let total_h = nrows as f32 * pitch;
                         let (full, _) =
                             ui.allocate_exact_size(vec2(avail_w, total_h), Sense::hover());
@@ -1792,7 +1931,7 @@ impl Surface for HistoryWindow {
                             let (row, col) = (i / cols, i % cols);
                             Rect::from_min_size(
                                 full.min + vec2(col as f32 * (card_w + GAP), row as f32 * pitch),
-                                vec2(card_w, CARD_H),
+                                vec2(card_w, card_h()),
                             )
                         };
                         if let Some(id) = scroll_to
@@ -1836,7 +1975,7 @@ impl Surface for HistoryWindow {
                                 crate::a11y::describe_with(
                                     &resp,
                                     egui::accesskit::Role::ListBoxOption,
-                                    Some(selected == Some(m.id)),
+                                    Some(is_sel(m.id)),
                                     || crate::a11y::item_name(m),
                                 );
                                 grid_focus |= resp.has_focus();
@@ -1888,7 +2027,7 @@ impl Surface for HistoryWindow {
                                     tex,
                                     p,
                                     accent,
-                                    selected == Some(m.id),
+                                    is_sel(m.id),
                                     hovered,
                                     now_local,
                                     failed.contains(&key),
@@ -2001,7 +2140,10 @@ impl Surface for HistoryWindow {
                                         continue;
                                     }
                                 }
-                                if resp.clicked() || resp.secondary_clicked() {
+                                if resp.clicked() {
+                                    clicked = Some(m.id);
+                                    click_mods = ui.input(|i| i.modifiers);
+                                } else if resp.secondary_clicked() {
                                     clicked = Some(m.id);
                                 }
                                 if resp.double_clicked() {
@@ -2031,7 +2173,52 @@ impl Surface for HistoryWindow {
             }
 
             // Action bar contents.
-            if let Some(m) = sel_meta {
+            if marked.len() > 1 {
+                uc::card(ui, bar_rect, 8, p.card, p.stroke);
+                let picked: Vec<&ItemMeta> =
+                    items.iter().filter(|m| marked.contains(&m.id)).collect();
+                let bytes: u64 = picked.iter().map(|m| m.bytes).sum();
+                let all_starred = picked.iter().all(|m| m.starred);
+                ui.painter().text(
+                    pos2(bar_rect.left() + 14.0, bar_rect.top() + 10.0),
+                    Align2::LEFT_TOP,
+                    tr!("history.multi.count", n = marked.len()),
+                    uc::font(13.0),
+                    p.text,
+                );
+                ui.painter().text(
+                    pos2(
+                        bar_rect.left() + 14.0,
+                        bar_rect.top() + 10.0 + 21.0 * theme::text_scale_now(),
+                    ),
+                    Align2::LEFT_TOP,
+                    uc::fmt_bytes(bytes),
+                    uc::font(12.0),
+                    p.text_tertiary,
+                );
+                let row_w = 2.0 * 34.0 + 4.0;
+                let btns = Rect::from_min_max(
+                    pos2(bar_rect.right() - 10.0 - row_w, bar_rect.top()),
+                    pos2(bar_rect.right() - 10.0, bar_rect.bottom()),
+                );
+                ui.scope_builder(
+                    UiBuilder::new()
+                        .max_rect(btns)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let (icon, tip) = if all_starred {
+                            (Icon::StarFilled, tr!("history.multi.unstar"))
+                        } else {
+                            (Icon::Star, tr!("history.multi.star"))
+                        };
+                        bulk_star = widgets::icon_button(ui, icon, tip, all_starred).clicked();
+                        bulk_delete =
+                            widgets::icon_button(ui, Icon::Trash, tr!("history.act.delete"), false)
+                                .clicked();
+                    },
+                );
+            } else if let Some(m) = sel_meta {
                 uc::card(ui, bar_rect, 8, p.card, p.stroke);
                 let text_w = (bar_rect.width() - 28.0 - 8.0 * 36.0 - 130.0).max(80.0);
                 let mut job = egui::text::LayoutJob::single_section(
@@ -2051,7 +2238,10 @@ impl Surface for HistoryWindow {
                     p.text,
                 );
                 ui.painter().text(
-                    pos2(bar_rect.left() + 14.0, bar_rect.top() + 31.0),
+                    pos2(
+                        bar_rect.left() + 14.0,
+                        bar_rect.top() + 10.0 + 21.0 * theme::text_scale_now(),
+                    ),
                     Align2::LEFT_TOP,
                     format!(
                         "{} \u{b7} {}",
@@ -2134,7 +2324,7 @@ impl Surface for HistoryWindow {
             && ctx.memory(|m| m.focused().is_none());
         // The delete prompt took the keyboard from a focused card: give it back.
         // From anything else (the action bar's Delete), the same widget gets it back.
-        if self.confirm_delete.is_none() {
+        if !self.dialog_open() {
             if std::mem::take(&mut self.dialog_from_grid) {
                 self.focus_follow = self.selected.is_some();
                 ctx.request_repaint();
@@ -2145,7 +2335,7 @@ impl Surface for HistoryWindow {
                 ctx.request_repaint();
             }
         }
-        self.dialog_was_open = self.confirm_delete.is_some();
+        self.dialog_was_open = self.dialog_open();
         self.focused_card = focused_card;
         self.typing_prev = ctx.text_edit_focused();
         if search_changed {
@@ -2196,7 +2386,14 @@ impl Surface for HistoryWindow {
             });
         }
         if let Some(id) = clicked {
-            self.selected = Some(id);
+            self.click_card(id, click_mods);
+        }
+        if bulk_star {
+            self.star_marked(shared);
+        }
+        if bulk_delete {
+            self.confirm_delete_many = true;
+            self.confirm_fresh = true;
         }
         if let Some((act, id)) = act_req {
             self.do_act(shared, act, id);
@@ -2210,30 +2407,70 @@ impl Surface for HistoryWindow {
 
         // Delete confirmation.
         let confirm_fresh = std::mem::take(&mut self.confirm_fresh);
-        if let Some(id) = self.confirm_delete {
+        self.settle_marked();
+        let many = self.confirm_delete_many;
+        let prompt_for = if many {
+            self.marked.first().copied()
+        } else {
+            self.confirm_delete
+        };
+        if let Some(id) = prompt_for {
             let meta = self.items.iter().find(|m| m.id == id).cloned();
             match meta {
-                None => self.confirm_delete = None,
+                None => {
+                    self.confirm_delete = None;
+                    self.confirm_delete_many = false;
+                }
                 Some(m) => {
-                    let name = item_title(&m);
-                    let starred = m.starred;
+                    let n_starred = self
+                        .items
+                        .iter()
+                        .filter(|m| m.starred && self.marked.contains(&m.id))
+                        .count();
+                    let (title, name, body) = if many {
+                        (
+                            tr!("history.multi.delete.title", n = self.marked.len()),
+                            String::new(),
+                            if n_starred > 0 {
+                                tr!("history.multi.delete.body_starred", n = n_starred)
+                            } else {
+                                tr!("history.multi.delete.body").to_string()
+                            },
+                        )
+                    } else {
+                        (
+                            tr!("history.delete.title").to_string(),
+                            item_title(&m),
+                            if m.starred {
+                                tr!("history.delete.body_starred")
+                            } else {
+                                tr!("history.delete.body")
+                            }
+                            .to_string(),
+                        )
+                    };
                     let modal =
                         egui::Modal::new(egui::Id::unique("hist_delete_modal")).show(ctx, |ui| {
                             ui.set_width(360.0);
                             ui.label(
-                                RichText::new(tr!("history.delete.title"))
+                                RichText::new(title)
                                     .font(theme::semibold(15.0))
                                     .color(p.text),
                             );
                             ui.add_space(4.0);
-                            ui.label(RichText::new(name).size(12.0).color(p.text_secondary));
-                            ui.add_space(2.0);
-                            let body = if starred {
-                                tr!("history.delete.body_starred")
-                            } else {
-                                tr!("history.delete.body")
-                            };
-                            ui.label(RichText::new(body).size(12.0).color(p.text_tertiary));
+                            if !name.is_empty() {
+                                ui.label(
+                                    RichText::new(name)
+                                        .size(crate::theme::pt(ui.ctx(), 12.0))
+                                        .color(p.text_secondary),
+                                );
+                                ui.add_space(2.0);
+                            }
+                            ui.label(
+                                RichText::new(body)
+                                    .size(crate::theme::pt(ui.ctx(), 12.0))
+                                    .color(p.text_tertiary),
+                            );
                             ui.add_space(14.0);
                             let (mut cancel, mut del, mut focused) = (false, false, false);
                             ui.horizontal(|ui| {
@@ -2273,13 +2510,17 @@ impl Surface for HistoryWindow {
                     // (Cancel included), and not the press that opened the dialog.
                     let enter =
                         !confirm_fresh && !focused && ctx.input(|i| i.key_pressed(Key::Enter));
-                    if cancel {
+                    if del || enter {
                         self.confirm_delete = None;
-                    } else if del || enter {
+                        self.confirm_delete_many = false;
+                        if many {
+                            self.delete_marked_now(shared);
+                        } else {
+                            self.confirm_delete_now(shared, id);
+                        }
+                    } else if cancel || modal.should_close() {
                         self.confirm_delete = None;
-                        self.confirm_delete_now(shared, id);
-                    } else if modal.should_close() {
-                        self.confirm_delete = None;
+                        self.confirm_delete_many = false;
                     }
                 }
             }
@@ -2450,7 +2691,10 @@ fn paint_card(
     };
     let g = painter.layout_job(job);
     painter.galley(
-        pos2(r.left() + 12.0, thumb.bottom() + 10.0 + 19.0),
+        pos2(
+            r.left() + 12.0,
+            thumb.bottom() + 10.0 + 19.0 * theme::text_scale_now(),
+        ),
         g,
         p.text_tertiary,
     );

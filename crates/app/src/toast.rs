@@ -668,15 +668,15 @@ impl Surface for Toast {
                 pos2(text_x + 20.0, top + 8.0),
                 Align2::LEFT_CENTER,
                 "Stinkshot",
-                uc::font(12.0),
+                uc::font_exact(12.0),
                 p.text_secondary,
             );
-            let title_g = painter.layout(title, theme::semibold(14.0), p.text, text_w);
+            let title_g = painter.layout(title, theme::semibold_exact(14.0), p.text, text_w);
             // Single-line title with ellipsis.
             let title_g = if title_g.rows.len() > 1 {
                 let mut job = egui::text::LayoutJob::single_section(
                     title_g.text().to_string(),
-                    egui::TextFormat::simple(theme::semibold(14.0), p.text),
+                    egui::TextFormat::simple(theme::semibold_exact(14.0), p.text),
                 );
                 job.wrap = egui::text::TextWrapping {
                     max_width: text_w,
@@ -692,7 +692,7 @@ impl Surface for Toast {
             let body_rows = if is_message { message_rows(&body) } else { 1 };
             let mut job = egui::text::LayoutJob::single_section(
                 body,
-                egui::TextFormat::simple(uc::font(12.0), p.text_tertiary),
+                egui::TextFormat::simple(uc::font_exact(12.0), p.text_tertiary),
             );
             job.wrap = egui::text::TextWrapping {
                 max_width: text_w,
@@ -713,7 +713,7 @@ impl Surface for Toast {
                     .iter()
                     .map(|a| {
                         painter
-                            .layout_no_wrap(a.label().to_string(), uc::font(13.0), p.text)
+                            .layout_no_wrap(a.label().to_string(), uc::font_exact(13.0), p.text)
                             .size()
                             .x
                             + 2.0 * BTN_TEXT_PAD

@@ -1585,7 +1585,11 @@ impl SettingsWindow {
                 let age = at.elapsed();
                 if age < SHOW {
                     ui.add_space(6.0);
-                    ui.label(RichText::new(still).size(12.0).color(p.text_tertiary));
+                    ui.label(
+                        RichText::new(still)
+                            .size(crate::theme::pt(ui.ctx(), 12.0))
+                            .color(p.text_tertiary),
+                    );
                     ui.ctx().request_repaint_after(SHOW - age);
                 } else {
                     self.hotkey_checked_at = None;
@@ -1659,7 +1663,12 @@ impl SettingsWindow {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     for (text, color) in lines {
                         ui.add(
-                            egui::Label::new(RichText::new(text).size(12.0).color(color)).wrap(),
+                            egui::Label::new(
+                                RichText::new(text)
+                                    .size(crate::theme::pt(ui.ctx(), 12.0))
+                                    .color(color),
+                            )
+                            .wrap(),
                         );
                     }
                 });
@@ -1838,7 +1847,7 @@ impl SettingsWindow {
         ui.add_space(8.0);
         ui.label(
             RichText::new(tr!("settings.hotkeys.help"))
-                .size(12.0)
+                .size(crate::theme::pt(ui.ctx(), 12.0))
                 .color(p.text_tertiary),
         );
         ui.add_space(4.0);
@@ -2439,7 +2448,7 @@ impl SettingsWindow {
                         size = uc::fmt_bytes(s.bytes)
                     )
                 })
-                .size(12.0)
+                .size(crate::theme::pt(ui.ctx(), 12.0))
                 .color(p.text_tertiary),
             );
         }
@@ -2484,7 +2493,11 @@ impl SettingsWindow {
                     if checking {
                         crate::logo_anim::spinner(ui, 14.0);
                     }
-                    ui.label(RichText::new(text).size(13.0).color(p.text));
+                    ui.label(
+                        RichText::new(text)
+                            .size(crate::theme::pt(ui.ctx(), 13.0))
+                            .color(p.text),
+                    );
                 });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {

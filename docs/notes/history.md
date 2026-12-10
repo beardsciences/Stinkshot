@@ -81,3 +81,18 @@ Covered by `annotate::tests::sidecar_base_has_redactions_baked_in`. Sidecars wri
 builds still hold the unredacted base until the item is edited and saved again or deleted.
 Since Nov 19 2026 shapes under a redaction (pasted pictures, pointer, text) are flattened into
 the stored base too (`annotate::stored_form`), so the sidecar JSON no longer holds them.
+
+## Multi-selection (Dec 2026)
+
+- `HistoryWindow::marked` holds two or more ids, or is empty; `selected` stays the keyboard
+  cursor. `click_card` applies the rules: plain click selects one, Ctrl+Click toggles,
+  Shift+Click takes the range from the cursor. Ctrl+A marks every loaded card; arrows, a
+  plain click and Esc go back to one.
+- With several marked the action bar shows the count and total size with Star All (Remove
+  Stars when all are starred) and Delete; the Delete key asks once ("Delete N Captures?",
+  with the starred count when any are). Enter and Copy do nothing, since there is no single
+  target. A right-click selects just that card.
+- Only loaded cards can be marked (the list pages in as it scrolls).
+- Tests: `ui_tests::history_multi_select_stars_and_deletes_together`,
+  `history_ctrl_and_shift_click_select_several`. Renders: `history-selected`,
+  `history-multi`.

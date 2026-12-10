@@ -104,6 +104,17 @@ pub fn prefs() -> Prefs {
 
 #[cfg(windows)]
 fn read_prefs() -> Prefs {
+    // Renders and UI tests pick a text size with `STINKSHOT_TEXT_SCALE` (1.0 to 2.25).
+    #[cfg(test)]
+    if let Some(ts) = std::env::var("STINKSHOT_TEXT_SCALE")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+    {
+        return Prefs {
+            high_contrast: None,
+            text_scale: ts.clamp(1.0, 2.25),
+        };
+    }
     Prefs {
         high_contrast: win::high_contrast(),
         text_scale: win::text_scale(),

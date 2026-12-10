@@ -391,7 +391,11 @@ impl Overlay {
             .pivot(pivot)
             .show(ctx, |ui| {
                 super::panels::panel_frame(pal).show(ui, |ui| {
-                    let b = egui::Button::new(RichText::new(label).size(13.0).color(pal.text));
+                    let b = egui::Button::new(
+                        RichText::new(label)
+                            .size(crate::theme::pt(ui.ctx(), 13.0))
+                            .color(pal.text),
+                    );
                     clicked = ui.add(b).on_hover_text(keys::COPY.label).clicked();
                 });
             });

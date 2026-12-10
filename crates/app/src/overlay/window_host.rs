@@ -357,7 +357,7 @@ impl EditorWindow {
             ui.add_space(4.0);
             ui.label(
                 RichText::new(tr!("overlay.window.discard_body"))
-                    .size(12.0)
+                    .size(crate::theme::pt(ui.ctx(), 12.0))
                     .color(p.text_secondary),
             );
             ui.add_space(14.0);

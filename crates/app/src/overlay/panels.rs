@@ -69,9 +69,11 @@ pub fn open_language_settings() {
 pub fn link(ui: &mut egui::Ui, text: &str) -> bool {
     let (dark, accent) = theme::current(ui.ctx());
     let ink = theme::accent_fg(accent, dark);
-    let galley =
-        ui.painter()
-            .layout_no_wrap(text.to_owned(), egui::FontId::proportional(12.5), ink);
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        egui::FontId::proportional(crate::theme::pt(ui.ctx(), 12.5)),
+        ink,
+    );
     let (r, resp, _) =
         theme::widgets::small_button(ui, galley.size() + Vec2::new(0.0, 4.0), text, None);
     let top = Pos2::new(r.left(), r.center().y - galley.size().y / 2.0);
@@ -90,7 +92,7 @@ pub fn link(ui: &mut egui::Ui, text: &str) -> bool {
 pub fn chip(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
     let (dark, accent) = theme::current(ui.ctx());
     let pal = theme::palette(dark);
-    let font = egui::FontId::proportional(12.5);
+    let font = egui::FontId::proportional(crate::theme::pt(ui.ctx(), 12.5));
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font, pal.text);
@@ -133,5 +135,9 @@ pub fn chip(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
 
 /// Section caption (sentence case is not used: these are labels).
 pub fn caption(ui: &mut egui::Ui, text: &str, pal: &Palette) {
-    ui.label(RichText::new(text).size(12.0).color(pal.text_secondary));
+    ui.label(
+        RichText::new(text)
+            .size(crate::theme::pt(ui.ctx(), 12.0))
+            .color(pal.text_secondary),
+    );
 }

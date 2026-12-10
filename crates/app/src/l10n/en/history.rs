@@ -84,6 +84,16 @@ pub fn get(key: &str) -> Option<&'static str> {
         "history.delete.body_starred" => {
             "It is starred. The file moves to the Recycle Bin. Enter deletes, Esc keeps it."
         }
+        "history.multi.count" => "{n} Selected",
+        "history.multi.star" => "Star All",
+        "history.multi.unstar" => "Remove Stars",
+        "history.multi.delete.title" => "Delete {n} Captures?",
+        "history.multi.delete.body" => {
+            "The files move to the Recycle Bin. Enter deletes, Esc keeps them."
+        }
+        "history.multi.delete.body_starred" => {
+            "{n} are starred. The files move to the Recycle Bin. Enter deletes, Esc keeps them."
+        }
         "history.delete.cancel" => "Cancel",
         "history.delete.confirm" => "Delete",
         "history.thumb.unavailable" => "Preview Unavailable",
@@ -175,6 +185,12 @@ pub const KEYS: &[&str] = &[
     "history.folder_error.fix",
     "history.delete.body",
     "history.delete.body_starred",
+    "history.multi.count",
+    "history.multi.star",
+    "history.multi.unstar",
+    "history.multi.delete.title",
+    "history.multi.delete.body",
+    "history.multi.delete.body_starred",
     "history.delete.cancel",
     "history.delete.confirm",
     "history.thumb.unavailable",

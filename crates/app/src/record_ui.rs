@@ -350,7 +350,7 @@ impl Surface for Countdown {
                 } else {
                     1.0
                 };
-                let font = theme::semibold(64.0 * enter * pulse);
+                let font = theme::semibold_exact(64.0 * enter * pulse);
                 let at = center + vec2(0.0, 4.0);
                 for (off, alpha) in [(vec2(0.0, 3.0), 70u8), (vec2(0.0, 1.5), 90)] {
                     painter.text(
@@ -393,7 +393,7 @@ impl Surface for Countdown {
                 center,
                 Align2::CENTER_CENTER,
                 n.to_string(),
-                theme::semibold(84.0),
+                theme::semibold_exact(84.0),
                 Color32::WHITE,
             );
             cancel_hint(ui, rect);
@@ -421,7 +421,7 @@ impl Countdown {
                 center,
                 Align2::CENTER_CENTER,
                 n.to_string(),
-                theme::semibold(84.0),
+                theme::semibold_exact(84.0),
                 Color32::WHITE,
             );
             let pill = cancel_hint(ui, rect);
@@ -453,7 +453,11 @@ fn px_rect_of(r: Rect, scale: f32) -> PxRect {
 fn cancel_hint(ui: &Ui, rect: Rect) -> Rect {
     let painter = ui.painter();
     let text = tr!("shell.countdown.cancel");
-    let galley = painter.layout_no_wrap(text.to_owned(), uc::font(12.0), Color32::from_gray(233));
+    let galley = painter.layout_no_wrap(
+        text.to_owned(),
+        uc::font_exact(12.0),
+        Color32::from_gray(233),
+    );
     let pill = Rect::from_center_size(
         pos2(rect.center().x, rect.bottom() - 14.0),
         galley.size() + vec2(18.0, 8.0),
@@ -736,7 +740,7 @@ impl Surface for RecordHud {
             x += 22.0;
             let galley = ui.painter().layout_no_wrap(
                 uc::fmt_clock(elapsed),
-                uc::font(14.0),
+                uc::font_exact(14.0),
                 if paused { p.text_secondary } else { p.text },
             );
             let tw = galley.size().x.max(40.0);
@@ -855,7 +859,7 @@ impl Surface for RecordHud {
             let full_line = text.clone();
             let mut job = egui::text::LayoutJob::single_section(
                 text,
-                egui::TextFormat::simple(uc::font(12.0), col),
+                egui::TextFormat::simple(uc::font_exact(12.0), col),
             );
             job.wrap = egui::text::TextWrapping {
                 max_width: row.width() - 6.0,
@@ -1967,7 +1971,11 @@ impl Surface for TrimWindow {
                         .color(p.text),
                 );
                 ui.add_space(4.0);
-                ui.label(egui::RichText::new(body).size(12.0).color(p.text_secondary));
+                ui.label(
+                    egui::RichText::new(body)
+                        .size(crate::theme::pt(ui.ctx(), 12.0))
+                        .color(p.text_secondary),
+                );
                 ui.add_space(14.0);
                 let mut picked = None;
                 ui.horizontal(|ui| {
@@ -2132,14 +2140,14 @@ impl Surface for ScrollHud {
                 inner.left_top() + vec2(text_x, 0.0),
                 Align2::LEFT_TOP,
                 tr!("shell.scroll.stitching", n = frames),
-                uc::font(13.0),
+                uc::font_exact(13.0),
                 p.text,
             );
             painter.text(
                 inner.right_top(),
                 Align2::RIGHT_TOP,
                 uc::fmt_dims(width, height),
-                uc::font(13.0),
+                uc::font_exact(13.0),
                 p.text_tertiary,
             );
             let bar = Rect::from_min_size(
