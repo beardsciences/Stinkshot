@@ -677,3 +677,98 @@ fn settings_value_box_steps_with_arrow_keys() {
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A screen reader hears the setting's name on a slider's value box, not its unit.
+#[test]
+fn settings_value_boxes_are_named_after_the_setting() {
+    let dir = scratch("settings-box-names");
+    let sh = shared(&dir);
+    let s = crate::settings_ui::SettingsWindow::new(&sh);
+    let mut h = harness(sh, Box::new(s), (900.0, 2400.0));
+    settle(&mut h);
+    let labels: Vec<String> = h
+        .query_all_by_role(egui::accesskit::Role::SpinButton)
+        .filter_map(|n| n.accesskit_node().label())
+        .collect();
+    assert!(!labels.is_empty(), "no value boxes on the first page");
+    for l in &labels {
+        assert!(l.chars().count() > 3, "value box named {l:?}");
+    }
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Picking a dropdown row with the keyboard puts focus back on the dropdown.
+#[test]
+fn settings_dropdown_keeps_focus_after_a_keyboard_pick() {
+    let dir = scratch("settings-combo-focus");
+    let sh = shared(&dir);
+    let s = crate::settings_ui::SettingsWindow::new(&sh);
+    let mut h = harness(sh, Box::new(s), (900.0, 2400.0));
+    settle(&mut h);
+    let focused_combo = |h: &Harness<'_, Rig>| {
+        h.query_all_by_role(egui::accesskit::Role::ComboBox)
+            .any(|n| n.accesskit_node().is_focused())
+    };
+    h.query_all_by_role(egui::accesskit::Role::ComboBox)
+        .next()
+        .expect("no dropdown on the first page")
+        .focus();
+    settle(&mut h);
+    assert!(focused_combo(&h), "the dropdown did not take focus");
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+    h.key_press(egui::Key::ArrowDown);
+    settle(&mut h);
+    assert!(!focused_combo(&h), "Down did not move into the list");
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+    assert!(focused_combo(&h), "focus did not return to the dropdown");
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Tab walks History's action bar left to right: Star comes before Delete.
+#[test]
+fn history_action_bar_tabs_left_to_right() {
+    let dir = scratch("history-bar-order");
+    let sh = shared(&dir);
+    let s = crate::history_ui::HistoryWindow::new(&sh);
+    let mut h = harness(sh, Box::new(s), (1280.0, 820.0));
+    settle(&mut h);
+    let tile = h
+        .query_all_by_label_contains(" by 40, ")
+        .find_map(|n| n.accesskit_node().label())
+        .expect("no cards");
+    h.get_by_label(&tile).focus();
+    settle(&mut h);
+    // Still right-aligned and in the same visual order.
+    let edges = |h: &Harness<'_, Rig>, label: &str| {
+        let r = h
+            .get_by_role_and_label(egui::accesskit::Role::Button, label)
+            .rect();
+        (r.left(), r.right())
+    };
+    let (star, del) = (edges(&h, "Star"), edges(&h, "Delete\u{2026}"));
+    assert!(
+        star.1 <= del.0,
+        "Star is not left of Delete: {star:?} {del:?}"
+    );
+    assert!(
+        (1280.0 - del.1) < 40.0,
+        "the bar is not at the right edge: {del:?}"
+    );
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Star")
+        .focus();
+    settle(&mut h);
+    h.key_press(egui::Key::Tab);
+    settle(&mut h);
+    assert!(
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Delete\u{2026}")
+            .accesskit_node()
+            .is_focused(),
+        "Tab from Star did not reach Delete"
+    );
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}

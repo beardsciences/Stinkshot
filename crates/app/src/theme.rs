@@ -481,13 +481,47 @@ pub mod widgets {
         bold: bool,
     }
 
-    fn paint_button(ui: &mut Ui, text: &str, look: ButtonLook) -> Response {
+    fn button_font(ui: &Ui, bold: bool) -> egui::FontId {
         let size = 13.0 * super::text_scale(ui.ctx());
-        let font = if look.bold {
+        if bold {
             semibold(size)
         } else {
             egui::FontId::proportional(size)
-        };
+        }
+    }
+
+    /// Width `accent_button` takes for `text`, to place it before it is added.
+    pub fn accent_button_width(ui: &Ui, text: &str) -> f32 {
+        let galley =
+            ui.painter()
+                .layout_no_wrap(text.to_owned(), button_font(ui, true), Color32::WHITE);
+        galley.size().x + 24.0
+    }
+
+    /// Close the dropdown after a row was picked. A pick with the keyboard also asks
+    /// `combo_refocus` to put focus back on the dropdown (a mouse pick leaves focus alone).
+    pub fn close_combo(ui: &mut Ui) {
+        if !ui.input(|i| i.pointer.any_released()) {
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique(COMBO_KEY_PICK), true));
+        }
+        ui.close();
+    }
+
+    /// After `ComboBox::show_ui`: focus the dropdown again if a row was just picked with the
+    /// keyboard, so Tab carries on from it instead of from the top of the window.
+    pub fn combo_refocus(combo: &Response) {
+        let picked = combo
+            .ctx
+            .data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(COMBO_KEY_PICK)));
+        if picked == Some(true) {
+            combo.request_focus();
+        }
+    }
+
+    const COMBO_KEY_PICK: &str = "combo_key_pick";
+
+    fn paint_button(ui: &mut Ui, text: &str, look: ButtonLook) -> Response {
+        let font = button_font(ui, look.bold);
         let galley = ui
             .painter()
             .layout_no_wrap(text.to_owned(), font, look.text);
@@ -559,13 +593,15 @@ pub mod widgets {
     /// A slider with its value box. The rail gets its own color and the filled part the
     /// solid accent; the thumb and the value box keep the normal control look. `slider` and
     /// `value_box` add options to the parts (suffix, steps, formatting). `key_step` is the least
-    /// the box's Up and Down keys move a fractional value (0 for no floor).
+    /// the box's Up and Down keys move a fractional value (0 for no floor). `name` is what a
+    /// screen reader calls the rail and the box.
     pub fn slider<N: egui::emath::Numeric>(
         ui: &mut Ui,
         value: &mut N,
         range: std::ops::RangeInclusive<N>,
         slider: impl FnOnce(egui::Slider<'_>) -> egui::Slider<'_>,
         value_box: impl FnOnce(egui::DragValue<'_>) -> egui::DragValue<'_>,
+        name: &str,
         key_step: f64,
     ) -> Response {
         let (lo, hi) = (range.start().to_f64(), range.end().to_f64());
@@ -629,6 +665,11 @@ pub mod widgets {
         let boxed = ui.add(value_box(
             egui::DragValue::new(value).range(range).speed(speed),
         ));
+        // Both parts read as the setting; without this the box is announced by its unit.
+        if !name.is_empty() {
+            crate::a11y::name(&rail, name);
+            crate::a11y::name(&boxed, name);
+        }
         rail | boxed
     }
 
