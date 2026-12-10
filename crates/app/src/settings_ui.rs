@@ -331,7 +331,7 @@ fn preset_combo<T: Copy + PartialEq>(
     if !options.contains(v) {
         options.push(*v);
     }
-    egui::ComboBox::from_id_salt(id)
+    let combo = egui::ComboBox::from_id_salt(id)
         .icon(widgets::combo_chevron)
         .selected_text(label(*v))
         .width(150.0)
@@ -339,10 +339,11 @@ fn preset_combo<T: Copy + PartialEq>(
             crate::theme::popup_rows(ui);
             for o in options {
                 if ui.selectable_value(v, o, label(o)).clicked() {
-                    ui.close();
+                    widgets::close_combo(ui);
                 }
             }
         });
+    widgets::combo_refocus(&combo.response);
 }
 
 /// Whether retention `new` (days, GB; 0 = no limit) deletes sooner than `old` in either
@@ -1204,7 +1205,7 @@ fn combo_row<T: Copy + PartialEq>(
             .find(|(o, _)| *o == *v)
             .map(|(_, l)| *l)
             .unwrap_or(tr!("settings.custom"));
-        egui::ComboBox::from_id_salt(id)
+        let combo = egui::ComboBox::from_id_salt(id)
             .icon(widgets::combo_chevron)
             .selected_text(cur)
             .width(150.0)
@@ -1212,10 +1213,11 @@ fn combo_row<T: Copy + PartialEq>(
                 crate::theme::popup_rows(ui);
                 for (o, l) in opts {
                     if ui.selectable_value(v, *o, *l).clicked() {
-                        ui.close();
+                        widgets::close_combo(ui);
                     }
                 }
             });
+        widgets::combo_refocus(&combo.response);
     });
 }
 
@@ -1242,6 +1244,7 @@ fn slider_row<N: egui::emath::Numeric>(
                 b.suffix(suffix.to_string())
                     .custom_formatter(|v, _| slider_text(v))
             },
+            title,
             // The box shows one decimal.
             0.1,
         );
@@ -1447,7 +1450,7 @@ impl SettingsWindow {
                 .iter()
                 .find(|(v, _)| *v == g.theme)
                 .map_or(tr!("settings.theme.system"), |(_, k)| l10n::lookup(k));
-            egui::ComboBox::from_id_salt("theme")
+            let combo = egui::ComboBox::from_id_salt("theme")
                 .icon(widgets::combo_chevron)
                 .selected_text(label)
                 .width(170.0)
@@ -1458,17 +1461,18 @@ impl SettingsWindow {
                             .selectable_value(&mut g.theme, value.to_string(), l10n::lookup(key))
                             .clicked()
                         {
-                            ui.close();
+                            widgets::close_combo(ui);
                         }
                     }
                 });
+            widgets::combo_refocus(&combo.response);
         });
         widgets::setting_row(ui, tr!("settings.language"), "", |ui| {
             let current = l10n::CHOICES
                 .iter()
                 .find(|(v, _)| *v == g.language)
                 .map_or(tr!("settings.language.system"), |(_, k)| l10n::lookup(k));
-            egui::ComboBox::from_id_salt("language")
+            let combo = egui::ComboBox::from_id_salt("language")
                 .icon(widgets::combo_chevron)
                 .selected_text(current)
                 .width(170.0)
@@ -1489,10 +1493,11 @@ impl SettingsWindow {
                             l10n::apply(&g.language);
                         }
                         if r.clicked() {
-                            ui.close();
+                            widgets::close_combo(ui);
                         }
                     }
                 });
+            widgets::combo_refocus(&combo.response);
         });
         widgets::setting_row(
             ui,
@@ -2188,7 +2193,7 @@ impl SettingsWindow {
                         .find(|(v, _)| v == value)
                         .map(|(_, l)| l.as_str())
                         .unwrap_or(tr!("settings.recording.default_device"));
-                    egui::ComboBox::from_id_salt(id)
+                    let combo = egui::ComboBox::from_id_salt(id)
                         .icon(widgets::combo_chevron)
                         .selected_text(cur.to_string())
                         .width(240.0)
@@ -2196,10 +2201,11 @@ impl SettingsWindow {
                             crate::theme::popup_rows(ui);
                             for (v, l) in opts {
                                 if ui.selectable_value(value, v.clone(), l.as_str()).clicked() {
-                                    ui.close();
+                                    widgets::close_combo(ui);
                                 }
                             }
                         });
+                    widgets::combo_refocus(&combo.response);
                 });
             });
             refresh

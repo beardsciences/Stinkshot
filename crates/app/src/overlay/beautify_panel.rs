@@ -344,30 +344,30 @@ pub fn panel(
                                     .size(13.0)
                                     .color(pal.text),
                             );
-                            let r = theme::widgets::slider(
+                            theme::widgets::slider(
                                 ui,
                                 &mut v.padding,
                                 0..=256,
                                 |s| s,
                                 |b| b.suffix(tr!("overlay.px_suffix")),
+                                tr!("overlay.beautify.padding"),
                                 0.0,
                             );
-                            crate::a11y::name(&r, tr!("overlay.beautify.padding"));
                             ui.end_row();
                             ui.label(
                                 RichText::new(tr!("overlay.beautify.corners"))
                                     .size(13.0)
                                     .color(pal.text),
                             );
-                            let r = theme::widgets::slider(
+                            theme::widgets::slider(
                                 ui,
                                 &mut v.corner_radius,
                                 0.0..=48.0,
                                 |s| s.step_by(1.0),
                                 |b| b.fixed_decimals(0).suffix(tr!("overlay.px_suffix")),
+                                tr!("overlay.beautify.corners"),
                                 1.0,
                             );
-                            crate::a11y::name(&r, tr!("overlay.beautify.corners"));
                             ui.end_row();
                         });
                     ui.horizontal(|ui| {

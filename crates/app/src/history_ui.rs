@@ -1525,10 +1525,11 @@ impl Surface for HistoryWindow {
                             crate::theme::popup_rows(ui);
                             for opt in DateFilter::ALL {
                                 if ui.selectable_value(&mut d, opt, opt.label()).clicked() {
-                                    ui.close();
+                                    widgets::close_combo(ui);
                                 }
                             }
                         });
+                    widgets::combo_refocus(&combo.response);
                     crate::a11y::name(&combo.response, tr!("history.date.filter"));
                     let drawn = combo.response.rect.width();
                     if (drawn - date_w).abs() > 0.5 {
@@ -2064,12 +2065,24 @@ impl Surface for HistoryWindow {
                     pos2(bar_rect.left() + 14.0 + text_w + 8.0, bar_rect.top()),
                     pos2(bar_rect.right() - 10.0, bar_rect.bottom()),
                 );
+                // Laid out left to right so Tab runs from the primary button to Delete;
+                // the row is pushed to the right edge by its known width.
+                let primary = primary_act(m);
+                let primary_label = primary.label(m);
+                let row_w = widgets::accent_button_width(ui, primary_label) + 6.0 * (34.0 + 4.0);
+                let btns = Rect::from_min_max(
+                    pos2((btns.right() - row_w).max(btns.left()), btns.top()),
+                    btns.max,
+                );
                 ui.scope_builder(
                     UiBuilder::new()
                         .max_rect(btns)
-                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
                     |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
+                        if widgets::accent_button(ui, primary_label).clicked() {
+                            act_req = Some((primary, m.id));
+                        }
                         let mut icon_act =
                             |ui: &mut egui::Ui, act: Act, icon: Icon, selected_look: bool| {
                                 let enabled = act.enabled(m, ocr_available);
@@ -2086,8 +2099,10 @@ impl Surface for HistoryWindow {
                                     act_req = Some((act, m.id));
                                 }
                             };
-                        // Right to left: rightmost first.
-                        icon_act(ui, Act::Delete, Icon::Trash, false);
+                        icon_act(ui, Act::Pin, Icon::Pin, false);
+                        icon_act(ui, Act::CopyImage, Icon::Copy, false);
+                        icon_act(ui, Act::CopyText, Icon::Ocr, false);
+                        icon_act(ui, Act::Reveal, Icon::Folder, false);
                         icon_act(
                             ui,
                             Act::ToggleStar,
@@ -2098,15 +2113,7 @@ impl Surface for HistoryWindow {
                             },
                             m.starred,
                         );
-                        icon_act(ui, Act::Reveal, Icon::Folder, false);
-                        icon_act(ui, Act::CopyText, Icon::Ocr, false);
-                        icon_act(ui, Act::CopyImage, Icon::Copy, false);
-                        icon_act(ui, Act::Pin, Icon::Pin, false);
-                        let primary = primary_act(m);
-                        let label = primary.label(m);
-                        if widgets::accent_button(ui, label).clicked() {
-                            act_req = Some((primary, m.id));
-                        }
+                        icon_act(ui, Act::Delete, Icon::Trash, false);
                     },
                 );
             }

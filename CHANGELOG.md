@@ -9,6 +9,12 @@ write entries for people who use Stinkshot, not for people who read the diff.
 
 ## [Unreleased]
 
+### Fixed
+
+- Tab walks History's action bar from left to right, starting at the main button.
+- Screen readers name a slider's value box after its setting instead of its unit.
+- After a dropdown pick with Enter or Space, keyboard focus goes back to the dropdown.
+
 ## [0.1.8] - 2026-12-09
 
 ### Changed
