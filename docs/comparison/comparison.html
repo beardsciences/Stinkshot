@@ -173,7 +173,6 @@ table.bench tbody th { min-width: 210px; }
       <h3>Only in Stinkshot</h3>
       <ul>
         <li>Find Sensitive Info <span>scans the capture with on-device OCR and proposes redactions for emails, phone numbers, card numbers, IPs, API keys and tokens, and labelled passwords. Snipping Tool covers emails and phones only.</span></li>
-        <li>Search inside every capture <span>by the text it contains. History is OCR-indexed locally.</span></li>
         <li>Snaps to individual UI elements <span>under the cursor, only where they're actually visible, with the wheel to step up to parents.</span></li>
         <li>Click and key visualizer <span>in recordings. ShareX highlights the mouse only.</span></li>
         <li>Re-editable captures <span>with blur, pixelate and boxes baked into the saved original, so editing later never reveals what you hid.</span></li>
@@ -183,11 +182,11 @@ table.bench tbody th { min-width: 210px; }
     <section class="panel">
       <h3>Where others are ahead today</h3>
       <ul>
-        <li>ShareX <span>has built-in uploads to dozens of services, a much larger effects library, 120 FPS recording, multi-region capture, and Store, Steam and ARM64 builds.</span></li>
+        <li>ShareX <span>has built-in uploads to dozens of services, a much larger effects library, a pixel editor, ellipse and freehand regions, and Store, Steam and ARM64 builds.</span></li>
         <li>FireShot <span>captures full web pages from inside the browser, including frames and scrolling elements. Stinkshot gets there only through scrolling capture of the browser window.</span></li>
         <li>Flameshot and Greenshot <span>run on macOS too (Greenshot's Mac app is a separate paid build last updated in 2020).</span></li>
         <li>Snipping Tool <span>is already installed on every Windows 11 PC.</span></li>
-        <li>Stinkshot is pre-release <span>No published installer, code signing or public repository yet, and real-world mileage is days, not years.</span></li>
+        <li>Stinkshot is new <span>First released in November 2026. Its installer is not code-signed yet, so Windows SmartScreen warns on first run, and real-world mileage is weeks, not years.</span></li>
       </ul>
     </section>
   </div>
@@ -205,27 +204,28 @@ table.bench tbody th { min-width: 210px; }
 
   <section class="section-head">
     <h2>Head to head on the same PC</h2>
-    <p>Official portable builds, run side by side on November 7, 2026, displays on, all four interleaved in one batch, then independently re-checked. Medians, lower is better. 26 of Stinkshot's 30 overlay runs beat every run of the other three.</p>
+    <p>Official portable builds, run side by side on December 12, 2026 with nobody using the PC, displays on, all four interleaved in one batch. Medians, lower is better. All 30 of Stinkshot's overlay runs beat every run of the other three. ShareX 22.5.0 opened its overlay in 229 ms, against 626 ms for 22.3.0 in November, and is now second.</p>
   </section>
   <div class="tablebox"><table class="bench" aria-label="Benchmark results">
-    <thead><tr><th scope="col">Measure</th><th scope="col" class="us">Stinkshot 0.1.0</th><th scope="col">ShareX 22.3.0</th><th scope="col">Greenshot 1.3.328</th><th scope="col">Flameshot 15.0.0</th></tr></thead>
+    <thead><tr><th scope="col">Measure</th><th scope="col" class="us">Stinkshot 0.1.8</th><th scope="col">ShareX 22.5.0</th><th scope="col">Greenshot 1.3.328</th><th scope="col">Flameshot 15.0.0</th></tr></thead>
     <tbody>
-      <tr><th scope="row">Capture command to overlay ready</th><td class="us"><b>134 ms</b></td><td>626 ms</td><td>329 ms †</td><td>354 ms ‡</td></tr>
-      <tr><th scope="row">CPU used per overlay</th><td class="us"><b>148 ms</b></td><td>781 ms</td><td>312 ms</td><td>Not captured</td></tr>
-      <tr><th scope="row">Tray ready after launch</th><td class="us"><b>34 ms</b></td><td>861 ms</td><td>297 ms</td><td>117 ms</td></tr>
-      <tr><th scope="row">Full-screen capture to PNG</th><td class="us"><b>156 ms</b> (one 4K monitor)</td><td>1037 ms (both)</td><td>785 ms (both) †</td><td>1546 ms (both)</td></tr>
-      <tr><th scope="row">Idle memory (private)</th><td class="us">134 MB</td><td>113 MB</td><td>45 MB</td><td><b>8 MB</b></td></tr>
-      <tr><th scope="row">Idle CPU</th><td class="us">Under 0.15%</td><td>Under 0.1%</td><td><b>0%</b></td><td><b>0%</b></td></tr>
+      <tr><th scope="row">Capture command to overlay ready</th><td class="us"><b>102 ms</b></td><td>229 ms</td><td>332 ms †</td><td>335 ms ‡</td></tr>
+      <tr><th scope="row">CPU used per overlay</th><td class="us"><b>172 ms</b></td><td>312 ms</td><td>422 ms</td><td>Not captured</td></tr>
+      <tr><th scope="row">Tray ready after launch</th><td class="us"><b>28 ms</b></td><td>1424 ms</td><td>266 ms</td><td>94 ms</td></tr>
+      <tr><th scope="row">Full-screen capture to PNG</th><td class="us"><b>103 ms</b> (one 4K monitor)</td><td>493 ms (both)</td><td>575 ms (both) †</td><td>665 ms (both)</td></tr>
+      <tr><th scope="row">Idle memory in use (working set)</th><td class="us"><b>8 MB</b></td><td>194 MB</td><td>67 MB</td><td>38 MB</td></tr>
+      <tr><th scope="row">Idle memory reserved (private)</th><td class="us">126 MB</td><td>132 MB</td><td>45 MB</td><td><b>8 MB</b></td></tr>
+      <tr><th scope="row">Idle CPU</th><td class="us">Under 0.1%</td><td>Under 0.1%</td><td><b>0%</b></td><td>Under 0.05%</td></tr>
       <tr><th scope="row">Colours on the HDR monitor</th><td class="us"><b>Exact</b></td><td><b>Exact</b></td><td><b>Exact</b></td><td><b>Exact</b></td></tr>
     </tbody>
   </table></div>
   <div class="panel" style="gap:6px">
-    <p style="font-size:13px; color:var(--muted)">† Greenshot has no capture command line, so it was triggered by its own hotkey message with no process launch, which makes its times a lower bound. ‡ Flameshot asks which monitor to use on mixed-scaling setups, so this is time to that prompt. Stinkshot, ShareX and Flameshot were started from the command line, so their times include starting a short process, which explains the occasional slow run. Stinkshot's tray appears before its capture engine finishes starting; a capture right after a cold launch takes about 0.6 s. Its full-screen capture saves one monitor (8.3 MP) where the others save both (13.8 MP), and its fast PNG encoding makes files about 1.3–1.9× larger per pixel. Method and raw data are in the Stinkshot repository under docs/benchmark.</p>
+    <p style="font-size:13px; color:var(--muted)">† Greenshot has no capture command line, so it was triggered by its own hotkey message with no process launch, which makes its times a lower bound. ‡ Flameshot asks which monitor to use on mixed-scaling setups, so this is time to that prompt. Stinkshot, ShareX and Flameshot were started from the command line, so their times include starting a short process. Stinkshot's tray appears before its capture engine finishes starting; a capture right after a cold launch shows the frozen screen in 0.15 s and the full overlay in about 0.48 s. After a minute with nothing open, Stinkshot hands its memory back to Windows, which is why it holds 8 MB; the 126 MB stays reserved and comes back on the next capture, with no measurable delay in testing. Its full-screen capture saves one monitor (8.3 MP) where the others save both (13.8 MP), and on the same pixels its PNGs, once re-compressed in the background, are 22–23% smaller than ShareX's and Greenshot's and 1% smaller than Flameshot's. The launch row ran while a scheduled backup was using the CPU, for all four alike. Method and raw data are in the Stinkshot repository under docs/benchmark.</p>
   </div>
 
   <section class="section-head">
     <h2>Sources</h2>
-    <p>Checked on November 7, 2026. ShareX and Flameshot both shipped releases that day, so this page will date quickly.</p>
+    <p>Versions and ShareX's changes re-checked on December 12, 2026; Snipping Tool and FireShot as of November 7. Benchmarks are from December 12, 2026.</p>
   </section>
   <div id="sources" style="display:grid; gap:10px"></div>
 
@@ -244,8 +244,8 @@ const TOOLS = [
   { id: "i", name: "FireShot" },
 ];
 const VERSIONS = [
-  { id: "s", ver: "0.1.0, pre-release", facts: ["Free, GPL-3.0", "Windows 10 and 11", "Independent, open source"] },
-  { id: "x", ver: "22.3.0 · Nov 7, 2026", facts: ["Free, GPL-3.0", "Windows", "ShareX Team"] },
+  { id: "s", ver: "0.1.8 · Dec 9, 2026", facts: ["Free, GPL-3.0", "Windows 10 and 11", "Independent, open source"] },
+  { id: "x", ver: "22.5.0 · Nov 26, 2026", facts: ["Free, GPL-3.0", "Windows", "ShareX Team"] },
   { id: "g", ver: "1.3.328 · Oct 19, 2026", facts: ["Free, GPL-3.0 (Mac $1.99)", "Windows, macOS", "Run from Germany"] },
   { id: "w", ver: "11.2608.41 · Oct 2026", facts: ["Free, built in", "Windows 11", "Microsoft"] },
   { id: "f", ver: "15.0.0 · Nov 7, 2026", facts: ["Free, GPLv3+", "Windows, macOS, Linux", "Community project"] },
@@ -265,11 +265,11 @@ const ROWS = [
   { f: "Annotation tools", s: "yyyppp", n: { s: "Arrows (curved, double-headed), shapes, text on the image, steps, highlighter, blur, pixelate, boxes, magnifier, callouts, spotlight, eyedropper, snapping guides, zoom.", x: "New editor with 18 tools and 232 effects.", g: "Shapes, text, highlight, blur, pixelate, speech bubbles, counters.", w: "Pen, highlighter, shapes, emoji; points to Paint for more.", f: "No magnifier or callouts.", i: "Windows helper required." } },
   { f: "Re-edit after saving", s: "yuyuny", n: { s: "Redactions are baked into the stored original.", g: ".greenshot files (BinaryFormatter).", i: "Pro: editable annotations in saved PNGs." } },
   { group: "Text and privacy" },
-  { f: "Copy text (OCR)", s: "yypynp", n: { s: "Local Windows OCR.", x: "Local Windows OCR; optional web lookups send text online.", g: "Windows 10 plugin; language choice still requested.", w: "Text actions, on device.", f: "Maintainers call OCR out of scope.", i: "No OCR; Pro PDFs keep page text." } },
+  { f: "Copy text (OCR)", s: "yypynp", n: { s: "Local Windows OCR.", x: "Local PaddleOCR since 22.5.0 (Windows OCR before); optional web lookups send text online.", g: "Windows 10 plugin; language choice still requested.", w: "Text actions, on device.", f: "Maintainers call OCR out of scope.", i: "No OCR; Pro PDFs keep page text." } },
   { f: "Find and redact sensitive info", s: "yuupnn", n: { s: "Emails, phones, cards (checksum), SSNs, IPs, API keys and tokens, labelled passwords; review before applying.", w: "Quick redact: emails and phone numbers only." } },
-  { f: "Search inside captures", s: "ypuupp", n: { s: "History is OCR-indexed and searchable by text.", x: "History windows, no text search.", f: "History, no search.", i: "History (Lite: last week), no search." } },
+  { f: "Search inside captures", s: "yyuupp", n: { s: "History is OCR-indexed and searchable by text.", x: "Since 22.5.0, an option in History settings makes capture text searchable.", f: "History, no search.", i: "History (Lite: last week), no search." } },
   { group: "Recording" },
-  { f: "MP4 recording", s: "yynynn", n: { s: "Hardware H.264 (NVENC), constant frame rate.", x: "Native recorder since 22.0.0, up to 120 FPS.", g: "Requested since 2020 (#203).", f: "Out of scope per maintainers." } },
+  { f: "MP4 recording", s: "yynynn", n: { s: "Hardware H.264 (NVENC), constant frame rate, up to 120 FPS.", x: "Native recorder since 22.0.0, up to 120 FPS; HEVC for regions too large for H.264 since 22.4.0.", g: "Requested since 2020 (#203).", f: "Out of scope per maintainers." } },
   { f: "GIF", s: "yynpnn", n: { w: "Export limited to 30 seconds." } },
   { f: "System audio and microphone", s: "yynynn", n: {} },
   { f: "Webcam overlay", s: "yynunn", n: {} },
@@ -281,9 +281,9 @@ const ROWS = [
   { f: "Command line", s: "yyppyn", n: { s: "Headless capture to file and OCR from file.", w: "ms-screenclip: link only." } },
   { group: "Platform and trust" },
   { f: "Nothing sent by default", s: "yppppn", n: { s: "Optional update check, off by default.", x: "Checks GitHub for updates by default.", g: "Update check on by default; IP visible to GitHub and Cloudflare.", w: "Windows diagnostic data; Bing and Share are online.", f: "Update check on by default.", i: "Firefox listing: Google Analytics opted in by default." } },
-  { f: "HDR-correct capture", s: "ypppuu", n: { s: "Exact colors measured on an HDR monitor.", x: "Optional color corrector.", g: "1.4 development branch only.", w: "Optional corrector, off by default." } },
+  { f: "HDR-correct capture", s: "ypppuu", n: { s: "Exact colors measured on an HDR monitor.", x: "Optional screenshot color corrector; optional HDR tone mapping for recordings since 22.4.0.", g: "1.4 development branch only.", w: "Optional corrector, off by default." } },
   { f: "Mixed-DPI monitors", s: "yppupu", n: { s: "Physical-pixel design; tested at 100% and 125%.", g: "Fixes landing in 1.4.", f: "Improving across 13 to 15." } },
-  { f: "Open source", s: "yyynyn", n: { s: "GPL-3.0; public repository coming." } },
+  { f: "Open source", s: "yyynyn", n: { s: "GPL-3.0, public repository with a GitHub mirror." } },
 ];
 const LABEL = { y: "Yes", p: "Partial", n: "No", u: "Not documented" };
 const CLASS = { y: "yes", p: "partial", n: "no", u: "unknown" };
