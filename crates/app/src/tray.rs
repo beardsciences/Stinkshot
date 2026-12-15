@@ -235,7 +235,7 @@ impl Tray {
             .name("tray-menu-bridge".into())
             .spawn(move || {
                 while let Ok(ev) = menu_events.recv() {
-                    if tx.send(Msg::Menu(ev.id.0.clone())).is_err() {
+                    if tx.send(Msg::Menu(ev.id.0)).is_err() {
                         break;
                     }
                     crate::wake::wake();

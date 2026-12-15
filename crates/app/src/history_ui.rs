@@ -24,6 +24,7 @@ use stinkshot_core::Rgba;
 use stinkshot_history::{History, ItemId, ItemKind, ItemMeta, Query, Stats};
 use stinkshot_platform::Hwnd;
 
+use crate::history_player::{LiveCard, Viewer, ViewerAction, playable};
 use crate::l10n::tr;
 use crate::state::{Command, Shared, Surface, SurfaceStatus};
 use crate::theme::{self, Icon, widgets};
@@ -610,6 +611,18 @@ fn load_thumb(history: &History, id: ItemId) -> Option<egui::ColorImage> {
 // Window
 // ---------------------------------------------------------------------------------------
 
+/// What the keyboard asked for this frame (`HistoryWindow::read_keys`).
+struct GridKeys {
+    /// Esc with nothing left to clear: close the window.
+    close: bool,
+    /// Enter, Delete or Copy on the selected capture.
+    act: Option<(Act, ItemId)>,
+    /// Copy with several captures marked.
+    copy_marked: bool,
+    /// Ctrl+, (open Settings).
+    settings: bool,
+}
+
 /// Client size History opens at, in points.
 const HISTORY_SIZE: egui::Vec2 = vec2(1280.0, 820.0);
 /// Smallest client size, in points: fits a 1080p screen at 175% with the title bar.
@@ -669,6 +682,17 @@ pub struct HistoryWindow {
     hwnd: Option<Hwnd>,
     load_error: Option<String>,
     pub(crate) place: uc::Placement,
+    /// The GIF or recording card that plays in place: under the pointer, else selected.
+    live: LiveCard,
+    /// The card under the pointer last frame, and a card picture's size in physical pixels.
+    hover_card: Option<ItemId>,
+    card_px: (u32, u32),
+    /// Play: the GIF or recording open in the player over the grid.
+    viewer: Option<Viewer>,
+    /// The player was muted when it last closed (kept while History is open).
+    viewer_muted: bool,
+    /// Play asked for (a card, or a recording's notification), opened this frame.
+    pending_play: Option<ItemId>,
 }
 
 /// Inline text when the history index can not be read (details go to the log).
@@ -719,6 +743,12 @@ impl HistoryWindow {
             hwnd: None,
             load_error: None,
             place: uc::Placement::under_cursor(),
+            live: LiveCard::default(),
+            hover_card: None,
+            card_px: (1, 1),
+            viewer: None,
+            viewer_muted: false,
+            pending_play: None,
         };
         w.refresh(shared);
         w
@@ -740,6 +770,44 @@ impl HistoryWindow {
     pub fn soak_pick(&mut self, all: bool) {
         self.soak_pick = Some(all);
         self.dirty = true;
+    }
+
+    /// Play a GIF or recording (a recording's notification asks for this).
+    pub fn play(&mut self, id: ItemId) {
+        self.pending_play = Some(id);
+    }
+
+    /// Open the player asked for, if there is one: GIFs and recordings play here, anything
+    /// else (or video where this OS has no decoder) goes to the default app.
+    fn open_pending(&mut self, ctx: &egui::Context, shared: &mut Shared) {
+        let Some(id) = self.pending_play.take() else {
+            return;
+        };
+        let meta = match self.items.iter().find(|m| m.id == id) {
+            Some(m) => Some(m.clone()),
+            None => shared.history.get(id).ok().flatten(),
+        };
+        let Some(m) = meta else { return };
+        if !playable(m.kind) {
+            shared.outbox.push(Command::OpenItem(id));
+            return;
+        }
+        if self.items.iter().any(|x| x.id == id) {
+            self.marked.clear();
+            self.selected = Some(id);
+            self.scroll_to = Some(id);
+        }
+        self.live.stop();
+        // A recording's notification can ask while the delete prompt is open: one dialog.
+        self.confirm_delete = None;
+        self.confirm_delete_many = false;
+        let px = ctx.content_rect().size() * ctx.pixels_per_point();
+        self.viewer = Some(Viewer::open(
+            ctx,
+            &m,
+            self.viewer_muted,
+            (px.x as u32, px.y as u32),
+        ));
     }
 
     /// Shell calls this after history changes (new capture, OCR finished) to refresh.
@@ -896,14 +964,345 @@ impl HistoryWindow {
         self.requery_at = Some(Instant::now() + Duration::from_millis(700));
     }
 
+    /// Copy the marked captures' files, in the order the grid shows them.
+    fn copy_marked(&self, shared: &mut Shared) {
+        let ids: Vec<ItemId> = self
+            .items
+            .iter()
+            .map(|m| m.id)
+            .filter(|id| self.marked.contains(id))
+            .collect();
+        if !ids.is_empty() {
+            shared.outbox.push(Command::CopyItemFiles(ids));
+        }
+    }
+
     fn delete_marked_now(&mut self, shared: &mut Shared) {
         for id in std::mem::take(&mut self.marked) {
             self.confirm_delete_now(shared, id);
         }
     }
 
+    /// Before drawing: follow a changed history folder, take finished thumbnails, and re-run
+    /// the query when something asked for it (an outside change, regained focus, a settled
+    /// search, a local edit). Returns whether the window has focus.
+    fn sync(&mut self, ctx: &egui::Context, shared: &mut Shared, now_i: Instant) -> bool {
+        if self
+            .worker_history
+            .as_ref()
+            .is_some_and(|h| !Arc::ptr_eq(h, &shared.history))
+        {
+            // Item ids, thumbnails and textures all belong to the old index.
+            self.worker = None;
+            self.worker_history = None;
+            self.textures = Lru::new(TEX_CACHE);
+            self.requested.clear();
+            self.failed.clear();
+            // An open delete prompt or a selection would point at whatever has the same id in
+            // the new folder.
+            self.confirm_delete = None;
+            self.confirm_delete_many = false;
+            self.marked.clear();
+            self.selected = None;
+            self.viewer = None;
+            self.pending_play = None;
+            self.hover_card = None;
+            self.live.stop();
+            self.dirty = true;
+        }
+        if self.worker.is_none() {
+            self.worker = ThumbWorker::start(Arc::clone(&shared.history), ctx.clone());
+            self.worker_history = Some(Arc::clone(&shared.history));
+        }
+        self.pump_thumbs(ctx);
+
+        // Refresh triggers: external invalidation, regained focus, debounced search, deferred
+        // re-sync after local edits, paging.
+        let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
+        if focused && !self.was_focused {
+            self.dirty = true;
+        }
+        self.was_focused = focused;
+        if let Some(text) = self.debounce.poll(now_i)
+            && text != self.applied_search
+        {
+            self.applied_search = text;
+            self.limit = PAGE;
+            self.dirty = true;
+            self.scroll_top = true;
+        }
+        if let Some(rem) = self.debounce.remaining(now_i) {
+            ctx.request_repaint_after(rem);
+        }
+        if let Some(at) = self.requery_at {
+            if now_i >= at {
+                self.dirty = true;
+            } else {
+                ctx.request_repaint_after(at - now_i);
+            }
+        }
+        if self.dirty {
+            self.refresh(shared);
+        }
+        self.open_pending(ctx, shared);
+        focused
+    }
+
+    /// This frame's keyboard: search focus, grid navigation, Enter / Delete / Copy on the
+    /// selection, Esc stepping back. Not while typing in the search box or a dialog.
+    fn read_keys(&mut self, ctx: &egui::Context, now_i: Instant) -> GridKeys {
+        let typing = ctx.text_edit_focused();
+        // Grid shortcuts only while the grid has the keyboard: a focused button or dropdown
+        // keeps its own Enter and arrows instead of also acting on the selected capture.
+        // An open dropdown or context menu keeps Esc, Enter and the arrows (egui popups do not
+        // consume them), so they neither close the window nor act on the grid behind it.
+        let popup_open = egui::Popup::is_any_open(ctx);
+        let grid_keys =
+            !typing && !popup_open && (self.grid_focus || ctx.memory(|m| m.focused().is_none()));
+        let mut close_by_esc = false;
+        let mut want_act: Option<(Act, ItemId)> = None;
+        let mut want_copy_marked = false;
+        // Ctrl+, opens Settings (the Windows convention), also while typing in the search box.
+        let want_settings = !self.dialog_open()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Comma));
+        if !self.dialog_open() {
+            let (cmd_f, esc) = ctx.input(|i| {
+                (
+                    i.modifiers.command && i.key_pressed(Key::F),
+                    i.key_pressed(Key::Escape) && !popup_open,
+                )
+            });
+            if cmd_f {
+                self.focus_search = true;
+            }
+            if grid_keys {
+                let nav = ctx.input(|i| {
+                    [
+                        (Key::ArrowLeft, Nav::Left),
+                        (Key::ArrowRight, Nav::Right),
+                        (Key::ArrowUp, Nav::Up),
+                        (Key::ArrowDown, Nav::Down),
+                        (Key::Home, Nav::Home),
+                        (Key::End, Nav::End),
+                    ]
+                    .into_iter()
+                    .find(|(k, _)| i.key_pressed(*k))
+                    .map(|(_, n)| n)
+                });
+                if let Some(n) = nav
+                    && let Some(i) =
+                        move_selection(self.selected_index(), n, self.cols, self.items.len())
+                {
+                    self.select_index(i);
+                    self.focus_follow |= self.grid_focus;
+                    // The arrow moved the selection; egui must not move focus as well.
+                    ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+                }
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::A)) {
+                    self.mark_all();
+                }
+                if !self.marked.is_empty() {
+                    // Several captures: Delete asks once for all of them, Copy takes their
+                    // files; Enter has no single target.
+                    if ctx.input(|i| i.key_pressed(Key::Delete)) {
+                        self.confirm_delete_many = true;
+                        self.confirm_fresh = true;
+                        self.dialog_from_grid = self.grid_focus;
+                    } else if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)))
+                    {
+                        want_copy_marked = true;
+                    }
+                } else if let Some(idx) = self.selected_index() {
+                    let id = self.items[idx].id;
+                    let (enter, del, copy) = ctx.input(|i| {
+                        (
+                            i.key_pressed(Key::Enter),
+                            i.key_pressed(Key::Delete),
+                            i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
+                        )
+                    });
+                    if enter {
+                        want_act = Some((primary_act(&self.items[idx]), id));
+                    } else if del {
+                        want_act = Some((Act::Delete, id));
+                    } else if copy {
+                        want_act = Some((Act::CopyImage, id));
+                    }
+                }
+            }
+            if esc {
+                let typing = typing || self.typing_prev;
+                if !self.marked.is_empty() && !typing {
+                    self.marked.clear();
+                } else if self.selected.is_some() && !typing {
+                    self.selected = None;
+                } else if !self.search.is_empty() {
+                    self.search.clear();
+                    self.debounce.push(String::new(), now_i);
+                } else if !typing {
+                    // Nothing left to clear: Esc closes the window like other Windows tools.
+                    close_by_esc = true;
+                }
+            }
+        }
+        GridKeys {
+            close: close_by_esc,
+            act: want_act,
+            copy_marked: want_copy_marked,
+            settings: want_settings,
+        }
+    }
+
+    /// The delete confirmation, for one capture or for the marked ones.
+    fn delete_prompt(
+        &mut self,
+        ctx: &egui::Context,
+        shared: &mut Shared,
+        p: &theme::Palette,
+        accent: Color32,
+    ) {
+        let confirm_fresh = std::mem::take(&mut self.confirm_fresh);
+        self.settle_marked();
+        let many = self.confirm_delete_many;
+        let prompt_for = if many {
+            self.marked.first().copied()
+        } else {
+            self.confirm_delete
+        };
+        if let Some(id) = prompt_for {
+            let meta = self.items.iter().find(|m| m.id == id).cloned();
+            match meta {
+                None => {
+                    self.confirm_delete = None;
+                    self.confirm_delete_many = false;
+                }
+                Some(m) => {
+                    let n_starred = self
+                        .items
+                        .iter()
+                        .filter(|m| m.starred && self.marked.contains(&m.id))
+                        .count();
+                    let (title, name, body) = if many {
+                        (
+                            tr!("history.multi.delete.title", n = self.marked.len()),
+                            String::new(),
+                            if n_starred > 0 {
+                                tr!("history.multi.delete.body_starred", n = n_starred)
+                            } else {
+                                tr!("history.multi.delete.body").to_string()
+                            },
+                        )
+                    } else {
+                        (
+                            tr!("history.delete.title").to_string(),
+                            item_title(&m),
+                            if m.starred {
+                                tr!("history.delete.body_starred")
+                            } else {
+                                tr!("history.delete.body")
+                            }
+                            .to_string(),
+                        )
+                    };
+                    let modal =
+                        egui::Modal::new(egui::Id::unique("hist_delete_modal")).show(ctx, |ui| {
+                            ui.set_width(360.0);
+                            ui.label(
+                                RichText::new(title)
+                                    .font(theme::semibold(15.0))
+                                    .color(p.text),
+                            );
+                            ui.add_space(4.0);
+                            if !name.is_empty() {
+                                ui.label(
+                                    RichText::new(name)
+                                        .size(crate::theme::pt(ui.ctx(), 12.0))
+                                        .color(p.text_secondary),
+                                );
+                                ui.add_space(2.0);
+                            }
+                            ui.label(
+                                RichText::new(body)
+                                    .size(crate::theme::pt(ui.ctx(), 12.0))
+                                    .color(p.text_tertiary),
+                            );
+                            ui.add_space(14.0);
+                            let (mut cancel, mut del, mut focused) = (false, false, false);
+                            ui.horizontal(|ui| {
+                                let (r1, _) =
+                                    ui.allocate_exact_size(vec2(170.0, 34.0), Sense::hover());
+                                let b = uc::rect_button(
+                                    ui,
+                                    "del_cancel",
+                                    r1,
+                                    tr!("history.delete.cancel"),
+                                    uc::BtnKind::Neutral,
+                                    true,
+                                    p,
+                                    accent,
+                                );
+                                cancel = b.clicked();
+                                focused |= b.has_focus();
+                                let (r2, _) =
+                                    ui.allocate_exact_size(vec2(170.0, 34.0), Sense::hover());
+                                let b = uc::rect_button(
+                                    ui,
+                                    "del_ok",
+                                    r2,
+                                    tr!("history.delete.confirm"),
+                                    uc::BtnKind::Danger,
+                                    true,
+                                    p,
+                                    accent,
+                                );
+                                del = b.clicked();
+                                focused |= b.has_focus();
+                            });
+                            (cancel, del, focused)
+                        });
+                    let (cancel, del, focused) = modal.inner;
+                    // Enter confirms only when it is not already a focused button's key
+                    // (Cancel included), and not the press that opened the dialog.
+                    let enter =
+                        !confirm_fresh && !focused && ctx.input(|i| i.key_pressed(Key::Enter));
+                    if del || enter {
+                        self.confirm_delete = None;
+                        self.confirm_delete_many = false;
+                        if many {
+                            self.delete_marked_now(shared);
+                        } else {
+                            self.confirm_delete_now(shared, id);
+                        }
+                    } else if cancel || modal.should_close() {
+                        self.confirm_delete = None;
+                        self.confirm_delete_many = false;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The player, over everything else in the window.
+    fn show_player(&mut self, ctx: &egui::Context, shared: &mut Shared, accent: Color32) {
+        let played = self
+            .viewer
+            .as_mut()
+            .map(|v| (v.show(ctx, accent), v.muted(), v.id));
+        if let Some((action, muted, id)) = played
+            && action != ViewerAction::None
+        {
+            self.viewer_muted = muted;
+            self.viewer = None;
+            if action == ViewerAction::OpenDefault {
+                shared.outbox.push(Command::OpenItem(id));
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    /// The delete prompt or the player is open: the grid's keys are off.
     fn dialog_open(&self) -> bool {
-        self.confirm_delete.is_some() || self.confirm_delete_many
+        self.confirm_delete.is_some() || self.confirm_delete_many || self.viewer.is_some()
     }
 
     fn selected_index(&self) -> Option<usize> {
@@ -981,6 +1380,10 @@ impl HistoryWindow {
                 self.confirm_fresh = true;
                 self.dialog_from_grid = self.grid_focus;
             }
+            Act::Open if playable(meta.kind) => {
+                self.pending_play = Some(id);
+                self.dialog_from_grid = self.grid_focus;
+            }
             Act::ToggleStar => {
                 let starred = !meta.starred;
                 self.items[idx].starred = starred;
@@ -1047,59 +1450,18 @@ impl Surface for HistoryWindow {
 
     fn show(&mut self, ctx: &egui::Context, shared: &mut Shared) -> SurfaceStatus {
         let now_i = Instant::now();
-        if self
-            .worker_history
-            .as_ref()
-            .is_some_and(|h| !Arc::ptr_eq(h, &shared.history))
-        {
-            // Item ids, thumbnails and textures all belong to the old index.
-            self.worker = None;
-            self.worker_history = None;
-            self.textures = Lru::new(TEX_CACHE);
-            self.requested.clear();
-            self.failed.clear();
-            // An open delete prompt or a selection would point at whatever has the same id in
-            // the new folder.
-            self.confirm_delete = None;
-            self.confirm_delete_many = false;
-            self.marked.clear();
-            self.selected = None;
-            self.dirty = true;
-        }
-        if self.worker.is_none() {
-            self.worker = ThumbWorker::start(Arc::clone(&shared.history), ctx.clone());
-            self.worker_history = Some(Arc::clone(&shared.history));
-        }
-        self.pump_thumbs(ctx);
-
-        // Refresh triggers: external invalidation, regained focus, debounced search, deferred
-        // re-sync after local edits, paging.
-        let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
-        if focused && !self.was_focused {
-            self.dirty = true;
-        }
-        self.was_focused = focused;
-        if let Some(text) = self.debounce.poll(now_i)
-            && text != self.applied_search
-        {
-            self.applied_search = text;
-            self.limit = PAGE;
-            self.dirty = true;
-            self.scroll_top = true;
-        }
-        if let Some(rem) = self.debounce.remaining(now_i) {
-            ctx.request_repaint_after(rem);
-        }
-        if let Some(at) = self.requery_at {
-            if now_i >= at {
-                self.dirty = true;
-            } else {
-                ctx.request_repaint_after(at - now_i);
-            }
-        }
-        if self.dirty {
-            self.refresh(shared);
-        }
+        let focused = self.sync(ctx, shared, now_i);
+        // The card that plays in place: the one under the pointer, else the selected one
+        // while the window has focus. None behind the player or a prompt.
+        let live_id = if self.dialog_open() {
+            None
+        } else {
+            self.hover_card
+                .or(self.selected.filter(|_| focused && self.marked.is_empty()))
+        };
+        let live_meta = live_id.and_then(|id| self.items.iter().find(|m| m.id == id));
+        self.live.update(ctx, live_meta, self.card_px);
+        let live_tex = self.live.texture();
 
         let p = uc::pal(shared);
         let accent = uc::accent(shared);
@@ -1113,97 +1475,12 @@ impl Surface for HistoryWindow {
         );
         let folder = shared.history.folder().to_path_buf();
 
-        // Keyboard (not while typing in the search box or a dialog).
-        let typing = ctx.text_edit_focused();
-        // Grid shortcuts only while the grid has the keyboard: a focused button or dropdown
-        // keeps its own Enter and arrows instead of also acting on the selected capture.
-        // An open dropdown or context menu keeps Esc, Enter and the arrows (egui popups do not
-        // consume them), so they neither close the window nor act on the grid behind it.
-        let popup_open = egui::Popup::is_any_open(ctx);
-        let grid_keys =
-            !typing && !popup_open && (self.grid_focus || ctx.memory(|m| m.focused().is_none()));
-        let mut close_by_esc = false;
-        let mut want_act: Option<(Act, ItemId)> = None;
-        // Ctrl+, opens Settings (the Windows convention), also while typing in the search box.
-        let want_settings = !self.dialog_open()
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Comma));
-        if !self.dialog_open() {
-            let (cmd_f, esc) = ctx.input(|i| {
-                (
-                    i.modifiers.command && i.key_pressed(Key::F),
-                    i.key_pressed(Key::Escape) && !popup_open,
-                )
-            });
-            if cmd_f {
-                self.focus_search = true;
-            }
-            if grid_keys {
-                let nav = ctx.input(|i| {
-                    [
-                        (Key::ArrowLeft, Nav::Left),
-                        (Key::ArrowRight, Nav::Right),
-                        (Key::ArrowUp, Nav::Up),
-                        (Key::ArrowDown, Nav::Down),
-                        (Key::Home, Nav::Home),
-                        (Key::End, Nav::End),
-                    ]
-                    .into_iter()
-                    .find(|(k, _)| i.key_pressed(*k))
-                    .map(|(_, n)| n)
-                });
-                if let Some(n) = nav
-                    && let Some(i) =
-                        move_selection(self.selected_index(), n, self.cols, self.items.len())
-                {
-                    self.select_index(i);
-                    self.focus_follow |= self.grid_focus;
-                    // The arrow moved the selection; egui must not move focus as well.
-                    ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
-                }
-                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::A)) {
-                    self.mark_all();
-                }
-                if !self.marked.is_empty() {
-                    // Several captures: Delete asks once for all of them; Enter and Copy
-                    // have no single target.
-                    if ctx.input(|i| i.key_pressed(Key::Delete)) {
-                        self.confirm_delete_many = true;
-                        self.confirm_fresh = true;
-                        self.dialog_from_grid = self.grid_focus;
-                    }
-                } else if let Some(idx) = self.selected_index() {
-                    let id = self.items[idx].id;
-                    let (enter, del, copy) = ctx.input(|i| {
-                        (
-                            i.key_pressed(Key::Enter),
-                            i.key_pressed(Key::Delete),
-                            i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
-                        )
-                    });
-                    if enter {
-                        want_act = Some((primary_act(&self.items[idx]), id));
-                    } else if del {
-                        want_act = Some((Act::Delete, id));
-                    } else if copy {
-                        want_act = Some((Act::CopyImage, id));
-                    }
-                }
-            }
-            if esc {
-                let typing = typing || self.typing_prev;
-                if !self.marked.is_empty() && !typing {
-                    self.marked.clear();
-                } else if self.selected.is_some() && !typing {
-                    self.selected = None;
-                } else if !self.search.is_empty() {
-                    self.search.clear();
-                    self.debounce.push(String::new(), now_i);
-                } else if !typing {
-                    // Nothing left to clear: Esc closes the window like other Windows tools.
-                    close_by_esc = true;
-                }
-            }
-        }
+        let GridKeys {
+            close: close_by_esc,
+            act: want_act,
+            copy_marked: want_copy_marked,
+            settings: want_settings,
+        } = self.read_keys(ctx, now_i);
 
         // Frame state captured by the drawing closure (disjoint fields, no `self` methods).
         let mut new_filter: Option<Filter> = None;
@@ -1234,12 +1511,15 @@ impl Surface for HistoryWindow {
                 marked.contains(&id)
             }
         };
+        let mut bulk_copy = want_copy_marked;
         let mut bulk_star = false;
         let mut bulk_delete = false;
         let mut click_mods = egui::Modifiers::NONE;
         let scroll_to = self.scroll_to.take();
         let scroll_top = std::mem::take(&mut self.scroll_top);
         let mut grid_focus = false;
+        let mut hover_out = None;
+        let mut card_px_out = self.card_px;
         // Stays set until the selected card is drawn (the grid is virtualized and scrolls to
         // it over a frame or two).
         let follow = self.focus_follow;
@@ -1466,7 +1746,7 @@ impl Surface for HistoryWindow {
                     .show(ui, |ui| {
                         // The same pitch as the rows above: no item spacing on top of the gap.
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        for (name, count) in apps.iter() {
+                        for (name, count) in apps {
                             let active = matches!(&filter, Filter::App(a) if a == name);
                             let r = Rect::from_min_size(
                                 pos2(sidebar.left() + 12.0, ui.cursor().top()),
@@ -1956,7 +2236,11 @@ impl Surface for HistoryWindow {
                                     id: m.id,
                                     bytes: m.bytes,
                                 };
-                                let tex = textures.get(&key).map(|t| (t.id(), t.size()));
+                                let live = live_tex.filter(|(id, ..)| *id == m.id);
+                                let tex = match live {
+                                    Some((_, t, size)) => Some((t, size)),
+                                    None => textures.get(&key).map(|t| (t.id(), t.size())),
+                                };
                                 // Videos too: one is stored when the recording is
                                 // saved, and a missing one just fails once.
                                 if tex.is_none()
@@ -2020,6 +2304,14 @@ impl Surface for HistoryWindow {
                                 // over them; the buttons would hide, the card would get
                                 // the hover back and they'd flash every frame.
                                 let hovered = resp.hovered() || ui.rect_contains_pointer(r);
+                                if hovered {
+                                    hover_out = Some(m.id);
+                                }
+                                let ppp = ui.ctx().pixels_per_point();
+                                card_px_out = (
+                                    (r.width() * ppp).round() as u32,
+                                    (THUMB_H * ppp).round() as u32,
+                                );
                                 paint_card(
                                     ui,
                                     r,
@@ -2032,6 +2324,7 @@ impl Surface for HistoryWindow {
                                     now_local,
                                     failed.contains(&key),
                                     &applied,
+                                    live.is_some(),
                                 );
                                 // Star button.
                                 let star_r = Rect::from_center_size(
@@ -2196,7 +2489,7 @@ impl Surface for HistoryWindow {
                     uc::font(12.0),
                     p.text_tertiary,
                 );
-                let row_w = 2.0 * 34.0 + 4.0;
+                let row_w = 3.0 * 34.0 + 2.0 * 4.0;
                 let btns = Rect::from_min_max(
                     pos2(bar_rect.right() - 10.0 - row_w, bar_rect.top()),
                     pos2(bar_rect.right() - 10.0, bar_rect.bottom()),
@@ -2212,6 +2505,9 @@ impl Surface for HistoryWindow {
                         } else {
                             (Icon::Star, tr!("history.multi.star"))
                         };
+                        bulk_copy |=
+                            widgets::icon_button(ui, Icon::Copy, tr!("history.multi.copy"), false)
+                                .clicked();
                         bulk_star = widgets::icon_button(ui, icon, tip, all_starred).clicked();
                         bulk_delete =
                             widgets::icon_button(ui, Icon::Trash, tr!("history.act.delete"), false)
@@ -2311,6 +2607,8 @@ impl Surface for HistoryWindow {
 
         // ---------------- Apply the frame's results ----------------
         self.cols = cols_out;
+        self.hover_card = hover_out;
+        self.card_px = card_px_out;
         self.grid_focus = grid_focus;
         if focus_sel.is_some() {
             self.selected = focus_sel;
@@ -2388,6 +2686,9 @@ impl Surface for HistoryWindow {
         if let Some(id) = clicked {
             self.click_card(id, click_mods);
         }
+        if bulk_copy {
+            self.copy_marked(shared);
+        }
         if bulk_star {
             self.star_marked(shared);
         }
@@ -2398,6 +2699,7 @@ impl Surface for HistoryWindow {
         if let Some((act, id)) = act_req {
             self.do_act(shared, act, id);
         }
+        self.open_pending(ctx, shared);
         if !to_request.is_empty()
             && let Some(w) = &self.worker
         {
@@ -2405,126 +2707,8 @@ impl Surface for HistoryWindow {
             self.requested.extend(to_request);
         }
 
-        // Delete confirmation.
-        let confirm_fresh = std::mem::take(&mut self.confirm_fresh);
-        self.settle_marked();
-        let many = self.confirm_delete_many;
-        let prompt_for = if many {
-            self.marked.first().copied()
-        } else {
-            self.confirm_delete
-        };
-        if let Some(id) = prompt_for {
-            let meta = self.items.iter().find(|m| m.id == id).cloned();
-            match meta {
-                None => {
-                    self.confirm_delete = None;
-                    self.confirm_delete_many = false;
-                }
-                Some(m) => {
-                    let n_starred = self
-                        .items
-                        .iter()
-                        .filter(|m| m.starred && self.marked.contains(&m.id))
-                        .count();
-                    let (title, name, body) = if many {
-                        (
-                            tr!("history.multi.delete.title", n = self.marked.len()),
-                            String::new(),
-                            if n_starred > 0 {
-                                tr!("history.multi.delete.body_starred", n = n_starred)
-                            } else {
-                                tr!("history.multi.delete.body").to_string()
-                            },
-                        )
-                    } else {
-                        (
-                            tr!("history.delete.title").to_string(),
-                            item_title(&m),
-                            if m.starred {
-                                tr!("history.delete.body_starred")
-                            } else {
-                                tr!("history.delete.body")
-                            }
-                            .to_string(),
-                        )
-                    };
-                    let modal =
-                        egui::Modal::new(egui::Id::unique("hist_delete_modal")).show(ctx, |ui| {
-                            ui.set_width(360.0);
-                            ui.label(
-                                RichText::new(title)
-                                    .font(theme::semibold(15.0))
-                                    .color(p.text),
-                            );
-                            ui.add_space(4.0);
-                            if !name.is_empty() {
-                                ui.label(
-                                    RichText::new(name)
-                                        .size(crate::theme::pt(ui.ctx(), 12.0))
-                                        .color(p.text_secondary),
-                                );
-                                ui.add_space(2.0);
-                            }
-                            ui.label(
-                                RichText::new(body)
-                                    .size(crate::theme::pt(ui.ctx(), 12.0))
-                                    .color(p.text_tertiary),
-                            );
-                            ui.add_space(14.0);
-                            let (mut cancel, mut del, mut focused) = (false, false, false);
-                            ui.horizontal(|ui| {
-                                let (r1, _) =
-                                    ui.allocate_exact_size(vec2(170.0, 34.0), Sense::hover());
-                                let b = uc::rect_button(
-                                    ui,
-                                    "del_cancel",
-                                    r1,
-                                    tr!("history.delete.cancel"),
-                                    uc::BtnKind::Neutral,
-                                    true,
-                                    p,
-                                    accent,
-                                );
-                                cancel = b.clicked();
-                                focused |= b.has_focus();
-                                let (r2, _) =
-                                    ui.allocate_exact_size(vec2(170.0, 34.0), Sense::hover());
-                                let b = uc::rect_button(
-                                    ui,
-                                    "del_ok",
-                                    r2,
-                                    tr!("history.delete.confirm"),
-                                    uc::BtnKind::Danger,
-                                    true,
-                                    p,
-                                    accent,
-                                );
-                                del = b.clicked();
-                                focused |= b.has_focus();
-                            });
-                            (cancel, del, focused)
-                        });
-                    let (cancel, del, focused) = modal.inner;
-                    // Enter confirms only when it is not already a focused button's key
-                    // (Cancel included), and not the press that opened the dialog.
-                    let enter =
-                        !confirm_fresh && !focused && ctx.input(|i| i.key_pressed(Key::Enter));
-                    if del || enter {
-                        self.confirm_delete = None;
-                        self.confirm_delete_many = false;
-                        if many {
-                            self.delete_marked_now(shared);
-                        } else {
-                            self.confirm_delete_now(shared, id);
-                        }
-                    } else if cancel || modal.should_close() {
-                        self.confirm_delete = None;
-                        self.confirm_delete_many = false;
-                    }
-                }
-            }
-        }
+        self.delete_prompt(ctx, shared, p, accent);
+        self.show_player(ctx, shared, accent);
 
         if close_by_esc || ctx.input(|i| i.viewport().close_requested()) {
             SurfaceStatus::Close
@@ -2563,6 +2747,7 @@ fn paint_card(
     now: DateTime<Local>,
     failed: bool,
     search: &str,
+    live: bool,
 ) {
     let painter = ui.painter().clone();
     painter.rect_filled(r, CornerRadius::same(8), p.card);
@@ -2587,12 +2772,6 @@ fn paint_card(
             );
         }
         None => {
-            let icon = if m.kind == ItemKind::Image {
-                Icon::Search
-            } else {
-                Icon::Play
-            };
-            let _ = icon;
             if failed {
                 // No thumbnail will ever arrive: show the type instead of a spinner.
                 let label = match m.kind {
@@ -2635,14 +2814,16 @@ fn paint_card(
         }
     }
     if m.kind != ItemKind::Image {
-        // Play badge + kind tag for video-like items.
-        painter.circle_filled(thumb.center(), 20.0, Color32::from_black_alpha(150));
-        widgets::paint_icon(
-            &painter,
-            Rect::from_center_size(thumb.center(), vec2(18.0, 18.0)),
-            Icon::Play,
-            Color32::WHITE,
-        );
+        // Play badge (not over a card that is already playing) + kind tag.
+        if !live {
+            painter.circle_filled(thumb.center(), 20.0, Color32::from_black_alpha(150));
+            widgets::paint_icon(
+                &painter,
+                Rect::from_center_size(thumb.center(), vec2(18.0, 18.0)),
+                Icon::Play,
+                Color32::WHITE,
+            );
+        }
         let tag = if m.kind == ItemKind::Gif {
             "GIF"
         } else {

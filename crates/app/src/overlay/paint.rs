@@ -674,7 +674,7 @@ mod tests {
         let tex = ImageTextures::default();
         let img = Arc::new(Rgba::filled(4, 4, [1, 2, 3, 255]));
         let a = tex.get(&ctx, &img);
-        let b = tex.get(&ctx, &img.clone());
+        let b = tex.get(&ctx, &img);
         assert_eq!(a.id(), b.id());
         assert_eq!(tex.len(), 1);
         // Another image with the same pixels has its own entry (nothing is hashed).

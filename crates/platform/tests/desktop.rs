@@ -32,7 +32,9 @@ fn wide(s: &str) -> Vec<u16> {
 fn non_black_fraction(img: &Rgba) -> f64 {
     let n = img
         .data
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|p| p[0] != 0 || p[1] != 0 || p[2] != 0)
         .count();
     n as f64 / (img.width as f64 * img.height as f64)
@@ -94,7 +96,9 @@ fn freeze_all_is_non_black_and_correct_size() {
         assert!(
             f.image
                 .data
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .step_by(997)
                 .all(|p| p[3] == 255)
         );
@@ -175,7 +179,7 @@ fn capture_a_window() {
                         && (img.height as i32 - w.rect.h).abs() <= 2,
                     "size should match the DWM frame"
                 );
-                assert!(img.data.chunks_exact(4).any(|p| p[3] != 0));
+                assert!(img.data.as_chunks::<4>().0.iter().any(|p| p[3] != 0));
                 ok += 1;
             }
             Err(e) => println!("window '{}' not capturable: {e}", w.title),
@@ -278,7 +282,13 @@ fn render_text(text: &str, height: i32) -> Rgba {
         let _ = TextOutW(dc, 20, height / 2, &t);
         let src = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
         let mut img = Rgba::new(w as u32, h as u32);
-        for (d, s) in img.data.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+        for (d, s) in img
+            .data
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(src.as_chunks::<4>().0)
+        {
             d.copy_from_slice(&[s[2], s[1], s[0], 255]);
         }
         SelectObject(dc, oldf);
@@ -505,7 +515,7 @@ fn draw_cursor_marks_the_image() {
         img, before,
         "cursor should be drawn near the middle of the image"
     );
-    assert!(img.data.chunks_exact(4).all(|p| p[3] == 255));
+    assert!(img.data.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
 }
 
 #[test]

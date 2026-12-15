@@ -125,7 +125,7 @@ fn columns_of(rows: &[Vec<Cell>], text_h: i32) -> Vec<(i32, i32)> {
     let width = (hi - lo).max(1) as usize;
     let mut cover = vec![0u32; width];
     for r in &multi {
-        for c in r.iter() {
+        for c in *r {
             for v in &mut cover[(c.x0 - lo) as usize..((c.x1 - lo) as usize).min(width)] {
                 *v += 1;
             }
@@ -231,7 +231,7 @@ mod tests {
         let mut out = Vec::new();
         for (ri, cells) in rows.iter().enumerate() {
             let y = 10 + ri as i32 * (row_h + 10) + y_jitter.get(ri).copied().unwrap_or(0);
-            for (x, text) in cells.iter() {
+            for (x, text) in *cells {
                 let total: i32 = text
                     .split(' ')
                     .map(|w| w.chars().count() as i32 * 8)

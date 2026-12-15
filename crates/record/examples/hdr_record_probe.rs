@@ -19,7 +19,7 @@ fn main() -> anyhow::Result<()> {
     let out = std::env::temp_dir().join(format!("stinkshot-hdr-probe-{}.mp4", std::process::id()));
     let rec = Recorder::start(RecordOptions {
         region,
-        output: out.clone(),
+        output: out,
         fps: 30,
         bitrate_kbps: 20000,
         system_audio: false,
@@ -47,7 +47,7 @@ fn main() -> anyhow::Result<()> {
         );
         let c = f.crop(r);
         let mut s = [0f64; 3];
-        for p in c.data.chunks_exact(4) {
+        for p in c.data.as_chunks::<4>().0 {
             for k in 0..3 {
                 s[k] += p[k] as f64;
             }

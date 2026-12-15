@@ -516,6 +516,95 @@ fn history_delete_asks_first() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Adds a small looping three-frame GIF to `h` and returns its id.
+fn add_gif(h: &stinkshot_history::History, dir: &Path) -> stinkshot_history::ItemId {
+    let path = dir.join("loop.gif");
+    let (w, ht) = (32u16, 20u16);
+    let mut file = std::fs::File::create(&path).unwrap();
+    let mut enc = gif::Encoder::new(&mut file, w, ht, &[]).unwrap();
+    enc.set_repeat(gif::Repeat::Infinite).unwrap();
+    for i in 0..3u8 {
+        let mut px = [i * 80, 120, 200, 255].repeat(w as usize * ht as usize);
+        let mut frame = gif::Frame::from_rgba_speed(w, ht, &mut px, 10);
+        frame.delay = 10;
+        enc.write_frame(&frame).unwrap();
+    }
+    drop(enc);
+    h.add(stinkshot_history::NewItem {
+        path,
+        kind: Some(stinkshot_history::ItemKind::Gif),
+        width: w as u32,
+        height: ht as u32,
+        app: "stinkshot".into(),
+        window_title: "loop.gif".into(),
+        mode: "recording".into(),
+    })
+    .unwrap()
+}
+
+/// Play on a GIF opens History's own player, not the default app: Space pauses, Esc closes
+/// the player (History stays), and Open in Default App hands the file over.
+#[test]
+fn history_plays_gifs_in_the_window() {
+    use crate::state::Command;
+    use egui::accesskit::Role;
+    let dir = scratch("history-play");
+    let sh = shared(&dir);
+    let id = add_gif(&sh.history, &dir);
+    let s = crate::history_ui::HistoryWindow::new(&sh);
+    let mut h = harness(sh, Box::new(s), (1280.0, 820.0));
+    settle(&mut h);
+    let opened = |h: &Harness<'_, Rig>| {
+        h.state()
+            .shared
+            .outbox
+            .iter()
+            .filter(|c| matches!(c, Command::OpenItem(x) if *x == id))
+            .count()
+    };
+    h.get_by_label_contains("loop.gif, ").click();
+    settle(&mut h);
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+    assert_eq!(opened(&h), 0, "Play went to the default app");
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Pause").is_some(),
+        "the player did not open playing"
+    );
+    h.key_press(egui::Key::Space);
+    settle(&mut h);
+    // (The action bar has a Play button for the selected card too.)
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Pause").is_none(),
+        "Space did not pause"
+    );
+    let mut missing = Vec::new();
+    unnamed(&h, "Player", &mut missing);
+    assert!(missing.is_empty(), "unnamed:\n{}", missing.join("\n"));
+    h.key_press(egui::Key::Escape);
+    settle(&mut h);
+    assert!(
+        !h.state().closed,
+        "Esc closed History instead of the player"
+    );
+    assert!(
+        h.query_by_label("Open in Default App").is_none(),
+        "Esc left the player open"
+    );
+    // Enter on the same card plays it again; the player can hand it to the default app.
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+    h.get_by_label("Open in Default App").click();
+    settle(&mut h);
+    assert_eq!(opened(&h), 1, "Open in Default App did not open the file");
+    assert!(
+        h.query_by_label("Open in Default App").is_none(),
+        "the player stayed open"
+    );
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Text typed in File Name Pattern is kept when a click on another page takes the focus.
 #[test]
 fn settings_text_commits_when_leaving_the_page() {
@@ -812,6 +901,16 @@ fn history_multi_select_stars_and_deletes_together() {
         .filter(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
         .count();
     assert_eq!(selected, total, "not every card reads as selected");
+
+    // Copy Files hands every selected capture to the shell in one command.
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Copy Files")
+        .click();
+    settle(&mut h);
+    let copied = h.state().shared.outbox.iter().find_map(|c| match c {
+        crate::state::Command::CopyItemFiles(ids) => Some(ids.len()),
+        _ => None,
+    });
+    assert_eq!(copied, Some(total), "Copy Files did not take every capture");
 
     // Esc drops back to one capture.
     h.key_press(egui::Key::Escape);

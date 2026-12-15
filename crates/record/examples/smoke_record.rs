@@ -226,7 +226,7 @@ mod example {
             );
             let c = f.crop(r);
             let mut s = [0f64; 3];
-            for p in c.data.chunks_exact(4) {
+            for p in c.data.as_chunks::<4>().0 {
                 for k in 0..3 {
                     s[k] += p[k] as f64;
                 }

@@ -388,7 +388,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("cap.png");
         let mut img = stinkshot_core::Rgba::new(120, 80);
-        for (i, p) in img.data.chunks_exact_mut(4).enumerate() {
+        for (i, p) in img.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             p.copy_from_slice(&[(i % 120) as u8, (i / 120) as u8, 40, 255]);
         }
         std::fs::write(&path, img.to_png().unwrap()).unwrap();

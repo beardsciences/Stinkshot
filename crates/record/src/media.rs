@@ -27,7 +27,7 @@ pub fn probe(input: &Path) -> Result<MediaInfo> {
 }
 
 pub fn bgra_to_rgba(mut v: Vec<u8>) -> Vec<u8> {
-    for p in v.chunks_exact_mut(4) {
+    for p in v.as_chunks_mut::<4>().0 {
         p.swap(0, 2);
     }
     v

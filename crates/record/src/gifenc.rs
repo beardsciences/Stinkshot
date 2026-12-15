@@ -182,7 +182,7 @@ pub fn to_gif(
             let (gwu, ghu) = (gw as usize, gh as usize);
 
             let frame = if reference.is_empty() {
-                reference = cur.clone();
+                reference.clone_from(&cur);
                 Some(make_frame(
                     &cur,
                     gwu,
@@ -378,7 +378,7 @@ mod tests {
     fn make_frame_marks_unchanged_pixels_transparent() {
         let (w, h) = (8usize, 8usize);
         let mut reference = vec![0u8; w * h * 4];
-        for p in reference.chunks_exact_mut(4) {
+        for p in reference.as_chunks_mut::<4>().0 {
             p.copy_from_slice(&[10, 20, 30, 255]);
         }
         let mut cur = reference.clone();
@@ -412,7 +412,7 @@ mod tests {
     fn first_frame_is_opaque_and_full() {
         let (w, h) = (6usize, 4usize);
         let mut cur = vec![0u8; w * h * 4];
-        for (i, p) in cur.chunks_exact_mut(4).enumerate() {
+        for (i, p) in cur.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             p.copy_from_slice(&[(i * 10) as u8, 50, 200, 255]);
         }
         let f = make_frame(&cur, w, (0, 0, w, h), None, 80, 5).unwrap();

@@ -97,6 +97,9 @@ impl Overlay {
             if let Some(a) = self.pending_finish.take() {
                 self.finish(ctx, shared, a);
             }
+            if let Some(p) = self.pending_region_to.take() {
+                self.region_to(p, shared);
+            }
         }
         if self.closed {
             return SurfaceStatus::Close;
@@ -1416,6 +1419,9 @@ impl Overlay {
                     .then_some(self.options.highlight_box),
             };
             let lifted = self.grip_drag.is_some();
+            let region_tips = self
+                .region_actions()
+                .then(|| ui::region_action_tips(&shared.config.hotkeys));
             let lay = ui::tool_bar(ctx, Pos2::new(tx * k, ty * k), &info, pal, lifted, actions);
             let act_rect = ui::action_bar(
                 ctx,
@@ -1430,14 +1436,11 @@ impl Overlay {
                     beautify_on: self.beautify.enabled,
                     edit_window: (!self.windowed).then(|| self.enter_opens_window()),
                     editing: self.editing_item(),
-                    more: self.region_actions(),
-                    more_open: self.popup == Some(Popup::More),
+                    region_actions: region_tips.as_ref().map(|(r, s)| (r.as_str(), s.as_str())),
                 },
                 lifted,
                 actions,
             );
-            self.more_btn = act_rect.more_btn;
-            let act_rect = act_rect.rect;
             self.bar_sizes = (lay.rect.size(), act_rect.size());
             self.color_btn = lay.color_btn;
             self.width_btn = lay.width_btn;
@@ -1539,7 +1542,6 @@ impl Overlay {
                 Some(Popup::Width) => {
                     ui::width_popup(ctx, self.width_btn, screen, width, pal, accent, actions)
                 }
-                Some(Popup::More) => ui::more_popup(ctx, self.more_btn, screen, pal, actions),
                 None => {}
             }
 

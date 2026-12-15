@@ -50,7 +50,7 @@ pub(crate) const TILE_TARGET: u32 = 3000;
 /// Composite onto white and convert to opaque BGRA.
 pub(crate) fn to_opaque_bgra(img: &Rgba) -> Vec<u8> {
     let mut out = Vec::with_capacity(img.data.len());
-    for p in img.data.chunks_exact(4) {
+    for p in img.data.as_chunks::<4>().0 {
         let a = p[3] as u32;
         let f = |c: u8| -> u8 { ((c as u32 * a + 255 * (255 - a) + 127) / 255) as u8 };
         out.extend_from_slice(&[f(p[2]), f(p[1]), f(p[0]), 255]);

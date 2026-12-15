@@ -720,6 +720,18 @@ pub mod widgets {
 
     /// 34x34 icon button for toolbars; `selected` paints the accent-soft background.
     pub fn icon_button(ui: &mut Ui, icon: super::Icon, tooltip: &str, selected: bool) -> Response {
+        icon_button_tinted(ui, icon, tooltip, selected, None)
+    }
+
+    /// `icon_button` whose glyph takes `tint` while it is enabled and not selected (the red
+    /// record dot).
+    pub fn icon_button_tinted(
+        ui: &mut Ui,
+        icon: super::Icon,
+        tooltip: &str,
+        selected: bool,
+        tint: Option<Color32>,
+    ) -> Response {
         let (dark, accent) = current(ui.ctx());
         let p = palette(dark);
         let (rect, resp) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
@@ -756,7 +768,7 @@ pub mod widgets {
             } else if selected {
                 accent_fg(accent, dark)
             } else {
-                p.text
+                tint.unwrap_or(p.text)
             };
             // Pressed glyphs shrink a hair, like Fluent's pressed state.
             let side = if pressed { 17.0 } else { 18.0 };
@@ -1126,6 +1138,8 @@ pub enum Icon {
     Play,
     Mic,
     Speaker,
+    /// Sound off: the speaker with a cross.
+    SpeakerOff,
     Webcam,
     Clicks,
     Search,
@@ -1150,8 +1164,6 @@ pub enum Icon {
     OpenWindow,
     /// Select Text tool: an I-beam over highlighted text lines.
     SelectText,
-    /// More actions (three dots).
-    More,
     /// Scrolling capture: two chevrons down.
     Scroll,
     /// Record: a ring with a dot.
@@ -1245,6 +1257,7 @@ mod icons {
                 Path("M5 11a7 7 0 0014 0M12 18v3"),
             ],
             Icon::Speaker => &[Path("M4 9h4l5-4v14l-5-4H4z M17 9a4 4 0 010 6")],
+            Icon::SpeakerOff => &[Path("M4 9h4l5-4v14l-5-4H4z M16 9.5l5 5M21 9.5l-5 5")],
             Icon::Webcam => &[Rect(3.0, 7.0, 13.0, 10.0, 2.0), Path("M16 11l5-3v8l-5-3z")],
             Icon::Clicks => &[Circle(12.0, 12.0, 3.0), Circle(12.0, 12.0, 8.0)],
             Icon::Search => &[Circle(11.0, 11.0, 6.0), Path("M16 16l4 4")],
@@ -1308,11 +1321,6 @@ mod icons {
                 Rect(6.0, 7.0, 12.0, 10.0, 1.5),
                 Path("M7.5 15.5l3-3 2.5 2.5 1.5-1.5 2 2"),
                 Circle(14.5, 10.0, 0.9),
-            ],
-            Icon::More => &[
-                FillRect(4.5, 10.5, 3.0, 3.0, 1.5),
-                FillRect(10.5, 10.5, 3.0, 3.0, 1.5),
-                FillRect(16.5, 10.5, 3.0, 3.0, 1.5),
             ],
             Icon::Scroll => &[Path("M6 5l6 6 6-6M6 13l6 6 6-6")],
             Icon::Record => &[Circle(12.0, 12.0, 8.0), FillRect(8.5, 8.5, 7.0, 7.0, 3.5)],

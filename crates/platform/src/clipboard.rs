@@ -131,7 +131,12 @@ fn bgra_bottom_up(img: &Rgba) -> Vec<u8> {
     for y in 0..h {
         let src = &img.data[y * w * 4..(y + 1) * w * 4];
         let dst = &mut out[(h - 1 - y) * w * 4..(h - y) * w * 4];
-        for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+        for (d, s) in dst
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(src.as_chunks::<4>().0)
+        {
             d[0] = s[2];
             d[1] = s[1];
             d[2] = s[0];
@@ -178,7 +183,7 @@ pub(crate) fn build_dibv5(img: &Rgba) -> Vec<u8> {
 /// format has no reliable alpha, and transparent black would otherwise show up as a black box).
 pub(crate) fn build_dib(img: &Rgba) -> Vec<u8> {
     let mut pixels = bgra_bottom_up(img);
-    for p in pixels.chunks_exact_mut(4) {
+    for p in pixels.as_chunks_mut::<4>().0 {
         let a = p[3] as u32;
         if a != 255 {
             for c in &mut p[..3] {
@@ -312,32 +317,50 @@ pub fn set_text(text: &str) -> anyhow::Result<()> {
     replace_contents(vec![(CF_UNICODETEXT.0 as u32, bytes)])
 }
 
-/// DROPFILES payload for CF_HDROP (wide paths, double-NUL terminated).
-pub(crate) fn build_hdrop(path: &std::path::Path) -> Vec<u8> {
+/// DROPFILES payload for CF_HDROP (wide paths, each NUL terminated, then one more NUL).
+pub(crate) fn build_hdrop<P: AsRef<std::path::Path>>(paths: &[P]) -> Vec<u8> {
     let mut out = Vec::new();
     le(&mut out, 20); // pFiles: offset of the list
     le_i(&mut out, 0); // pt.x
     le_i(&mut out, 0); // pt.y
     le(&mut out, 0); // fNC
     le(&mut out, 1); // fWide
-    for c in wide_os(path.as_os_str()) {
-        out.extend_from_slice(&c.to_le_bytes());
+    for path in paths {
+        // `wide_os` ends each path with its NUL.
+        for c in wide_os(path.as_ref().as_os_str()) {
+            out.extend_from_slice(&c.to_le_bytes());
+        }
     }
     out.extend_from_slice(&0u16.to_le_bytes()); // list terminator
     out
 }
 
-/// Also used by "copy file" from history: CF_HDROP with the path, plus the image formats.
-pub fn set_file_and_image(path: &std::path::Path, img: Option<&Rgba>) -> anyhow::Result<()> {
-    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    let mut all = vec![
+/// The file-list formats: CF_HDROP, and DROPEFFECT_COPY so paste in Explorer copies rather
+/// than moves.
+fn file_payloads<P: AsRef<std::path::Path>>(paths: &[P]) -> Vec<(u32, Vec<u8>)> {
+    let abs: Vec<std::path::PathBuf> = paths
+        .iter()
+        .map(|p| std::path::absolute(p).unwrap_or_else(|_| p.as_ref().to_path_buf()))
+        .collect();
+    vec![
         (CF_HDROP.0 as u32, build_hdrop(&abs)),
-        // DROPEFFECT_COPY, so paste in Explorer copies rather than moves.
         (
             name_format("Preferred DropEffect"),
             1u32.to_le_bytes().to_vec(),
         ),
-    ];
+    ]
+}
+
+/// Several files at once (History's multi-selection): pastes as files in Explorer, chats
+/// and mail.
+pub fn set_files(paths: &[std::path::PathBuf]) -> anyhow::Result<()> {
+    anyhow::ensure!(!paths.is_empty(), "no files to copy");
+    replace_contents(file_payloads(paths))
+}
+
+/// Also used by "copy file" from history: CF_HDROP with the path, plus the image formats.
+pub fn set_file_and_image(path: &std::path::Path, img: Option<&Rgba>) -> anyhow::Result<()> {
+    let mut all = file_payloads(&[path]);
     if let Some(img) = img {
         all.extend(image_payloads(img, None)?);
     }
@@ -369,7 +392,9 @@ pub fn get_text() -> Option<String> {
     }
     let bytes = read_global(CF_UNICODETEXT.0 as u32)?;
     let w: Vec<u16> = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|b| u16::from_le_bytes([b[0], b[1]]))
         .collect();
     Some(crate::util::from_wide(&w))
@@ -445,7 +470,7 @@ fn dib_to_rgba(dib: &[u8]) -> Option<Rgba> {
         }
     }
     if !any_alpha {
-        for p in out.chunks_exact_mut(4) {
+        for p in out.as_chunks_mut::<4>().0 {
             p[3] = 255;
         }
     }
@@ -567,10 +592,31 @@ mod tests {
 
     #[test]
     fn hdrop_layout() {
-        let d = build_hdrop(std::path::Path::new("C:\\a.png"));
+        let d = build_hdrop(&[std::path::Path::new("C:\\a.png")]);
         assert_eq!(&d[0..4], &20u32.to_le_bytes());
         assert_eq!(&d[16..20], &1u32.to_le_bytes());
         assert_eq!(d.len(), 20 + ("C:\\a.png".len() + 2) * 2);
         assert_eq!(&d[d.len() - 4..], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn hdrop_lists_several_files() {
+        let paths = [
+            std::path::Path::new("C:\\a.png"),
+            std::path::Path::new("C:\\b.mp4"),
+        ];
+        let d = build_hdrop(&paths);
+        let list: Vec<u16> = d[20..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        // Each path ends in one NUL; the list ends in one more.
+        let names: Vec<String> = list
+            .split(|&c| c == 0)
+            .map(String::from_utf16_lossy)
+            .collect();
+        assert_eq!(names, ["C:\\a.png", "C:\\b.mp4", "", ""]);
     }
 }

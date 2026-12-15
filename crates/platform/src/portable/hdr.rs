@@ -261,7 +261,12 @@ impl ScrgbToSrgb {
     pub fn convert_rows(&self, src: &[u8], pitch: usize, w: usize, dst: &mut [u8], bgra: bool) {
         for (y, drow) in dst.chunks_exact_mut(w * 4).enumerate() {
             let srow = &src[y * pitch..][..w * 8];
-            for (d, s) in drow.chunks_exact_mut(4).zip(srow.chunks_exact(8)) {
+            for (d, s) in drow
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(srow.as_chunks::<8>().0)
+            {
                 let r = u16::from_le_bytes([s[0], s[1]]);
                 let g = u16::from_le_bytes([s[2], s[3]]);
                 let b = u16::from_le_bytes([s[4], s[5]]);

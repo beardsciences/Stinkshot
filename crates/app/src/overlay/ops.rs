@@ -707,7 +707,7 @@ impl Overlay {
         }
     }
 
-    /// The More menu's region actions apply: the screen overlay with one region. Several
+    /// Record This Area and Scroll Capture This Area apply: the screen overlay with one region. Several
     /// regions combine into a picture laid out off screen, which cannot be recorded or
     /// scrolled.
     pub(super) fn region_actions(&self) -> bool {
@@ -717,7 +717,7 @@ impl Overlay {
             && self.extra_regions.is_empty()
     }
 
-    /// More menu: hand the selected region to scrolling capture or recording, as if it had
+    /// Action bar: hand the selected region to scrolling capture or recording, as if it had
     /// been picked in that mode. Annotations are not part of either.
     pub(super) fn region_to(&mut self, purpose: RegionPurpose, shared: &mut Shared) {
         self.popup = None;

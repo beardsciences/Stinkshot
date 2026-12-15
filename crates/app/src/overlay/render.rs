@@ -336,7 +336,9 @@ fn color_image(src: &Rgba, r: PxRect) -> ColorImage {
     for y in r.y as usize..(r.y + r.h) as usize {
         let row = &src.data[y * stride + r.x as usize * 4..y * stride + (r.x + r.w) as usize * 4];
         px.extend(
-            row.chunks_exact(4)
+            row.as_chunks::<4>()
+                .0
+                .iter()
                 .map(|p| Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3])),
         );
     }
@@ -655,7 +657,9 @@ mod tests {
                     let row = &img.data
                         [y * stride + r.x as usize * 4..y * stride + (r.x + r.w) as usize * 4];
                     pixels.extend(
-                        row.chunks_exact(4)
+                        row.as_chunks::<4>()
+                            .0
+                            .iter()
                             .map(|p| Color32::from_rgb(p[0], p[1], p[2])),
                     );
                 }
@@ -734,7 +738,7 @@ mod tests {
         let fonts = Fonts::load_system().unwrap();
         let (w, h) = (3840u32, 2160u32);
         let mut base = Rgba::new(w, h);
-        for (i, p) in base.data.chunks_exact_mut(4).enumerate() {
+        for (i, p) in base.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let (x, y) = ((i % w as usize) as u8, (i / w as usize) as u8);
             p.copy_from_slice(&[x, y, x ^ y, 255]);
         }

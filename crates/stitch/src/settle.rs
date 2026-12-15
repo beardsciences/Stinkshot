@@ -46,7 +46,13 @@ pub fn diff(a: &Rgba, b: &Rgba, tol: u8) -> Option<Change> {
         if ra == rb {
             continue;
         }
-        for (x, (pa, pb)) in ra.chunks_exact(4).zip(rb.chunks_exact(4)).enumerate() {
+        for (x, (pa, pb)) in ra
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(rb.as_chunks::<4>().0)
+            .enumerate()
+        {
             let far = (0..3).any(|i| (i16::from(pa[i]) - i16::from(pb[i])).abs() > tol);
             if far {
                 c.pixels += 1;
@@ -76,7 +82,7 @@ fn rgb(px: &[u8]) -> [u8; 3] {
 /// Color runs of an RGBA row (a run restarts when a pixel is more than `tol` from the
 /// run's first pixel), counted up to `cap`.
 pub fn row_runs(row: &[u8], tol: i16, cap: usize) -> usize {
-    let mut px = row.chunks_exact(4);
+    let mut px = row.as_chunks::<4>().0.iter();
     let Some(first) = px.next() else { return 0 };
     let mut cur = rgb(first);
     let mut runs = 1;
@@ -96,7 +102,7 @@ pub fn row_runs(row: &[u8], tol: i16, cap: usize) -> usize {
 /// Most common color of a row (5 bits per channel).
 pub fn dominant_color(row: &[u8]) -> [u8; 3] {
     let mut counts: Vec<(u16, u32)> = Vec::new();
-    for p in row.chunks_exact(4) {
+    for p in row.as_chunks::<4>().0 {
         let k = (u16::from(p[0] >> 3) << 10) | (u16::from(p[1] >> 3) << 5) | u16::from(p[2] >> 3);
         if let Some((_, n)) = counts.iter_mut().find(|(c, _)| *c == k) {
             *n += 1;
@@ -116,7 +122,7 @@ pub fn dominant_color(row: &[u8]) -> [u8; 3] {
 fn long_runs(row: &[u8], max_runs: usize) -> Option<Vec<([u8; 3], usize)>> {
     let n = row.len() / 4;
     let mut runs: Vec<([u8; 3], usize)> = Vec::new();
-    for p in row.chunks_exact(4) {
+    for p in row.as_chunks::<4>().0 {
         let c = rgb(p);
         match runs.last_mut() {
             Some((rc, len)) if near(c, *rc, RUN_TOL) => *len += 1,

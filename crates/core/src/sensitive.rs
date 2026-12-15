@@ -553,7 +553,7 @@ fn numbers(s: &str) -> Vec<(SensitiveKind, Range<usize>)> {
     for run in digit_runs(s) {
         let mut chunks: Vec<Range<usize>> = Vec::new();
         let mut at = run.start;
-        for part in s[run.clone()].split(' ') {
+        for part in s[run].split(' ') {
             if !part.is_empty() {
                 chunks.push(at..at + part.len());
             }

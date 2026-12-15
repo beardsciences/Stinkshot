@@ -9,6 +9,7 @@ use windows::core::{GUID, HSTRING, Interface};
 
 use crate::mf::{MfSession, pack, unpack};
 pub use crate::portable::mfread::*;
+use crate::yuv::YuvMatrix;
 
 /// Implemented on this OS (the stand-ins say false).
 pub const SUPPORTED: bool = true;
@@ -152,7 +153,7 @@ pub fn sample_to_bgra(sample: &IMFSample, w: usize, h: usize) -> Result<Vec<u8>>
             std::ptr::copy_nonoverlapping(p, out.as_mut_ptr(), w * h * 4);
             buf.Unlock().context("buffer Unlock")?;
         }
-        for px in out.chunks_exact_mut(4) {
+        for px in out.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
         Ok(out)
@@ -233,6 +234,8 @@ pub struct Reader {
     pub duration_hns: i64,
     pub has_audio: bool,
     pub has_video: bool,
+    /// How the stream's YUV maps to RGB (what it says, else BT.709 limited).
+    pub yuv: YuvMatrix,
     /// Size of the decoded buffers. Decoders pad to whole macroblocks (566 wide becomes 576)
     /// and announce it mid-stream; `width`/`height` stay the picture size and frames are
     /// cropped back to it.
@@ -272,6 +275,7 @@ impl Reader {
             let has_video = native_video.is_some();
             let has_audio = reader.GetNativeMediaType(AUDIO, 0).is_ok();
             let (mut width, mut height, mut fps) = (0, 0, 0.0f32);
+            let mut yuv = YuvMatrix::assumed();
             if let Some(nt) = &native_video {
                 let (w, h) = unpack(nt.GetUINT64(&MF_MT_FRAME_SIZE).unwrap_or(0));
                 width = w;
@@ -279,6 +283,14 @@ impl Reader {
                 let (n, d) = unpack(nt.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or(0));
                 if d != 0 {
                     fps = n as f32 / d as f32;
+                }
+                match nt.GetUINT32(&MF_MT_YUV_MATRIX).map(|m| m as i32) {
+                    Ok(m) if m == MFVideoTransferMatrix_BT709.0 => yuv.bt709 = true,
+                    Ok(m) if m == MFVideoTransferMatrix_BT601.0 => yuv.bt709 = false,
+                    _ => {}
+                }
+                if let Ok(r) = nt.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE) {
+                    yuv.full_range = r as i32 == MFNominalRange_0_255.0;
                 }
             }
 
@@ -329,6 +341,7 @@ impl Reader {
                 duration_hns,
                 has_audio,
                 has_video,
+                yuv,
                 _session: session,
             })
         }

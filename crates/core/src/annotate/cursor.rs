@@ -147,9 +147,11 @@ pub fn cursor_from_renders(black: &[u8], white: &[u8], w: u32, h: u32) -> Rgba {
     let mut invert = vec![false; n];
     for (i, ((o, b), wh)) in out
         .data
-        .chunks_exact_mut(4)
-        .zip(black.chunks_exact(4))
-        .zip(white.chunks_exact(4))
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(black.as_chunks::<4>().0)
+        .zip(white.as_chunks::<4>().0)
         .enumerate()
     {
         let diff: i32 = (0..3).map(|c| wh[c] as i32 - b[c] as i32).sum::<i32>() / 3;

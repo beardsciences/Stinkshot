@@ -85,6 +85,7 @@ pub fn get(key: &str) -> Option<&'static str> {
             "It is starred. The file moves to the Recycle Bin. Enter deletes, Esc keeps it."
         }
         "history.multi.count" => "{n} Selected",
+        "history.multi.copy" => "Copy Files",
         "history.multi.star" => "Star All",
         "history.multi.unstar" => "Remove Stars",
         "history.multi.delete.title" => "Delete {n} Captures?",
@@ -102,6 +103,15 @@ pub fn get(key: &str) -> Option<&'static str> {
         "history.mode.scrolling" => "Scrolling",
         "history.mode.recording" => "Recording",
         "history.mode.text" => "Selected Text",
+        "history.player.pause" => "Pause",
+        "history.player.mute" => "Mute",
+        "history.player.unmute" => "Unmute",
+        "history.player.seek" => "Position",
+        "history.player.time" => "{pos} of {dur}",
+        "history.player.open_default" => "Open in Default App",
+        "history.player.close" => "Close",
+        "history.player.failed" => "Can't Play This File",
+        "history.player.failed.body" => "Open it in the default app instead.",
         _ => return None,
     })
 }
@@ -186,6 +196,7 @@ pub const KEYS: &[&str] = &[
     "history.delete.body",
     "history.delete.body_starred",
     "history.multi.count",
+    "history.multi.copy",
     "history.multi.star",
     "history.multi.unstar",
     "history.multi.delete.title",
@@ -199,4 +210,13 @@ pub const KEYS: &[&str] = &[
     "history.mode.scrolling",
     "history.mode.recording",
     "history.mode.text",
+    "history.player.pause",
+    "history.player.mute",
+    "history.player.unmute",
+    "history.player.seek",
+    "history.player.time",
+    "history.player.open_default",
+    "history.player.close",
+    "history.player.failed",
+    "history.player.failed.body",
 ];

@@ -304,7 +304,8 @@ fn scenes() -> Vec<(&'static str, Vec2, Scene)> {
         ),
         ("hints_faded", Vec2::new(1300.0, 60.0), modes_scene(3)),
         (
-            // The action bar's More menu, the Finishing pill, and both no-OCR panels.
+            // The action bar with Record and Scroll Capture This Area, the Finishing pill,
+            // and both no-OCR panels. (Named "more" from when those two sat in a menu.)
             "more",
             Vec2::new(1100.0, 300.0),
             Box::new(move |ctx| {
@@ -312,11 +313,13 @@ fn scenes() -> Vec<(&'static str, Vec2, Scene)> {
                     ocr: false,
                     add_regions: Some(false),
                     edit_window: Some(false),
-                    more: true,
-                    more_open: true,
+                    region_actions: Some((
+                        "Record This Area (Ctrl+Alt+R)",
+                        "Scroll Capture This Area",
+                    )),
                     ..Default::default()
                 };
-                let lay = ui::action_bar(
+                ui::action_bar(
                     ctx,
                     Pos2::new(16.0, 16.0),
                     pal(),
@@ -324,8 +327,6 @@ fn scenes() -> Vec<(&'static str, Vec2, Scene)> {
                     false,
                     &mut Vec::new(),
                 );
-                let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 300.0));
-                ui::more_popup(ctx, lay.more_btn, screen, pal(), &mut Vec::new());
                 ui::busy_pill(ctx, Pos2::new(160.0, 220.0), pal());
                 let view = PanelView::NoOcr;
                 super::smart_redact::panel(

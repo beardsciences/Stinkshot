@@ -1177,7 +1177,7 @@ mod tests {
         // The other program quits and frees one key.
         reg.held.borrow_mut().retain(|id| *id != ida);
         let (done, changed) = retry_pending(&reg, &mut list);
-        assert_eq!(done, vec![a.binding.clone()]);
+        assert_eq!(done, vec![a.binding]);
         assert!(!changed);
         assert_eq!(list, vec![b.clone()]);
 

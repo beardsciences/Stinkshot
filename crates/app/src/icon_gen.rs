@@ -193,7 +193,7 @@ fn recolor(img: &mut [u8], accent: [u8; 3]) {
     let (h1, s1, _) = hsl(accent.map(|c| c as f32 / 255.0));
     let dh = h1 - h0;
     let ks = if s0 > 0.0 { s1 / s0 } else { 1.0 };
-    for p in img.chunks_exact_mut(4) {
+    for p in img.as_chunks_mut::<4>().0 {
         if p[3] == 0 {
             continue;
         }

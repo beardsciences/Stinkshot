@@ -69,7 +69,7 @@ impl Rgba {
     }
     pub fn filled(width: u32, height: u32, rgba: [u8; 4]) -> Self {
         let mut img = Self::new(width, height);
-        for px in img.data.chunks_exact_mut(4) {
+        for px in img.data.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&rgba);
         }
         img
@@ -159,10 +159,10 @@ impl Rgba {
                 // quarter less to filter and deflate, and the file is about 10 % smaller
                 // (measured Nov 8 2026, docs/notes/core.md). The app re-compresses saved
                 // files further in the background (`png_opt`).
-                if self.data.chunks_exact(4).all(|p| p[3] == 255) {
+                if self.data.as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
                     let mut rgb =
                         Vec::with_capacity(self.width as usize * self.height as usize * 3);
-                    for p in self.data.chunks_exact(4) {
+                    for p in self.data.as_chunks::<4>().0 {
                         rgb.extend_from_slice(&p[..3]);
                     }
                     enc.write_image(&rgb, self.width, self.height, ExtendedColorType::Rgb8)
@@ -180,7 +180,7 @@ impl Rgba {
             ImageFormat::Jpeg => {
                 // JPEG has no alpha: composite over white.
                 let mut rgb = Vec::with_capacity(self.width as usize * self.height as usize * 3);
-                for px in self.data.chunks_exact(4) {
+                for px in self.data.as_chunks::<4>().0 {
                     let a = px[3] as u32;
                     for &c in &px[..3] {
                         rgb.push(((c as u32 * a + 255 * (255 - a) + 127) / 255) as u8);
@@ -243,7 +243,7 @@ impl Rgba {
         let nw = ((self.width as f64 * scale).round() as u32).clamp(1, max_w);
         let nh = ((self.height as f64 * scale).round() as u32).clamp(1, max_h);
         // Resample premultiplied so transparent pixels do not bleed their color.
-        let has_alpha = self.data.chunks_exact(4).any(|p| p[3] != 255);
+        let has_alpha = self.data.as_chunks::<4>().0.iter().any(|p| p[3] != 255);
         // Lanczos over a whole screenshot is slow (75 ms for 3840x2160, 144 ms for
         // 6400x2160, measured Nov 7 2026), so a big reduction first averages k x k blocks,
         // keeping at least twice the target size for the Lanczos pass.
@@ -259,7 +259,7 @@ impl Rgba {
         } else {
             let mut data = self.data.clone();
             if has_alpha {
-                for p in data.chunks_exact_mut(4) {
+                for p in data.as_chunks_mut::<4>().0 {
                     let a = p[3] as u32;
                     for c in &mut p[..3] {
                         *c = ((*c as u32 * a + 127) / 255) as u8;
@@ -274,7 +274,7 @@ impl Rgba {
         let out = ::image::imageops::resize(&buf, nw, nh, ::image::imageops::FilterType::Lanczos3);
         let mut data = out.into_raw();
         if has_alpha {
-            for p in data.chunks_exact_mut(4) {
+            for p in data.as_chunks_mut::<4>().0 {
                 let a = p[3] as u32;
                 match a {
                     0 => p[..3].fill(0),
@@ -315,7 +315,7 @@ fn box_reduce(data: &[u8], w: usize, h: usize, k: usize, premultiply: bool) -> (
         let nrows = rows.len() as u32;
         for y in rows {
             let row = &data[y * w * 4..(y + 1) * w * 4];
-            for (x, p) in row.chunks_exact(4).enumerate() {
+            for (x, p) in row.as_chunks::<4>().0.iter().enumerate() {
                 let s = &mut sums[(x / k) * 4..][..4];
                 if premultiply {
                     let a = p[3] as u32;

@@ -1189,6 +1189,29 @@ pub fn copy_item_image(env: &Env, id: ItemId) {
     });
 }
 
+/// Several history items at once: their files go to the clipboard as a file list. Items
+/// deleted in the meantime are left out.
+pub fn copy_item_files(env: &Env, ids: Vec<ItemId>) {
+    job(env, "copy-files", move |env| {
+        let run = || -> anyhow::Result<usize> {
+            let mut paths = Vec::with_capacity(ids.len());
+            for id in ids {
+                if let Some(meta) = env.history.get(id)?
+                    && meta.path.exists()
+                {
+                    paths.push(meta.path);
+                }
+            }
+            clipboard::set_files(&paths).context(CLIPBOARD_MARK)?;
+            Ok(paths.len())
+        };
+        match run() {
+            Ok(n) => env.notify(&tr!("shell.item.files_copied", n = n), "", false),
+            Err(e) => env.notify(tr!("shell.pin.copy_failed"), item_copy_error(&e), true),
+        }
+    });
+}
+
 pub fn copy_item_text(env: &Env, id: ItemId) {
     job(env, "copy-text", move |env| {
         let run = || -> anyhow::Result<Option<String>> {
@@ -1741,7 +1764,7 @@ mod tests {
         // A marker left by a run that was killed mid-retry is acted on at the next launch.
         std::fs::write(&held, b"x").unwrap();
         std::fs::write(discard_marker(&held), b"").unwrap();
-        assert_eq!(leftover_in(&dir), vec![kept.clone()]);
+        assert_eq!(leftover_in(&dir), vec![kept]);
         assert!(!held.exists() && !discard_marker(&held).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

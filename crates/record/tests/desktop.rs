@@ -87,13 +87,17 @@ fn record_probe_thumbnails_trim_gif() {
         assert_eq!(t.height, 90);
         assert!(t.width > 90);
         assert_eq!(t.data.len(), (t.width * t.height * 4) as usize);
-        assert!(t.data.chunks_exact(4).all(|p| p[3] == 255));
+        assert!(t.data.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
     }
     let f = frame_at(&out, Duration::from_millis(1000), 240).expect("frame_at");
     assert_eq!(f.height, 240);
     let first = f.pixel(0, 0);
     assert!(
-        f.data.chunks_exact(4).any(|p| p[..3] != first[..3]),
+        f.data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|p| p[..3] != first[..3]),
         "frame is a single flat colour"
     );
 
@@ -215,7 +219,7 @@ fn mute_and_mic_enumeration() {
     println!("webcams: {cams:?}");
     let dir = temp_dir("mute");
     let out = dir.join("mute.mp4");
-    let mut o = opts(out.clone(), true);
+    let mut o = opts(out, true);
     if !mics.is_empty() {
         o.microphone = true;
         o.mic_device = Some(mics[0].clone());
@@ -242,7 +246,7 @@ fn webcam_overlay_records_when_a_camera_exists() {
     }
     let dir = temp_dir("cam");
     let out = dir.join("cam.mp4");
-    let mut o = opts(out.clone(), false);
+    let mut o = opts(out, false);
     o.webcam = Some(WebcamOptions {
         device: Some(cams[0].clone()),
         diameter: 220,
@@ -281,7 +285,7 @@ fn records_while_the_capture_session_is_warm() {
     capture::capture_rect(small, false).expect("capture before recording");
     let dir = temp_dir("warm");
     let out = dir.join("warm.mp4");
-    let rec = Recorder::start(opts(out.clone(), false)).expect("start with a warm session");
+    let rec = Recorder::start(opts(out, false)).expect("start with a warm session");
     std::thread::sleep(Duration::from_millis(800));
     let during = capture::capture_rect(small, false).expect("capture while recording");
     assert_eq!((during.width, during.height), (64, 64));

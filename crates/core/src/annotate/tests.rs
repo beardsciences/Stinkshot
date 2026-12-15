@@ -905,7 +905,7 @@ fn text_width_json_is_optional() {
 fn region_render_matches_full_render() {
     let f = test_fonts();
     let mut base = Rgba::new(320, 240);
-    for (i, p) in base.data.chunks_exact_mut(4).enumerate() {
+    for (i, p) in base.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let (x, y) = ((i % 320) as u8, (i / 320) as u8);
         p.copy_from_slice(&[x, y, x ^ y, 255]);
     }
@@ -1252,7 +1252,7 @@ fn render_degenerate_shapes_do_not_panic() {
         ShapeKind::Redact {
             rect: RectF::new(500.0, 500.0, 10.0, 10.0),
         },
-        s.clone(),
+        s,
     );
     let out = render(&base, &d, &f);
     assert_eq!((out.width, out.height), (60, 60));
@@ -2403,7 +2403,7 @@ fn showcase() {
         },
         Style {
             width: 9.0,
-            ..orange.clone()
+            ..orange
         },
     );
     d.add(
@@ -2426,7 +2426,7 @@ fn showcase() {
         },
         Style {
             fill: Some([76, 194, 255, 90]),
-            ..orange.clone()
+            ..orange
         },
     );
     d.add(
@@ -2449,7 +2449,7 @@ fn showcase() {
         Style {
             color: [255, 230, 0, 255],
             width: 22.0,
-            ..orange.clone()
+            ..orange
         },
     );
     d.add(
@@ -2464,7 +2464,7 @@ fn showcase() {
         },
         Style {
             color: [20, 20, 20, 255],
-            ..orange.clone()
+            ..orange
         },
     );
     d.add(
@@ -2479,7 +2479,7 @@ fn showcase() {
         },
         Style {
             color: [255, 255, 255, 255],
-            ..orange.clone()
+            ..orange
         },
     );
     for i in 0..3 {
@@ -2501,7 +2501,7 @@ fn showcase() {
         },
         Style {
             color: [20, 20, 40, 255],
-            ..orange.clone()
+            ..orange
         },
     );
     d.add(
@@ -2526,7 +2526,7 @@ fn showcase() {
         },
         Style {
             color: [0, 0, 0, 255],
-            ..orange.clone()
+            ..orange
         },
     );
     d.add(
@@ -2627,7 +2627,14 @@ fn cjk_and_emoji_text_renders_with_fallback_fonts() {
     );
     let with = render(&white(400, 60), &d, &f);
     let without = render(&white(400, 60), &d, &bare);
-    let ink = |img: &Rgba| img.data.chunks_exact(4).filter(|p| p[0] < 128).count();
+    let ink = |img: &Rgba| {
+        img.data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[0] < 128)
+            .count()
+    };
     assert!(ink(&with) > 400, "{}", ink(&with));
     assert_ne!(with.data, without.data);
     let w = f.line_width(text, 28.0, false);
@@ -2918,7 +2925,7 @@ fn a_saved_blur_is_not_applied_again() {
     let dir = tmpdir("sidecar-baked-once");
     let flat = dir.join("a.png");
     let mut base = white(80, 60);
-    for (i, px) in base.data.chunks_exact_mut(4).enumerate() {
+    for (i, px) in base.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         px[0] = (i * 37 % 251) as u8;
     }
     let mut d = Doc::new(80, 60);
@@ -2938,7 +2945,7 @@ fn a_saved_blur_is_not_applied_again() {
     let (b3, d3) = load_editable(&flat).unwrap().unwrap();
     assert_eq!(render(&b3, &d3, &f).data, first.data);
     // A moved blur is applied at its new place.
-    let mut moved = d3.clone();
+    let mut moved = d3;
     if let ShapeKind::Blur { rect, .. } = &mut moved.shapes[0].kind {
         rect.x += 15.0;
     }

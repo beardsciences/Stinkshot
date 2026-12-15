@@ -23,13 +23,13 @@ pub struct Frozen {
 /// Premultiplied -> straight alpha. If nothing is opaque the source did not carry alpha at all
 /// (some windows report 0), so treat the image as fully opaque instead of invisible.
 pub(crate) fn fix_alpha(img: &mut Rgba) {
-    if img.data.chunks_exact(4).all(|p| p[3] == 0) {
-        for p in img.data.chunks_exact_mut(4) {
+    if img.data.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
+        for p in img.data.as_chunks_mut::<4>().0 {
             p[3] = 255;
         }
         return;
     }
-    for p in img.data.chunks_exact_mut(4) {
+    for p in img.data.as_chunks_mut::<4>().0 {
         let a = p[3] as u32;
         if a != 0 && a != 255 {
             for c in &mut p[..3] {

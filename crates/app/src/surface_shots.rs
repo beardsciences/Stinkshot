@@ -279,6 +279,43 @@ fn demo_history(dir: &Path) -> Arc<stinkshot_history::History> {
     Arc::new(h)
 }
 
+/// Adds a 480x270 looping GIF (a white block crossing a blue gradient) to `h`.
+fn demo_gif(h: &stinkshot_history::History, dir: &Path) -> stinkshot_history::ItemId {
+    let path = dir.join("demo.gif");
+    let (w, ht) = (480u16, 270u16);
+    let mut file = std::fs::File::create(&path).unwrap();
+    let mut enc = gif::Encoder::new(&mut file, w, ht, &[]).unwrap();
+    enc.set_repeat(gif::Repeat::Infinite).unwrap();
+    for f in 0..24u32 {
+        let mut px = Vec::with_capacity(w as usize * ht as usize * 4);
+        for y in 0..ht as u32 {
+            for x in 0..w as u32 {
+                let block =
+                    (x as i32 - (f * 18) as i32).rem_euclid(480) < 60 && (100..170).contains(&y);
+                if block {
+                    px.extend_from_slice(&[245, 245, 245, 255]);
+                } else {
+                    px.extend_from_slice(&[(30 + x / 6) as u8, (60 + y / 5) as u8, 170, 255]);
+                }
+            }
+        }
+        let mut frame = gif::Frame::from_rgba_speed(w, ht, &mut px, 10);
+        frame.delay = 6;
+        enc.write_frame(&frame).unwrap();
+    }
+    drop(enc);
+    h.add(stinkshot_history::NewItem {
+        path,
+        kind: Some(stinkshot_history::ItemKind::Gif),
+        width: w as u32,
+        height: ht as u32,
+        app: "stinkshot".into(),
+        window_title: "Demo Loop".into(),
+        mode: "recording".into(),
+    })
+    .unwrap()
+}
+
 fn shared(history: Arc<stinkshot_history::History>, fonts: Arc<Fonts>, dark: bool) -> Shared {
     Shared {
         config: Config::default(),
@@ -306,7 +343,7 @@ fn surface_shots() {
         .expect("no wgpu device");
     let gpu = Gpu {
         dev: setup.device.clone(),
-        queue: setup.queue.clone(),
+        queue: setup.queue,
     };
     let fonts = Arc::new(Fonts::load_system().unwrap());
     let history = demo_history(&dir.join("history"));
@@ -471,6 +508,41 @@ fn surface_shots() {
             &shot("history-empty"),
         );
 
+        // A GIF playing in its card under the pointer, then open in the player.
+        let play_dir = dir.join("history-play");
+        let phist = demo_history(&play_dir);
+        let gif_id = demo_gif(&phist, &play_dir);
+        let mut psh = shared(phist, fonts.clone(), !light);
+        let mut hw = crate::history_ui::HistoryWindow::new(&psh);
+        let over = |_: usize| Frame {
+            keys: Vec::new(),
+            pointer: Some(Pos2::new(400.0, 200.0)),
+        };
+        shoot(
+            &gpu,
+            &mut psh,
+            Vec2::new(1280.0, 800.0),
+            2.5,
+            &over,
+            &mut hw,
+            &shot("history-live"),
+        );
+        let mut hw = crate::history_ui::HistoryWindow::new(&psh);
+        hw.play(gif_id);
+        let scrub = |_: usize| Frame {
+            keys: Vec::new(),
+            pointer: Some(Pos2::new(640.0, 768.0)),
+        };
+        shoot(
+            &gpu,
+            &mut psh,
+            Vec2::new(1280.0, 800.0),
+            2.5,
+            &scrub,
+            &mut hw,
+            &shot("history-player"),
+        );
+
         // Every Settings page, at the default and at the minimum window width.
         use crate::settings_ui::Section as S;
         let pages = [
@@ -587,7 +659,7 @@ fn countdown_window_alpha() {
         .expect("no wgpu device");
     let gpu = Gpu {
         dev: setup.device.clone(),
-        queue: setup.queue.clone(),
+        queue: setup.queue,
     };
     let dir = std::env::temp_dir().join(format!("stinkshot-countdown-{}", std::process::id()));
     let fonts = Arc::new(Fonts::load_system().unwrap());

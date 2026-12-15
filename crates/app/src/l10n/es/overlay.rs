@@ -359,7 +359,6 @@ pub fn get(key: &str) -> Option<&'static str> {
         "overlay.mode.tip.copy_text" => "Copiar texto (OCR)",
         "overlay.mode.tip_key" => "{name} ({key})",
         "overlay.mode.a11y" => "Modo de captura",
-        "overlay.tip.more" => "Más",
         "overlay.action.scroll_area" => "Captura con desplazamiento de esta área",
         "overlay.action.record_area" => "Grabar esta área",
         "overlay.a11y.color" => "Color, {hex}",

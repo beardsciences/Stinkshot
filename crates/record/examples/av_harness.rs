@@ -120,7 +120,7 @@ mod example {
                 gaps += 1;
             }
             let _ = expect;
-            mono.extend(pcm.chunks_exact(2).map(|s| s[0] as f32 / 32768.0));
+            mono.extend(pcm.as_chunks::<2>().0.iter().map(|s| s[0] as f32 / 32768.0));
         };
         decode_all(path, None, Some(&mut on_audio))?;
         let start = first.unwrap_or(0);
@@ -138,7 +138,7 @@ mod example {
                 (s1 * s1 + s2 * s2 - coeff * s1 * s2).max(0.0).sqrt()
             })
             .collect();
-        let peak = mags.iter().cloned().fold(0.0, f32::max);
+        let peak = mags.iter().copied().fold(0.0, f32::max);
         let thr = peak * 0.3;
         let mut onsets = Vec::new();
         let mut quiet = 1000usize;
@@ -307,8 +307,8 @@ mod example {
         let seg = |a: usize, b: usize| {
             let s: Vec<f64> = rows[a..b].iter().map(off).collect();
             let mean = s.iter().sum::<f64>() / s.len() as f64;
-            let min = s.iter().cloned().fold(f64::MAX, f64::min);
-            let max = s.iter().cloned().fold(f64::MIN, f64::max);
+            let min = s.iter().copied().fold(f64::MAX, f64::min);
+            let max = s.iter().copied().fold(f64::MIN, f64::max);
             (mean, min, max)
         };
         let k5 = 5.min(n);
@@ -345,8 +345,8 @@ mod example {
                 step_ms,
                 fl[0],
                 fl[fl.len() - 1],
-                fl.iter().cloned().fold(f64::MAX, f64::min),
-                fl.iter().cloned().fold(f64::MIN, f64::max)
+                fl.iter().copied().fold(f64::MAX, f64::min),
+                fl.iter().copied().fold(f64::MIN, f64::max)
             );
         }
         let all: Vec<i64> = rows.iter().map(|r| off(r).round() as i64).collect();
@@ -368,8 +368,8 @@ mod example {
             s.iter_mut().for_each(|x| *x -= first);
         }
         for (i, s) in stretches.iter().enumerate() {
-            let min = s.iter().cloned().fold(f64::MAX, f64::min);
-            let max = s.iter().cloned().fold(f64::MIN, f64::max);
+            let min = s.iter().copied().fold(f64::MAX, f64::min);
+            let max = s.iter().copied().fold(f64::MIN, f64::max);
             println!(
                 "  audio placement, stretch {i} ({} beeps): last {:.1} ms, range {min:.1}..{max:.1} ms vs first beep",
                 s.len(),

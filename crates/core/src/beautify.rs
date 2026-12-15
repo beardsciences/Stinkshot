@@ -198,7 +198,7 @@ fn gradient(cw: u32, ch: u32, a: [u8; 4], b: [u8; 4]) -> Rgba {
     let k = (STEPS - 1) as f32 / (fw * fw + fh * fh);
     for (y, row) in out.data.chunks_exact_mut(cw as usize * 4).enumerate() {
         let base = y as f32 * fh;
-        for (x, p) in row.chunks_exact_mut(4).enumerate() {
+        for (x, p) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let i = (((x as f32 * fw + base) * k) as usize).min(STEPS - 1);
             p.copy_from_slice(&lut[i]);
         }
@@ -259,7 +259,7 @@ fn blurred_backdrop(img: &Rgba, cw: u32, ch: u32) -> Rgba {
     const SMALL: u32 = 96;
     let mut small = img.thumbnail(SMALL, SMALL);
     // Opaque, so transparent corners of window captures do not show through.
-    for p in small.data.chunks_exact_mut(4) {
+    for p in small.data.as_chunks_mut::<4>().0 {
         let a = p[3] as u32;
         for c in &mut p[..3] {
             *c = ((*c as u32 * a + 255 * (255 - a)) / 255) as u8;
@@ -431,7 +431,7 @@ pub fn apply(img: &Rgba, b: &Beautify) -> Rgba {
         BackgroundKind::Blurred => blurred_backdrop(img, cw, ch),
     };
     let radius = b.corner_radius.clamp(0.0, 256.0);
-    let opaque = img.data.chunks_exact(4).all(|p| p[3] == 255);
+    let opaque = img.data.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
     if b.shadow && b.padding > 0 {
         draw_shadow(
             &mut canvas,
@@ -447,11 +447,16 @@ pub fn apply(img: &Rgba, b: &Beautify) -> Rgba {
     for (j, row) in top.data.chunks_exact(src_stride).enumerate() {
         let at = (y as usize + j) * dst_stride + x as usize * 4;
         let dst = &mut canvas.data[at..at + src_stride];
-        if row.chunks_exact(4).all(|p| p[3] == 255) {
+        if row.as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
             dst.copy_from_slice(row);
             continue;
         }
-        for (d, s) in dst.chunks_exact_mut(4).zip(row.chunks_exact(4)) {
+        for (d, s) in dst
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(row.as_chunks::<4>().0)
+        {
             if s[3] == 0 {
                 continue;
             }
@@ -540,7 +545,7 @@ mod tests {
         // Centre is the capture, the rounded corner shows the background.
         assert_eq!(out.pixel(48, 32), [10, 200, 30, 255]);
         assert_eq!(out.pixel(16, 16), [255, 255, 255, 255]);
-        assert!(out.data.chunks_exact(4).all(|p| p[3] == 255));
+        assert!(out.data.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
     }
 
     #[test]
@@ -606,7 +611,7 @@ mod tests {
             left[0] > left[2] && right[2] > right[0],
             "{left:?} {right:?}"
         );
-        assert!(out.data.chunks_exact(4).all(|p| p[3] == 255));
+        assert!(out.data.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
     }
 
     #[test]

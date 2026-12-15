@@ -489,7 +489,7 @@ mod tests {
                     if n.get() - at >= 3 || at == 1 {
                         dst.copy_from_slice(&doc[dy]);
                     } else {
-                        for px in dst.chunks_exact_mut(4) {
+                        for px in dst.as_chunks_mut::<4>().0 {
                             px.copy_from_slice(&[200, 200, 204, 255]);
                         }
                     }

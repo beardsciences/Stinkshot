@@ -1626,7 +1626,7 @@ mod tests {
         let a = write_png(&t.0, "a.png", 40, 40);
         let b = write_png(&t.0, "b.png", 40, 40);
         let ia = h.add(new_item(a.clone(), "", "")).unwrap();
-        h.add(new_item(b.clone(), "", "")).unwrap();
+        h.add(new_item(b, "", "")).unwrap();
         let flat = std::fs::metadata(&a).unwrap().len();
         let base = stinkshot_core::Rgba::new(40, 40);
         let mut doc = stinkshot_core::annotate::Doc::new(40, 40);

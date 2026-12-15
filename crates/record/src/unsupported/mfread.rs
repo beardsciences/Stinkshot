@@ -22,6 +22,7 @@ pub struct Reader {
     pub duration_hns: i64,
     pub has_audio: bool,
     pub has_video: bool,
+    pub yuv: crate::yuv::YuvMatrix,
     _never: std::convert::Infallible,
 }
 

@@ -434,7 +434,7 @@ mod tests {
             enabled: true,
             ..off.clone()
         };
-        assert!(!auto_apply(&on, off.clone()).enabled);
+        assert!(!auto_apply(&on, off).enabled);
     }
 
     #[test]

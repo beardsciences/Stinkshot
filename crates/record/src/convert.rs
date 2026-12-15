@@ -531,7 +531,7 @@ mod tests {
 
     fn solid(w: usize, h: usize, b: u8, g: u8, r: u8) -> Vec<u8> {
         let mut v = vec![0u8; w * h * 4];
-        for p in v.chunks_exact_mut(4) {
+        for p in v.as_chunks_mut::<4>().0 {
             p.copy_from_slice(&[b, g, r, 255]);
         }
         v
@@ -675,7 +675,7 @@ mod tests {
             patch.extend_from_slice(&src[(y * w + rx) * 4..(y * w + rx + rw) * 4]);
         }
         let mut dst = full.clone();
-        for b in dst.iter_mut() {
+        for b in &mut dst {
             *b = !*b;
         }
         // Redraw everything outside the patch from the frame, the patch from its own copy.
@@ -767,7 +767,7 @@ mod tests {
     #[test]
     fn scale_down_averages() {
         let mut src = vec![0u8; 4 * 4 * 4];
-        for (i, p) in src.chunks_exact_mut(4).enumerate() {
+        for (i, p) in src.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let x = i % 4;
             let v = if x < 2 { 0 } else { 200 };
             p.copy_from_slice(&[v, v, v, 255]);
@@ -783,7 +783,12 @@ mod tests {
         assert_eq!(scale_4ch(&src, 3, 3, 3, 3), src);
         let up = scale_4ch(&src, 3, 3, 6, 6);
         assert_eq!(up.len(), 6 * 6 * 4);
-        assert!(up.chunks_exact(4).all(|p| p == [10, 20, 30, 255]));
+        assert!(
+            up.as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| *p == [10, 20, 30, 255])
+        );
     }
 
     #[test]
@@ -801,7 +806,12 @@ mod tests {
             }
         }
         let out = scale_4ch_crop(&src, 8, 8, (2, 2, 4, 4), 2, 2);
-        assert!(out.chunks_exact(4).all(|p| p == [255, 255, 255, 255]));
+        assert!(
+            out.as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| *p == [255, 255, 255, 255])
+        );
     }
 
     #[test]

@@ -1015,7 +1015,7 @@ impl Overlay {
                 if !moved && dist2(start_screen, sp) >= CLICK_SLOP_PT * ppp {
                     moved = true;
                     // From now on the shapes are painted live instead of baked into the render.
-                    self.live = ids.clone();
+                    self.live.clone_from(&ids);
                     self.live_release_pending = false;
                     self.start_move_patches(ctx, &ids);
                 }

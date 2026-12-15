@@ -38,7 +38,7 @@ pub fn crop_bgra(src: Vec<u8>, sw: usize, sh: usize, dw: usize, dh: usize) -> Ve
     for y in 0..ch {
         out[y * dw * 4..y * dw * 4 + cw * 4].copy_from_slice(&src[y * sw * 4..y * sw * 4 + cw * 4]);
     }
-    for px in out.chunks_exact_mut(4) {
+    for px in out.as_chunks_mut::<4>().0 {
         px[3] = 255;
     }
     out

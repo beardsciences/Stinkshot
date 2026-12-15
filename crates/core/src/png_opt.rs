@@ -114,7 +114,7 @@ fn decode_rgba8(png: &[u8]) -> anyhow::Result<Option<(u32, u32, Vec<u8>)>> {
         png::ColorType::Rgba => buf,
         png::ColorType::Rgb => {
             let mut o = Vec::with_capacity(px * 4);
-            for p in buf.chunks_exact(3) {
+            for p in buf.as_chunks::<3>().0 {
                 o.extend_from_slice(&[p[0], p[1], p[2], 255]);
             }
             o
@@ -128,7 +128,7 @@ fn decode_rgba8(png: &[u8]) -> anyhow::Result<Option<(u32, u32, Vec<u8>)>> {
         }
         png::ColorType::GrayscaleAlpha => {
             let mut o = Vec::with_capacity(px * 4);
-            for p in buf.chunks_exact(2) {
+            for p in buf.as_chunks::<2>().0 {
                 o.extend_from_slice(&[p[0], p[0], p[0], p[1]]);
             }
             o
@@ -165,8 +165,13 @@ struct Layout {
 }
 
 fn layouts(w: usize, h: usize, rgba: &[u8], allow_gray: bool) -> Vec<Layout> {
-    let opaque = rgba.chunks_exact(4).all(|p| p[3] == 255);
-    let gray = allow_gray && rgba.chunks_exact(4).all(|p| p[0] == p[1] && p[1] == p[2]);
+    let opaque = rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
+    let gray = allow_gray
+        && rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| p[0] == p[1] && p[1] == p[2]);
     let mut out = Vec::new();
 
     // Palette, when there are at most 256 distinct colors.
@@ -175,7 +180,7 @@ fn layouts(w: usize, h: usize, rgba: &[u8], allow_gray: bool) -> Vec<Layout> {
     let mut fits = true;
     let mut last: Option<(u32, u8)> = None;
     let mut idx = Vec::with_capacity(w * h);
-    for p in rgba.chunks_exact(4) {
+    for p in rgba.as_chunks::<4>().0 {
         let key = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
         let i = match last {
             Some((k, i)) if k == key => i,
@@ -248,7 +253,7 @@ fn layouts(w: usize, h: usize, rgba: &[u8], allow_gray: bool) -> Vec<Layout> {
         (false, false) => ("rgba", 6, 4),
     };
     let mut rows = Vec::with_capacity(w * h * channels);
-    for p in rgba.chunks_exact(4) {
+    for p in rgba.as_chunks::<4>().0 {
         match channels {
             1 => rows.push(p[0]),
             2 => rows.extend_from_slice(&[p[0], p[3]]),
@@ -570,7 +575,7 @@ mod tests {
     fn noisy(w: u32, h: u32, alpha: bool, gray: bool) -> Rgba {
         let mut img = Rgba::new(w, h);
         let mut s = 12345u32;
-        for p in img.data.chunks_exact_mut(4) {
+        for p in img.data.as_chunks_mut::<4>().0 {
             s = s.wrapping_mul(1_103_515_245).wrapping_add(12345);
             let v = (s >> 16) as u8;
             let u = (s >> 8) as u8;
@@ -608,7 +613,7 @@ mod tests {
     fn few_colors_become_a_palette_at_every_depth() {
         for colors in [2u32, 3, 9, 200] {
             let mut img = Rgba::new(203, 59);
-            for (i, p) in img.data.chunks_exact_mut(4).enumerate() {
+            for (i, p) in img.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let c = (i as u32 / 5) % colors;
                 let a = if c == 1 { 128 } else { 255 };
                 p.copy_from_slice(&[(c * 37) as u8, (c * 11) as u8, (c * 5) as u8, a]);

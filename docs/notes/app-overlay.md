@@ -788,8 +788,9 @@ annotations), Edit in Window button with three regions, and repeat-last-region a
   so a window capture from the strip has no Beautify Window Captures frame and no
   transparent corners. Copy Text from the hotkey (`Select(Ocr)`) keeps its own path, since
   the shell only keeps the frozen screen for that one.
-- **More menu** in the action bar (screen overlay only): Scroll Capture This Area and Record
-  This Area push `Command::RegionChosen` with the selected region, the same entry point the
+- **Record This Area and Scroll Capture This Area** are their own action bar buttons (screen
+  overlay with one region only; until Dec 15 2026 they sat in a More menu, which hid
+  recording behind two clicks). Record's glyph is the danger red. Both push `Command::RegionChosen` with the selected region, the same entry point the
   region-only overlay uses; the shell was not changed. Annotations are not part of either.
 - **Hint bar fade**: the keys (and the frame, when nothing else is in it) fade to 15 % while
   the selection or a drag comes within 48 pt of the bar; moving the pointer near also fades

@@ -209,7 +209,7 @@ mod tests {
             (40, 40),
         );
         // White on black (dark UI).
-        for p in img.data.chunks_exact_mut(4) {
+        for p in img.data.as_chunks_mut::<4>().0 {
             p[0] = 255 - p[0];
             p[1] = 255 - p[1];
             p[2] = 255 - p[2];

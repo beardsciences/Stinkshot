@@ -1818,7 +1818,12 @@ fn write_rgba(
 
 /// Copy one row of RGBA pixels into BGRA (opaque).
 fn rgba_row_to_bgra(src: &[u8], dst: &mut [u8]) {
-    for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+    for (s, d) in src
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dst.as_chunks_mut::<4>().0)
+    {
         d[0] = s[2];
         d[1] = s[1];
         d[2] = s[0];

@@ -272,6 +272,27 @@ Not done: GPU-side BGRA -> NV12 and handing D3D11 surfaces to NVENC (zero copy).
 converter at about 4 ms for a 4K frame on a loaded CPU it is no longer the bottleneck; worth
 revisiting only if 4K at 120 FPS still drops frames.
 
+## Playback (Dec 2026)
+
+- `playback.rs` `Player` plays a GIF or MP4 for History. `open` never blocks: a
+  `player-video` thread decodes (GIF through `gifdec.rs`, video through `mfread` as NV12 and
+  `yuv::nv12_to_rgba`, with a BGRA fallback), scales each frame to fit the size asked for and
+  stays at most three frames ahead. A `player-sound` thread feeds WASAPI (`audio_out.rs`,
+  48 kHz stereo s16, the device converts) and publishes its position. The clock follows the
+  sound: it snaps when 200 ms off, else eases 1/16 of the gap per frame.
+- Seeks carry an epoch. The clock holds at the target until the seek's first frame arrives,
+  so a replay starts on frame 0. Scrubbing keeps one seek in flight and the latest pending.
+- GIFs always loop. Video stops at its end unless `looping` is set (card previews).
+- `yuv.rs` reads BT.709 limited unless the stream says BT.601 or full range. Stinkshot
+  records BT.709 at every size; guessing BT.601 for small video shifted the test colours.
+- Off Windows: `unsupported/audio_out.rs` and the `mfread` stand-in return unsupported
+  errors; `VIDEO_PLAYBACK_SUPPORTED` and `SOUND_PLAYBACK_SUPPORTED` say so up front. GIFs
+  play everywhere.
+- Tests: `playback::tests` (GIF order, looping, paused seeks, scaling, missing file),
+  `playback::video_tests` (writes a 160x96, 30-frame clip with a tone: silent looping
+  preview, play to the end and restart on frame 0, paused seeks), `yuv::tests`,
+  `gifdec::tests`.
+
 ## Contract changes (additive)
 
 - `Recorder::prepare(RecordOptions) -> Result<Recorder>` and `Recorder::begin(&self)` (Nov 26

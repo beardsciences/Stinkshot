@@ -358,6 +358,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         }
         "shell.item.image_copied" => "Imagen copiada",
         "shell.item.file_copied" => "Archivo copiado",
+        "shell.item.files_copied" => "{n} archivos copiados",
         "shell.ocr.item_none" => "Este elemento no tiene texto reconocible.",
         "shell.item.pin_failed" => "No se pudo fijar",
         "shell.item.pin_failed.body" => {

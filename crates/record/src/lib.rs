@@ -66,6 +66,8 @@ mod portable {
 // have no caller elsewhere.
 #[cfg_attr(not(windows), path = "unsupported/audio.rs")]
 mod audio;
+#[cfg_attr(not(windows), path = "unsupported/audio_out.rs")]
+mod audio_out;
 #[cfg_attr(not(windows), path = "unsupported/capture.rs")]
 mod capture;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -74,6 +76,7 @@ mod convert;
 mod dsp;
 #[cfg_attr(not(windows), path = "unsupported/encoder.rs")]
 mod encoder;
+mod gifdec;
 mod gifenc;
 mod media;
 #[cfg_attr(not(windows), path = "unsupported/mf.rs")]
@@ -82,12 +85,14 @@ mod mf;
 mod mfread;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod overlay;
+mod playback;
 #[cfg_attr(not(windows), path = "unsupported/recorder.rs")]
 mod recorder;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod timeline;
 #[cfg_attr(not(windows), path = "unsupported/webcam.rs")]
 mod webcam;
+mod yuv;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -105,6 +110,10 @@ pub const VIDEO_FILES_SUPPORTED: bool = mf::SUPPORTED && mfread::SUPPORTED && en
 pub const MICROPHONES_SUPPORTED: bool = audio::SUPPORTED;
 /// `list_webcams` and the webcam bubble.
 pub const WEBCAMS_SUPPORTED: bool = webcam::SUPPORTED;
+/// `Player` plays videos (GIFs play on every OS).
+pub const VIDEO_PLAYBACK_SUPPORTED: bool = mfread::SUPPORTED;
+/// `Player` plays sound tracks (otherwise videos play silent).
+pub const SOUND_PLAYBACK_SUPPORTED: bool = audio_out::SUPPORTED;
 /// Smallest recording side in physical px. The Media Foundation H.264 encoders refuse
 /// frames with a side of 32 px or less (0xC00D36B4); 34 is the smallest even size both the
 /// NVIDIA and the software encoder accept (tested Nov 27 2026).
@@ -167,7 +176,13 @@ pub struct Status {
     pub error: Option<String>,
 }
 
+pub use playback::{PlayFrame, PlayInfo, PlayOptions, Player};
 pub use recorder::Recorder;
+
+/// Whether `path` is a GIF (by its first bytes).
+pub fn is_gif(path: &Path) -> bool {
+    gifdec::is_gif(path)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MediaInfo {
@@ -278,7 +293,9 @@ pub fn decode_all(
         while let Some(a) = r.read_audio()? {
             let pcm: Vec<i16> = a
                 .pcm
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|b| i16::from_le_bytes([b[0], b[1]]))
                 .collect();
             f(a.pts_hns, &pcm);

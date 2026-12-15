@@ -88,11 +88,48 @@ the stored base too (`annotate::stored_form`), so the sidecar JSON no longer hol
   cursor. `click_card` applies the rules: plain click selects one, Ctrl+Click toggles,
   Shift+Click takes the range from the cursor. Ctrl+A marks every loaded card; arrows, a
   plain click and Esc go back to one.
-- With several marked the action bar shows the count and total size with Star All (Remove
-  Stars when all are starred) and Delete; the Delete key asks once ("Delete N Captures?",
-  with the starred count when any are). Enter and Copy do nothing, since there is no single
-  target. A right-click selects just that card.
+- With several marked the action bar shows the count and total size with Copy Files, Star
+  All (Remove Stars when all are starred) and Delete; the Delete key asks once ("Delete N
+  Captures?", with the starred count when any are). Ctrl+C or Copy Files sends
+  `Command::CopyItemFiles` (grid order): `workers::copy_item_files` puts the files on the
+  clipboard as one CF_HDROP list (`clipboard::set_files`), so they paste into Explorer, chats
+  and mail. Enter does nothing, since there is no single target. A right-click selects just
+  that card.
 - Only loaded cards can be marked (the list pages in as it scrolls).
 - Tests: `ui_tests::history_multi_select_stars_and_deletes_together`,
   `history_ctrl_and_shift_click_select_several`. Renders: `history-selected`,
   `history-multi`.
+
+## Playing GIFs and recordings (Dec 2026)
+
+- `history_player.rs`. `LiveCard`: the card under the pointer, else the selected one while
+  the window has focus, plays silent and looping once it has rested 300 ms there. One
+  decoder at a time. Frames are sized to cover the card picture (`cover_px`) without
+  upscaling, the poster shows until the first frame, and the play badge hides while it
+  plays. Cards stay still with Windows animations off (`logo_anim::animations_on`).
+- `Viewer`: Play (`Act::Open` on a GIF or MP4, Enter, double-click) and `Command::PlayItem`
+  (a recording notification's Play button and body) open a player over History: Play/Pause,
+  a seek bar, time, Mute when the file has sound, Open in Default App, Close. Keys: Space or
+  K, Left/Right or J/L (5 s), Home/End, M, Esc. A click on the picture plays or pauses.
+  Mute is kept while History is open. The keyboard moves to Play/Pause and goes back to the
+  card on close. `dialog_open()` counts the player, so the grid's keys are off under it.
+- Images still go to the default app (`Command::OpenItem`), and so does video where
+  `stinkshot_record::VIDEO_PLAYBACK_SUPPORTED` is false.
+- Engine: `stinkshot_record::Player`, see record.md.
+- Video frames are opaque RGBA, which is already `Color32`: `upload` hands the frame's buffer
+  to egui as the image (`bytemuck` `try_cast_vec`), so a frame is not copied pixel by pixel
+  before the texture upload. GIF frames have alpha and still go through the premultiply pass.
+- Tests: `ui_tests::history_plays_gifs_in_the_window`, `history_player::tests`. Renders:
+  `history-live`, `history-player`.
+- Limits: egui keeps the grid's widgets in the accessibility tree behind the player. Only one
+  card plays at a time, not every visible GIF.
+
+## Structure of `HistoryWindow::show` (Dec 15 2026)
+
+`show` was one 1,500-line function. Its steps that only need `self` are now methods, called in
+this order: `sync` (folder change, thumbnails, re-query triggers), `read_keys` (returns
+`GridKeys`), the drawing closure (sidebar, top bar, grid, action bar: still about 1,050 lines,
+it writes its results into locals because it borrows disjoint fields), applying those results,
+`delete_prompt`, `show_player`. Behavior is unchanged; the History renders were compared
+before and after. Splitting the drawing closure needs its two dozen result locals gathered
+into a struct first; not done.

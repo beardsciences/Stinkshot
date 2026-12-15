@@ -296,10 +296,17 @@ mod tests {
         blur(&mut b, PxRect::new(0, 0, 64, 64), 8.0);
         assert_eq!(a, b);
         // Mean stays about the same.
-        let mean: f32 = a.data.chunks_exact(4).map(|p| p[0] as f32).sum::<f32>() / 4096.0;
+        let mean: f32 = a
+            .data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p[0] as f32)
+            .sum::<f32>()
+            / 4096.0;
         assert!((mean - 120.0).abs() < 2.0, "mean {mean}");
         // Alpha untouched for opaque input.
-        assert!(a.data.chunks_exact(4).all(|p| p[3] == 255));
+        assert!(a.data.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
     }
 
     #[test]

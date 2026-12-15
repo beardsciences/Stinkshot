@@ -465,10 +465,12 @@ pub struct Overlay {
     ocr_mode: bool,
     /// A finish to run once input handling is done (Copy Text after a region in `ocr_mode`).
     pending_finish: Option<FinishAction>,
+    /// The Record or Scrolling hotkey was pressed with a region selected (`region_hotkey`):
+    /// hand the region over on the next frame.
+    pending_region_to: Option<RegionPurpose>,
     /// Where the hint bar was drawn last frame (points), for fading it when things come near.
     hint_rect: Option<Rect>,
     /// The action bar's More button, for anchoring its menu.
-    more_btn: Rect,
     /// Last pointer position, canvas px and screen px.
     last_pointer: Option<(f32, f32)>,
     last_screen: Option<(f32, f32)>,
@@ -882,8 +884,8 @@ impl Overlay {
             window_only: false,
             ocr_mode: false,
             pending_finish: None,
+            pending_region_to: None,
             hint_rect: None,
-            more_btn: Rect::NOTHING,
             last_pointer: None,
             last_screen: None,
             renderer: None,
@@ -2205,6 +2207,16 @@ impl Overlay {
         }
     }
 
+    /// The Record or Scrolling global hotkey while this overlay is open: with one region
+    /// selected it does what the action bar's button does. False when it does not apply.
+    pub fn region_hotkey(&mut self, purpose: RegionPurpose) -> bool {
+        let applies = self.region_actions() && self.sel.is_some() && self.finishing.is_none();
+        if applies {
+            self.pending_region_to = Some(purpose);
+        }
+        applies
+    }
+
     /// Nothing has happened in this overlay yet (no selection, no gesture, no edits): it can
     /// be dropped without losing anything.
     pub fn is_untouched(&self) -> bool {
@@ -2467,6 +2479,20 @@ mod editor_tests {
         let mut o = Overlay::with_config(req, &config, fonts);
         o.set_sel(PxRect::new(0, 0, 200, 150));
         o
+    }
+
+    #[test]
+    fn record_hotkey_takes_the_selected_region() {
+        // One region selected: the hotkey hands it over on the next frame.
+        let mut o = overlay(white());
+        assert!(o.region_hotkey(RegionPurpose::Record));
+        assert_eq!(o.pending_region_to, Some(RegionPurpose::Record));
+
+        // Nothing selected yet: the hotkey is not for this overlay.
+        let mut o = overlay(white());
+        o.sel = None;
+        assert!(!o.region_hotkey(RegionPurpose::Record));
+        assert_eq!(o.pending_region_to, None);
     }
 
     #[test]

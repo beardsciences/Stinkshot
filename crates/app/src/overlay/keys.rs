@@ -364,7 +364,7 @@ mod tests {
     #[test]
     fn every_toolbar_tool_has_one_key_and_its_tooltip_names_it() {
         for group in TOOL_GROUPS {
-            for (tool, _) in group.iter() {
+            for (tool, _) in group {
                 let keys: Vec<Key> = TOOL_KEYS
                     .iter()
                     .filter(|(t, _)| t == tool)

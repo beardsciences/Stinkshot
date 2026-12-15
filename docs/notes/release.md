@@ -310,3 +310,14 @@ publishing.
 Side observation: `frame_at` (trim preview) output for a 600x200 MP4 had green bars about
 15 px wide on the right and bottom that ffmpeg's decode of the same file does not have
 (decoder padding not cropped?). Not investigated; record crate.
+
+## Lints on newer Rust (Dec 15 2026)
+
+CI lints with the `rust-version` in `Cargo.toml` (1.95), but `scripts/check.ps1` and
+`scripts/release.ps1` use whatever `stable` is installed. Rust 1.100 turned on two clippy lints
+that failed `-D warnings` on existing code: `chunks_exact_to_as_chunks` (about 120 pixel
+loops) and `Some(x).filter(|_| ..)` (one place). The loops now use `as_chunks::<N>()` /
+`as_chunks_mut::<N>()` (stable since 1.88, same semantics: the remainder is dropped), which
+passes on both versions. Do not `allow` a lint by name for this: 1.95's clippy does not know
+the new names and fails on the unknown lint instead.
+

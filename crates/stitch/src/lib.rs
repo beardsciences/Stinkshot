@@ -126,7 +126,7 @@ impl Geom {
         }
         let tol = i16::from(self.tol);
         let mut bad = 0usize;
-        for (pa, pb) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+        for (pa, pb) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0) {
             let far = (i16::from(pa[0]) - i16::from(pb[0])).abs() > tol
                 || (i16::from(pa[1]) - i16::from(pb[1])).abs() > tol
                 || (i16::from(pa[2]) - i16::from(pb[2])).abs() > tol;
@@ -143,7 +143,7 @@ impl Geom {
     /// Exact hash of a row's RGB values over the middle width (alpha ignored).
     fn hash_row(&self, data: &[u8], y: usize) -> u64 {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        for px in self.row(data, y).chunks_exact(4) {
+        for px in self.row(data, y).as_chunks::<4>().0 {
             let v = u64::from(u32::from_le_bytes([px[0], px[1], px[2], 0]));
             h = (h.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
         }
@@ -359,8 +359,9 @@ impl Stitcher {
         self.footer_h = 0;
         self.header_h = 0;
         self.layout_known = false;
-        self.prev = frame.data.clone();
-        self.first = frame.data.clone();
+        // `clone_from` reuses the buffers of the capture before this one.
+        self.prev.clone_from(&frame.data);
+        self.first.clone_from(&frame.data);
         // Colors accepted before the first frame (a first step that timed out) stay.
         let accepted = std::mem::take(&mut self.bg);
         let g = Geom::new(w, h, self.opts.tolerance);

@@ -192,7 +192,12 @@ fn convert_rows(
             | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
             | DXGI_FORMAT_B8G8R8X8_UNORM => {
                 let alpha = keep_alpha && fmt != DXGI_FORMAT_B8G8R8X8_UNORM;
-                for (d, s) in drow.chunks_exact_mut(4).zip(srow.chunks_exact(4)) {
+                for (d, s) in drow
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(srow.as_chunks::<4>().0)
+                {
                     d[0] = s[2];
                     d[1] = s[1];
                     d[2] = s[0];
@@ -200,13 +205,23 @@ fn convert_rows(
                 }
             }
             DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => {
-                for (d, s) in drow.chunks_exact_mut(4).zip(srow.chunks_exact(4)) {
+                for (d, s) in drow
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(srow.as_chunks::<4>().0)
+                {
                     d[..3].copy_from_slice(&s[..3]);
                     d[3] = if keep_alpha { s[3] } else { 255 };
                 }
             }
             DXGI_FORMAT_R10G10B10A2_UNORM => {
-                for (d, s) in drow.chunks_exact_mut(4).zip(srow.chunks_exact(4)) {
+                for (d, s) in drow
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(srow.as_chunks::<4>().0)
+                {
                     let v = u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
                     d[0] = ((v & 0x3ff) >> 2) as u8;
                     d[1] = (((v >> 10) & 0x3ff) >> 2) as u8;
@@ -698,7 +713,7 @@ impl Session {
         }
         if !union_covers(rect, &parts) {
             // Every captured pixel is opaque, so alpha 0 marks a gap between monitors.
-            for p in img.data.chunks_exact_mut(4) {
+            for p in img.data.as_chunks_mut::<4>().0 {
                 if p[3] == 0 {
                     p[3] = 255;
                 }
@@ -714,7 +729,7 @@ fn mean_level(data: &[u8], stride: usize, w: usize, h: usize) -> f64 {
     let (mut sum, mut n) = (0u64, 0u64);
     for y in (0..h).step_by(8) {
         let row = &data[y * stride..][..w * 4];
-        for p in row.chunks_exact(4).step_by(8) {
+        for p in row.as_chunks::<4>().0.iter().step_by(8) {
             sum += (p[0] as u64 + p[1] as u64 + p[2] as u64) / 3;
             n += 1;
         }
@@ -727,7 +742,9 @@ fn mean_level(data: &[u8], stride: usize, w: usize, h: usize) -> f64 {
 fn region_all_black(data: &[u8], stride: usize, w: usize, h: usize) -> bool {
     (0..h).all(|y| {
         data[y * stride..][..w * 4]
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0)
     })
 }
@@ -1239,7 +1256,12 @@ impl OutputDup {
             let mut halves = vec![0u16; w * 4 * rows];
             for (band, src) in img.data.chunks(w * 4 * rows).enumerate() {
                 let n = src.len() / (w * 4);
-                for (d, s) in halves.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                for (d, s) in halves
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(src.as_chunks::<4>().0)
+                {
                     d[0] = table[s[0] as usize];
                     d[1] = table[s[1] as usize];
                     d[2] = table[s[2] as usize];
@@ -1276,7 +1298,7 @@ impl OutputDup {
             return Ok(false);
         }
         let mut img = gdi_capture(full)?;
-        for p in img.data.chunks_exact_mut(4) {
+        for p in img.data.as_chunks_mut::<4>().0 {
             p.swap(0, 2);
         }
         // SAFETY: `img` holds Width*Height tightly packed BGRA pixels matching the texture.
@@ -2085,7 +2107,7 @@ unsafe fn render_icon(hicon: HICON, w: i32, h: i32, bg: u8) -> anyhow::Result<Ve
             }
             let len = w as usize * h as usize * 4;
             let buf = std::slice::from_raw_parts_mut(bits as *mut u8, len);
-            for px in buf.chunks_exact_mut(4) {
+            for px in buf.as_chunks_mut::<4>().0 {
                 px.copy_from_slice(&[bg, bg, bg, 255]);
             }
             let old = SelectObject(mem, HGDIOBJ(bmp.0));

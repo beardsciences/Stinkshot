@@ -18,8 +18,6 @@ use crate::theme::{self, Icon, Palette};
 pub enum Popup {
     Color,
     Width,
-    /// The action bar's More menu (Scroll Capture This Area, Record This Area).
-    More,
 }
 
 /// The capture mode switcher at the top before a region is selected.
@@ -139,7 +137,7 @@ pub enum UiAction {
     EditInWindow,
     /// The mode strip before a region is selected.
     Mode(CaptureMode),
-    /// More menu: scroll-capture or record the selected region.
+    /// Record This Area / Scroll Capture This Area: hand the selected region over.
     RegionTo(crate::state::RegionPurpose),
 }
 
@@ -302,7 +300,7 @@ pub fn tool_bar(
                         if gi > 0 {
                             separator(ui, pal);
                         }
-                        for (tool, icon) in group.iter() {
+                        for (tool, icon) in *group {
                             if theme::widgets::icon_button(
                                 ui,
                                 *icon,
@@ -403,7 +401,7 @@ pub fn tool_bar(
 
 /// What the action bar shows.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct ActionBarState {
+pub struct ActionBarState<'a> {
     /// An OCR language is installed (otherwise Find Sensitive Info and Copy Text are
     /// disabled and say why).
     pub ocr: bool,
@@ -422,30 +420,39 @@ pub struct ActionBarState {
     pub edit_window: Option<bool>,
     /// Re-editing a history item: Save writes back to it, plus Save as Copy and Save As.
     pub editing: bool,
-    /// The More menu (scroll-capture or record this region): screen overlay only.
-    pub more: bool,
-    /// The More menu is open.
-    pub more_open: bool,
+    /// Record This Area and Scroll Capture This Area, as their tooltips (see
+    /// `region_action_tips`): screen overlay with one region only.
+    pub region_actions: Option<(&'a str, &'a str)>,
 }
 
-/// Where the action bar and its More button were drawn.
-#[derive(Clone, Copy, Debug)]
-pub struct ActionBarLayout {
-    pub rect: Rect,
-    pub more_btn: Rect,
+/// Tooltips for Record This Area and Scroll Capture This Area. Each names its global hotkey,
+/// which does the same thing while a region is selected.
+pub fn region_action_tips(h: &stinkshot_core::config::Hotkeys) -> (String, String) {
+    let tip = |name: &str, hotkey: &str| {
+        let key = crate::hotkeys::display(hotkey);
+        if key.is_empty() {
+            name.to_string()
+        } else {
+            tr!("overlay.mode.tip_key", name = name, key = key)
+        }
+    };
+    (
+        tip(tr!("overlay.action.record_area"), &h.record),
+        tip(tr!("overlay.action.scroll_area"), &h.scrolling),
+    )
 }
 
 /// Action bar: Add Regions (screen overlay), Find Sensitive Info, Codes and Text, Beautify,
-/// OCR, Pin, Save, Edit in Window (overlay only), Cancel, then the accent Copy button.
+/// OCR, Pin, Save, Edit in Window (overlay only), Record and Scroll Capture This Area
+/// (screen overlay), Cancel, then the accent Copy button.
 pub fn action_bar(
     ctx: &Context,
     pos: Pos2,
     pal: &Palette,
-    st: ActionBarState,
+    st: ActionBarState<'_>,
     lifted: bool,
     out: &mut Vec<UiAction>,
-) -> ActionBarLayout {
-    let mut more_btn = Rect::NOTHING;
+) -> Rect {
     let ActionBarState {
         ocr,
         smart_open,
@@ -533,16 +540,24 @@ pub fn action_bar(
                             out.push(UiAction::EditInWindow);
                         }
                     }
-                    if st.more {
-                        let r = theme::widgets::icon_button(
+                    if let Some((record_tip, scroll_tip)) = st.region_actions {
+                        use crate::state::RegionPurpose;
+                        // One click from a selected region, in the record dot's red.
+                        if theme::widgets::icon_button_tinted(
                             ui,
-                            Icon::More,
-                            tr!("overlay.tip.more"),
-                            st.more_open,
-                        );
-                        more_btn = r.rect;
-                        if r.clicked() {
-                            out.push(UiAction::TogglePopup(Popup::More));
+                            Icon::Record,
+                            record_tip,
+                            false,
+                            Some(pal.danger),
+                        )
+                        .clicked()
+                        {
+                            out.push(UiAction::RegionTo(RegionPurpose::Record));
+                        }
+                        if theme::widgets::icon_button(ui, Icon::Scroll, scroll_tip, false)
+                            .clicked()
+                        {
+                            out.push(UiAction::RegionTo(RegionPurpose::Scrolling));
                         }
                     }
                     if theme::widgets::icon_button(
@@ -569,82 +584,7 @@ pub fn action_bar(
                 });
             });
         });
-    ActionBarLayout {
-        rect: resp.response.rect,
-        more_btn,
-    }
-}
-
-/// The action bar's More menu: actions that reuse the selected region.
-pub fn more_popup(
-    ctx: &Context,
-    anchor: Rect,
-    screen: Rect,
-    pal: &Palette,
-    out: &mut Vec<UiAction>,
-) {
-    use crate::state::RegionPurpose;
-    let rows = [
-        (
-            Icon::Scroll,
-            tr!("overlay.action.scroll_area"),
-            RegionPurpose::Scrolling,
-        ),
-        (
-            Icon::Record,
-            tr!("overlay.action.record_area"),
-            RegionPurpose::Record,
-        ),
-    ];
-    let font = FontId::proportional(13.0);
-    let text_w = rows
-        .iter()
-        .map(|(_, t, _)| {
-            ctx.fonts_mut(|f| {
-                f.layout_no_wrap(t.to_string(), font.clone(), pal.text)
-                    .size()
-                    .x
-            })
-        })
-        .fold(0.0_f32, f32::max);
-    let w = (text_w + 52.0).ceil();
-    popup_area(
-        ctx,
-        "stinkshot-ov-more",
-        anchor,
-        screen,
-        Vec2::new(w, 2.0 * 34.0),
-        pal,
-        |ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
-            for (icon, text, purpose) in rows {
-                let (dark, _) = theme::current(ui.ctx());
-                let (r, resp, hover) =
-                    theme::widgets::small_button(ui, Vec2::new(w, 32.0), text, None);
-                let fill = if resp.is_pointer_button_down_on() {
-                    theme::subtle_fill(dark, 2)
-                } else {
-                    theme::subtle_fill(dark, 1).gamma_multiply(hover)
-                };
-                ui.painter().rect_filled(r, 6.0, fill);
-                let icon_r = Rect::from_center_size(
-                    Pos2::new(r.left() + 18.0, r.center().y),
-                    Vec2::splat(16.0),
-                );
-                theme::widgets::paint_icon(ui.painter(), icon_r, icon, pal.text);
-                ui.painter().text(
-                    Pos2::new(r.left() + 36.0, r.center().y),
-                    Align2::LEFT_CENTER,
-                    text,
-                    font.clone(),
-                    pal.text,
-                );
-                if resp.clicked() {
-                    out.push(UiAction::RegionTo(purpose));
-                }
-            }
-        },
-    );
+    resp.response.rect
 }
 
 /// Re-editing a history item: Save (back to the item), Save as Copy, Save As.

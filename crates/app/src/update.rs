@@ -591,7 +591,7 @@ mod tests {
         drop(held);
 
         // Same size, different bytes.
-        let mut swapped = good.clone();
+        let mut swapped = good;
         swapped[0] ^= 1;
         std::fs::write(&path, &swapped).unwrap();
         let err = open_verified(&path, &inst).unwrap_err().to_string();
@@ -879,9 +879,9 @@ mod tests {
             .to_ascii_lowercase();
         let dir = std::env::temp_dir().join("Stinkshot-update");
         let good = Installer {
-            name: name.clone(),
+            name,
             size,
-            sha256: sha.clone(),
+            sha256: sha,
         };
         let path = download_installer(&good, |_, _| {}).unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().len(), size);

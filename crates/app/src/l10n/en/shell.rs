@@ -333,6 +333,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         }
         "shell.item.image_copied" => "Image Copied",
         "shell.item.file_copied" => "File Copied",
+        "shell.item.files_copied" => "{n} Files Copied",
         "shell.ocr.item_none" => "This item has no recognizable text.",
         "shell.item.pin_failed" => "Could Not Pin",
         "shell.item.pin_failed.body" => {
@@ -708,6 +709,7 @@ pub const KEYS: &[&str] = &[
     "shell.ocr.failed.selection",
     "shell.item.image_copied",
     "shell.item.file_copied",
+    "shell.item.files_copied",
     "shell.ocr.item_none",
     "shell.item.pin_failed",
     "shell.item.pin_failed.body",

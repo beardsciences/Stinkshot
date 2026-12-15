@@ -89,6 +89,7 @@ pub fn get(key: &str) -> Option<&'static str> {
             "Está destacada. El archivo va a la Papelera de reciclaje. Enter elimina, Esc lo conserva."
         }
         "history.multi.count" => "{n} seleccionadas",
+        "history.multi.copy" => "Copiar archivos",
         "history.multi.star" => "Destacar todas",
         "history.multi.unstar" => "Quitar estrellas",
         "history.multi.delete.title" => "¿Eliminar {n} capturas?",
@@ -106,6 +107,15 @@ pub fn get(key: &str) -> Option<&'static str> {
         "history.mode.scrolling" => "Con desplazamiento",
         "history.mode.recording" => "Grabación",
         "history.mode.text" => "Texto seleccionado",
+        "history.player.pause" => "Pausar",
+        "history.player.mute" => "Silenciar",
+        "history.player.unmute" => "Activar sonido",
+        "history.player.seek" => "Posición",
+        "history.player.time" => "{pos} de {dur}",
+        "history.player.open_default" => "Abrir en la aplicación predeterminada",
+        "history.player.close" => "Cerrar",
+        "history.player.failed" => "No se puede reproducir este archivo",
+        "history.player.failed.body" => "Ábrelo en la aplicación predeterminada.",
         _ => return None,
     })
 }

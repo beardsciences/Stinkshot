@@ -2869,7 +2869,7 @@ mod tests {
         assert_eq!(retry_status(&[]), None);
         assert_eq!(retry_status(std::slice::from_ref(&invalid)), None);
         assert_eq!(
-            retry_status(&[invalid.clone(), refused.clone()]),
+            retry_status(&[invalid, refused.clone()]),
             Some(tr!("settings.hotkeys.no_change"))
         );
         assert_eq!(

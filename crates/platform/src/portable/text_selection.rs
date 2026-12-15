@@ -15,7 +15,9 @@ pub struct TextSelection {
 /// UIA's flat `[left, top, width, height, ...]` doubles as whole-pixel rects (outward
 /// rounded). Empty or non-finite entries are dropped.
 pub fn rects_from_doubles(v: &[f64]) -> Vec<PxRect> {
-    v.chunks_exact(4)
+    v.as_chunks::<4>()
+        .0
+        .iter()
         .filter_map(|c| {
             let (l, t, w, h) = (c[0], c[1], c[2], c[3]);
             if !(l.is_finite() && t.is_finite() && w.is_finite() && h.is_finite())

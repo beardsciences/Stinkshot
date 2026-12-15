@@ -384,7 +384,9 @@ mod tests {
         let mut out = Vec::new();
         to_pcm16(&[0.0, 1.0, -1.0, 2.0], &mut out);
         let v: Vec<i16> = out
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|b| i16::from_le_bytes([b[0], b[1]]))
             .collect();
         assert_eq!(v, vec![0, 32767, -32767, 32767]);

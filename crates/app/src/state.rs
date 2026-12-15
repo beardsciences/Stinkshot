@@ -115,9 +115,14 @@ pub enum Command {
     ScrollStop,
     ScrollCancel,
     CopyItemImage(ItemId),
+    /// History's multi-selection: the items' files, as a file list.
+    CopyItemFiles(Vec<ItemId>),
     CopyItemText(ItemId),
     RevealItem(ItemId),
+    /// Open in the default app.
     OpenItem(ItemId),
+    /// Play a GIF or recording in History's player (opens History).
+    PlayItem(ItemId),
     DeleteItem(ItemId),
     StarItem(ItemId, bool),
     /// Show a transient message toast (errors, "Text copied", etc.).

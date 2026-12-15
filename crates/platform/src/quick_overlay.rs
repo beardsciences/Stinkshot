@@ -135,9 +135,11 @@ fn fill(img: &Rgba, dim: &mut [u8], clear: &mut [u8]) {
         {
             s.spawn(move || {
                 for ((p, dp), cp) in src
-                    .chunks_exact(4)
-                    .zip(d.chunks_exact_mut(4))
-                    .zip(c.chunks_exact_mut(4))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(d.as_chunks_mut::<4>().0)
+                    .zip(c.as_chunks_mut::<4>().0)
                 {
                     cp.copy_from_slice(&[p[2], p[1], p[0], 0]);
                     dp.copy_from_slice(&[
@@ -509,7 +511,7 @@ mod tests {
     #[test]
     fn fill_dims_and_swizzles() {
         let mut img = Rgba::new(3, 2);
-        for (i, p) in img.data.chunks_exact_mut(4).enumerate() {
+        for (i, p) in img.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             p.copy_from_slice(&[255, (i * 40) as u8, 0, 255]);
         }
         let mut d = vec![0u8; 24];

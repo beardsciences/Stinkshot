@@ -30,6 +30,11 @@ pub fn set_text(_text: &str) -> anyhow::Result<()> {
 }
 
 /// Not supported on this OS yet; always an error.
+pub fn set_files(_paths: &[std::path::PathBuf]) -> anyhow::Result<()> {
+    Err(unsupported())
+}
+
+/// Not supported on this OS yet; always an error.
 pub fn set_file_and_image(_path: &std::path::Path, _img: Option<&Rgba>) -> anyhow::Result<()> {
     Err(unsupported())
 }

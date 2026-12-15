@@ -1813,7 +1813,9 @@ impl Shell {
             Command::CaptureWindow => self.capture_window(),
             Command::CaptureFullscreen => self.capture_fullscreen(),
             Command::CaptureScrolling => {
-                self.begin_overlay(OverlayMode::SelectRegion(RegionPurpose::Scrolling))
+                if !self.region_hotkey(RegionPurpose::Scrolling) {
+                    self.begin_overlay(OverlayMode::SelectRegion(RegionPurpose::Scrolling))
+                }
             }
             Command::OcrRegion => {
                 if self.shared.ocr.is_none() {
@@ -1887,9 +1889,16 @@ impl Shell {
                 }
             }
             Command::CopyItemImage(id) => workers::copy_item_image(&self.env(), id),
+            Command::CopyItemFiles(ids) => workers::copy_item_files(&self.env(), ids),
             Command::CopyItemText(id) => workers::copy_item_text(&self.env(), id),
             Command::RevealItem(id) => workers::reveal_item(&self.env(), id),
             Command::OpenItem(id) => workers::open_item(&self.env(), id),
+            Command::PlayItem(id) => {
+                self.open_history();
+                if let Some(h) = &mut self.history_win {
+                    h.s.play(id);
+                }
+            }
             Command::DeleteItem(id) => workers::delete_item(&self.env(), id),
             Command::StarItem(id, starred) => {
                 if let Err(e) = self.shared.history.set_starred(id, starred) {
@@ -2676,11 +2685,28 @@ impl Shell {
 
     // ------------------------------------------------------------------ recording
 
+    /// The Record or Scrolling command while the capture overlay has a region selected:
+    /// that region is recorded or scroll-captured, like the action bar's buttons.
+    fn region_hotkey(&mut self, purpose: RegionPurpose) -> bool {
+        let taken = self
+            .overlay
+            .as_mut()
+            .is_some_and(|o| o.s.region_hotkey(purpose));
+        if taken {
+            self.touch();
+        }
+        taken
+    }
+
     /// Hotkey/CLI/tray "record": start selecting, or stop/cancel the running one.
     fn record_command(&mut self) {
         match &self.rec {
             Rec::Idle => {
-                if self.overlay.is_some() || self.window_capture_pending || self.scroll.is_some() {
+                if self.region_hotkey(RegionPurpose::Record)
+                    || self.overlay.is_some()
+                    || self.window_capture_pending
+                    || self.scroll.is_some()
+                {
                     return;
                 }
                 self.begin_overlay(OverlayMode::SelectRegion(RegionPurpose::Record));
@@ -3132,7 +3158,7 @@ impl Shell {
                 item,
                 path,
             } => {
-                let item = Some(item).filter(|_| self.in_history(&path));
+                let item = self.in_history(&path).then_some(item);
                 self.add_pin(image, title, item, None)
             }
             WorkerMsg::ScrollProgress {
@@ -3520,7 +3546,7 @@ impl Shell {
                     let self_update = r.installer.is_some() && crate::update::can_self_update();
                     if (first || forced) && !self.update_installing && !install {
                         self.push_toast(ToastKind::Update {
-                            title: tr!("shell.update.available", tag = r.tag).to_string(),
+                            title: tr!("shell.update.available", tag = r.tag),
                             body: if self_update {
                                 tr!("shell.update.available.install").to_string()
                             } else {
@@ -3589,7 +3615,7 @@ impl Shell {
         workers::remove_update_download();
         if updated && self.shared.config.general.show_toast {
             self.push_toast(ToastKind::Updated {
-                title: tr!("shell.update.updated", v = current).to_string(),
+                title: tr!("shell.update.updated", v = current),
                 body: String::new(),
             });
         }
@@ -4136,8 +4162,7 @@ impl Shell {
 
     fn drain_outbox(&mut self) {
         if !self.shared.outbox.is_empty() {
-            let drained: Vec<Command> = self.shared.outbox.drain(..).collect();
-            self.pending.extend(drained);
+            self.pending.extend(self.shared.outbox.drain(..));
         }
     }
 }

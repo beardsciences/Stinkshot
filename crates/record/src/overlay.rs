@@ -718,7 +718,7 @@ mod tests {
 
     fn solid_pixmap(w: u32, h: u32, bgr: [u8; 3]) -> Pixmap {
         let mut p = Pixmap::new(w, h).unwrap();
-        for px in p.data_mut().chunks_exact_mut(4) {
+        for px in p.data_mut().as_chunks_mut::<4>().0 {
             px.copy_from_slice(&[bgr[0], bgr[1], bgr[2], 255]);
         }
         p
@@ -752,7 +752,7 @@ mod tests {
         let mut pix = solid_pixmap(200, 200, [0, 0, 0]);
         // pure green frame (BGRA)
         let mut bgra = vec![0u8; 80 * 60 * 4];
-        for p in bgra.chunks_exact_mut(4) {
+        for p in bgra.as_chunks_mut::<4>().0 {
             p.copy_from_slice(&[0, 255, 0, 255]);
         }
         let frame = WebcamFrame {
@@ -791,7 +791,9 @@ mod tests {
         );
         let lit = pix
             .data()
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| p[0] > 200 && p[1] > 200 && p[2] > 200)
             .count();
         assert!(lit > 50, "expected white glyph pixels, got {lit}");

@@ -11,11 +11,18 @@ write entries for people who use Stinkshot, not for people who read the diff.
 
 ### Added
 
-- History selects several captures at once: Ctrl+Click, Shift+Click or Ctrl+A, then star or
-  delete them together. Esc goes back to one.
+- History selects several captures at once: Ctrl+Click, Shift+Click or Ctrl+A, then copy
+  their files (Ctrl+C), star or delete them together. Esc goes back to one.
+- GIFs and recordings play inside History. A card previews silently while you point at it or
+  have it selected, and Play opens a player with sound, a seek bar and keys (Space, the arrows,
+  M, Esc). The player has Open in Default App, and Play on a recording's notification opens
+  the player too.
 
 ### Changed
 
+- Record This Area and Scroll Capture This Area are their own buttons on the capture toolbar,
+  no longer inside a More menu. With a region selected, the Record and Scrolling Capture
+  hotkeys do the same.
 - The Windows Text size setting now scales all text in Settings, History, Help, the tour, the
   Trim window and the editor's side panels. The capture toolbar, notifications, the recording
   bar and pinned images keep their size.

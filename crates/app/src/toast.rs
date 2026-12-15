@@ -99,9 +99,8 @@ fn button_widths(needs: &[f32], avail: f32) -> Vec<f32> {
                     .collect();
             }
         }
-    } else {
-        needs.iter().map(|w| w * avail / total).collect()
     }
+    needs.iter().map(|w| w * avail / total).collect()
 }
 const DISMISS: f32 = 28.0;
 /// Tallest toast (capture with actions); used as the stack pitch.
@@ -158,7 +157,7 @@ impl ToastAction {
             ToastAction::CopyText => Command::CopyItemText(item?),
             ToastAction::Folder => Command::RevealItem(item?),
             ToastAction::Delete => Command::DeleteItem(item?),
-            ToastAction::Play => Command::OpenItem(item?),
+            ToastAction::Play => Command::PlayItem(item?),
             ToastAction::UpdateNow | ToastAction::Download => Command::InstallUpdate,
             ToastAction::WhatsNew => Command::OpenReleasePage,
         })
@@ -543,7 +542,7 @@ impl Surface for Toast {
                     if can_edit {
                         command = Some(Command::EditItem(id));
                     } else if is_recording {
-                        command = Some(Command::OpenItem(id));
+                        command = Some(Command::PlayItem(id));
                     }
                     close = command.is_some() || close;
                 }
@@ -912,7 +911,7 @@ mod tests {
         ));
         assert!(matches!(
             ToastAction::Play.command(Some(7)).unwrap(),
-            Command::OpenItem(7)
+            Command::PlayItem(7)
         ));
     }
 

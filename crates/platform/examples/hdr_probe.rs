@@ -31,7 +31,7 @@ mod probe {
     fn avg(img: &stinkshot_core::Rgba) -> [f32; 3] {
         let mut s = [0f64; 3];
         let n = (img.width * img.height).max(1) as f64;
-        for p in img.data.chunks_exact(4) {
+        for p in img.data.as_chunks::<4>().0 {
             for i in 0..3 {
                 s[i] += p[i] as f64;
             }
@@ -148,7 +148,7 @@ mod probe {
         let (w, h) = (3840usize, 2160usize);
         let pitch = w * 8;
         let mut src = vec![0u8; pitch * h];
-        for (i, px) in src.chunks_exact_mut(8).enumerate() {
+        for (i, px) in src.as_chunks_mut::<8>().0.iter_mut().enumerate() {
             // mostly SDR content with a band of HDR highlights
             let v = if i % w < 200 {
                 9.0

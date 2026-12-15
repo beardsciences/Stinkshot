@@ -389,7 +389,12 @@ fn fill_pixmap(pm: &mut Pixmap, rect: PxRect, color: [u8; 4]) {
 fn rgba_to_pixmap(img: &Rgba) -> Option<Pixmap> {
     let mut pm = Pixmap::new(img.width, img.height)?;
     let dst = pm.data_mut();
-    for (d, s) in dst.chunks_exact_mut(4).zip(img.data.chunks_exact(4)) {
+    for (d, s) in dst
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(img.data.as_chunks::<4>().0)
+    {
         let a = s[3] as u32;
         if a == 255 {
             d.copy_from_slice(s);
