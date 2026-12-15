@@ -132,6 +132,28 @@ pub enum SheetFor {
 }
 
 /// The cheat sheet for an overlay.
+/// Adds Record This Area and Scroll Capture This Area to the Finish group, each with its
+/// global hotkey (skipped when unset). For the screen overlay, where a selected region can
+/// be handed to either (`Overlay::region_hotkey`).
+pub fn add_region_actions(sheet: &mut Sheet, h: &stinkshot_core::config::Hotkeys) {
+    let Some((_, finish)) = sheet.last_mut() else {
+        return;
+    };
+    let rows = [
+        (&h.record, tr!("overlay.action.record_area")),
+        (&h.scrolling, tr!("overlay.action.scroll_area")),
+    ];
+    // Before Esc and the help row, which stay last.
+    let mut at = finish.len().saturating_sub(2);
+    for (key, what) in rows {
+        let key = crate::hotkeys::display(key);
+        if !key.is_empty() {
+            finish.insert(at, (key, what));
+            at += 1;
+        }
+    }
+}
+
 pub fn sheet(mode: SheetFor) -> Sheet {
     let select_only = mode == SheetFor::Region;
     let select = vec![
@@ -439,6 +461,26 @@ mod tests {
         for (_, what) in &s[1].1 {
             assert!(!what.contains('('), "no shortcut suffix left in {what}");
         }
+    }
+
+    #[test]
+    fn region_actions_join_finish_with_their_hotkeys() {
+        let h = stinkshot_core::config::Hotkeys {
+            record: "Control+Alt+KeyR".into(),
+            scrolling: String::new(),
+            ..Default::default()
+        };
+        let mut s = sheet(SheetFor::Capture);
+        let before = s[5].1.len();
+        add_region_actions(&mut s, &h);
+        let finish = &s[5].1;
+        // Scrolling has no hotkey, so only Record is listed; Esc and help stay last.
+        assert_eq!(finish.len(), before + 1);
+        assert_eq!(
+            finish[before - 2],
+            ("Ctrl+Alt+R".to_string(), "Record This Area")
+        );
+        assert_eq!(finish[before - 1].0, "Esc");
     }
 
     #[test]

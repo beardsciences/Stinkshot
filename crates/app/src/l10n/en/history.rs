@@ -110,6 +110,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "history.player.time" => "{pos} of {dur}",
         "history.player.open_default" => "Open in Default App",
         "history.player.close" => "Close",
+        "history.player.key.space" => "Space",
         "history.player.failed" => "Can't Play This File",
         "history.player.failed.body" => "Open it in the default app instead.",
         _ => return None,
@@ -217,6 +218,7 @@ pub const KEYS: &[&str] = &[
     "history.player.time",
     "history.player.open_default",
     "history.player.close",
+    "history.player.key.space",
     "history.player.failed",
     "history.player.failed.body",
 ];

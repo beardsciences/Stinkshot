@@ -16,13 +16,15 @@ write entries for people who use Stinkshot, not for people who read the diff.
 - GIFs and recordings play inside History. A card previews silently while you point at it or
   have it selected, and Play opens a player with sound, a seek bar and keys (Space, the arrows,
   M, Esc). The player has Open in Default App, and Play on a recording's notification opens
-  the player too.
+  the player too. Clips under ten seconds show tenths of a second, the arrows move a tenth of
+  a short clip, and the seek bar shows the time under the pointer.
 
 ### Changed
 
 - Record This Area and Scroll Capture This Area are their own buttons on the capture toolbar,
   no longer inside a More menu. With a region selected, the Record and Scrolling Capture
-  hotkeys do the same.
+  hotkeys do the same, and the shortcut sheet (F1) lists them.
+- The capture toolbar's buttons are grouped with dividers: edit, output, record, finish.
 - The Windows Text size setting now scales all text in Settings, History, Help, the tour, the
   Trim window and the editor's side panels. The capture toolbar, notifications, the recording
   bar and pinned images keep their size.

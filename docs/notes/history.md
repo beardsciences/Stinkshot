@@ -130,6 +130,14 @@ the stored base too (`annotate::stored_form`), so the sidecar JSON no longer hol
 this order: `sync` (folder change, thumbnails, re-query triggers), `read_keys` (returns
 `GridKeys`), the drawing closure (sidebar, top bar, grid, action bar: still about 1,050 lines,
 it writes its results into locals because it borrows disjoint fields), applying those results,
-`delete_prompt`, `show_player`. Behavior is unchanged; the History renders were compared
-before and after. Splitting the drawing closure needs its two dozen result locals gathered
-into a struct first; not done.
+`delete_prompt`, `show_player`. The sidebar is `draw_sidebar` (a free function: `Sidebar` in,
+`SidebarOut` back), and its fixed rows and app rows share `paint_nav_row`. Behavior is
+unchanged. Check with the `surface_shots` renders, comparing RGB: Pillow's `getbbox()` on an
+RGBA difference looks at alpha only and calls any two opaque renders identical (that mistake
+was made here once). Expect differences only in the timestamps, the animated logo and spinner,
+and the player's position. Splitting the rest of the drawing closure (header, grid, action
+bar) needs its two dozen result locals gathered into a struct first; not done.
+
+Player details (Dec 15 2026): `fmt_time_in` shows tenths for clips under 10 s; `seek_step` is
+5 s, or a tenth of a clip under 50 s; the scrubber paints the time under the pointer; button
+tooltips carry the key (`tip_key`), while the accessible name stays the bare name.

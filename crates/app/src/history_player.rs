@@ -198,6 +198,33 @@ pub fn fmt_time(d: Duration) -> String {
     }
 }
 
+/// The time shown while playing a clip `total` long. Clips under ten seconds (most GIFs) get
+/// tenths, so the readout moves with the picture instead of sitting on `0:00`.
+pub fn fmt_time_in(d: Duration, total: Duration) -> String {
+    if total < Duration::from_secs(10) {
+        let tenths = d.as_millis() / 100;
+        format!("0:{:02}.{}", tenths / 10, tenths % 10)
+    } else {
+        fmt_time(d)
+    }
+}
+
+/// How far Left and Right move: 5 s, or a tenth of a clip shorter than 50 s (so a short GIF
+/// takes ten presses to cross, not one).
+pub fn seek_step(total: Duration) -> Duration {
+    let long = Duration::from_secs(5);
+    if total.is_zero() || total >= long * 10 {
+        long
+    } else {
+        (total / 10).max(Duration::from_millis(100))
+    }
+}
+
+/// A tooltip that names the key: "Pause (Space)".
+fn tip_key(name: &str, key: &str) -> String {
+    tr!("overlay.mode.tip_key", name = name, key = key)
+}
+
 const TOP_H: f32 = 56.0;
 const BOTTOM_H: f32 = 64.0;
 const BG: Color32 = Color32::from_rgb(0x0c, 0x0c, 0x0e);
@@ -257,7 +284,7 @@ impl Viewer {
             self.player.toggle();
         }
         if left || right {
-            let step = Duration::from_secs(5);
+            let step = seek_step(dur);
             let pos = self.player.position();
             let to = if left {
                 pos.saturating_sub(step)
@@ -389,13 +416,24 @@ impl Viewer {
             open_r,
             Icon::OpenWindow,
             open_default,
+            open_default,
         )
         .clicked()
         {
             *action = ViewerAction::OpenDefault;
         }
         let close = tr!("history.player.close");
-        if round_button(ui, "hist_viewer_close", close_r, Icon::Close, close).clicked() {
+        let close_tip = tip_key(close, "Esc");
+        if round_button(
+            ui,
+            "hist_viewer_close",
+            close_r,
+            Icon::Close,
+            close,
+            &close_tip,
+        )
+        .clicked()
+        {
             *action = ViewerAction::Close;
         }
 
@@ -461,7 +499,8 @@ impl Viewer {
         } else {
             (Icon::Play, tr!("history.act.play"))
         };
-        let play = round_button(ui, "hist_viewer_play", play_r, icon, name);
+        let play_tip = tip_key(name, tr!("history.player.key.space"));
+        let play = round_button(ui, "hist_viewer_play", play_r, icon, name, &play_tip);
         if play.clicked() {
             self.player.toggle();
         }
@@ -486,7 +525,8 @@ impl Viewer {
             } else {
                 Icon::Speaker
             };
-            if round_button(ui, "hist_viewer_mute", mute_r, icon, name).clicked() {
+            let tip = tip_key(name, "M");
+            if round_button(ui, "hist_viewer_mute", mute_r, icon, name, &tip).clicked() {
                 self.player.set_muted(!muted);
             }
             mute_r.left() - 12.0
@@ -494,15 +534,16 @@ impl Viewer {
             screen.right() - 20.0
         };
         let pos = self.player.position();
-        let pos_txt = fmt_time(pos);
-        let dur_txt = fmt_time(dur);
+        let pos_txt = fmt_time_in(pos, dur);
+        let dur_txt = fmt_time_in(dur, dur);
         let time_font = uc::font(12.0);
         let tw = painter
             .layout_no_wrap(
-                if dur_txt.len() > 4 {
-                    "0:00:00"
-                } else {
-                    "00:00"
+                // The widest the readout gets, so the track does not shift as digits change.
+                match dur_txt.len() {
+                    0..=4 => "00:00",
+                    5 | 6 => "0:00.0",
+                    _ => "0:00:00",
                 }
                 .to_string(),
                 time_font.clone(),
@@ -604,6 +645,24 @@ impl Viewer {
         if resp.hovered() || resp.dragged() || resp.has_focus() {
             painter.circle_filled(pos2(done.right(), y), 7.0, Color32::WHITE);
         }
+        // The time under the pointer, so a click lands where it was aimed.
+        if !dur.is_zero()
+            && (resp.hovered() || resp.dragged())
+            && let Some(p) = ui.ctx().pointer_latest_pos()
+        {
+            let x = p.x.clamp(track.left(), track.right());
+            let at = fmt_time_in(dur.mul_f32(frac_at(x)), dur);
+            let g = painter.layout_no_wrap(at, uc::font(11.0), Color32::WHITE);
+            let size = g.size() + vec2(12.0, 6.0);
+            let screen = ui.ctx().content_rect();
+            let cx = x.clamp(
+                screen.left() + size.x / 2.0 + 4.0,
+                screen.right() - size.x / 2.0 - 4.0,
+            );
+            let pill = Rect::from_center_size(pos2(cx, track.top() - size.y / 2.0 - 2.0), size);
+            painter.rect_filled(pill, CornerRadius::same(5), Color32::from_gray(0x2c));
+            painter.galley(pill.min + vec2(6.0, 3.0), g, Color32::WHITE);
+        }
     }
 }
 
@@ -623,9 +682,16 @@ fn keep_arrows(ui: &egui::Ui, resp: &egui::Response) {
     }
 }
 
-/// A round icon button on the dark player: white glyph, soft hover fill, named for screen
-/// readers by its tooltip.
-fn round_button(ui: &mut egui::Ui, id: &str, r: Rect, icon: Icon, name: &str) -> egui::Response {
+/// A round icon button on the dark player: white glyph, soft hover fill. `name` is what a
+/// screen reader says; `tip` is the tooltip (the name, with its key when it has one).
+fn round_button(
+    ui: &mut egui::Ui,
+    id: &str,
+    r: Rect,
+    icon: Icon,
+    name: &str,
+    tip: &str,
+) -> egui::Response {
     let resp = ui.interact(r, ui.scope_id().with(id), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, name));
     keep_arrows(ui, &resp);
@@ -656,7 +722,7 @@ fn round_button(ui: &mut egui::Ui, id: &str, r: Rect, icon: Icon, name: &str) ->
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    resp.on_hover_text(name)
+    resp.on_hover_text(tip)
 }
 
 #[cfg(test)]
@@ -669,6 +735,30 @@ mod tests {
         assert_eq!(fmt_time(Duration::from_millis(9_999)), "0:09");
         assert_eq!(fmt_time(Duration::from_secs(63)), "1:03");
         assert_eq!(fmt_time(Duration::from_secs(3600 + 62)), "1:01:02");
+    }
+
+    #[test]
+    fn short_clips_count_in_tenths() {
+        let gif = Duration::from_millis(1_400);
+        assert_eq!(fmt_time_in(Duration::from_millis(730), gif), "0:00.7");
+        assert_eq!(fmt_time_in(gif, gif), "0:01.4");
+        let long = Duration::from_secs(42);
+        assert_eq!(fmt_time_in(Duration::from_millis(730), long), "0:00");
+    }
+
+    #[test]
+    fn arrows_step_a_tenth_of_a_short_clip() {
+        assert_eq!(seek_step(Duration::from_secs(120)), Duration::from_secs(5));
+        assert_eq!(seek_step(Duration::from_secs(50)), Duration::from_secs(5));
+        assert_eq!(
+            seek_step(Duration::from_secs(3)),
+            Duration::from_millis(300)
+        );
+        assert_eq!(
+            seek_step(Duration::from_millis(400)),
+            Duration::from_millis(100)
+        );
+        assert_eq!(seek_step(Duration::ZERO), Duration::from_secs(5));
     }
 
     #[test]

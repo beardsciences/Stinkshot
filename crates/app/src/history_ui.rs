@@ -1566,253 +1566,31 @@ impl Surface for HistoryWindow {
             uc::layer_edges(ui, main, 8.0, p.stroke);
 
             // ---------------- Sidebar ----------------
-            let sel_fill = if shared.dark {
-                Color32::from_white_alpha(18)
-            } else {
-                Color32::from_black_alpha(14)
-            };
+            let side = draw_sidebar(
+                ui,
+                sidebar,
+                &Sidebar {
+                    p,
+                    accent,
+                    dark: shared.dark,
+                    stats: &stats,
+                    filter: &filter,
+                    apps,
+                    retention: &retention,
+                },
+            );
+            if side.filter.is_some() {
+                new_filter = side.filter;
+            }
+            open_settings |= side.open_settings;
+            open_retention |= side.open_retention;
+
+            // ---------------- Main: header ----------------
             let hover_fill = if shared.dark {
                 Color32::from_white_alpha(10)
             } else {
                 Color32::from_black_alpha(8)
             };
-            let mut y = sidebar.top() + 8.0;
-            let nav_row = |ui: &mut egui::Ui,
-                           y: &mut f32,
-                           h: f32,
-                           label: &str,
-                           count: Option<u64>,
-                           active: bool,
-                           id: String|
-             -> bool {
-                let r =
-                    Rect::from_min_size(pos2(sidebar.left() + 12.0, *y), vec2(SIDEBAR_W - 24.0, h));
-                *y += h + SIDEBAR_ROW_GAP;
-                let resp = ui.interact(r, ui.scope_id().with(("hist_nav", id)), Sense::click());
-                crate::a11y::describe(&resp, egui::accesskit::Role::Tab, label, Some(active));
-                if active {
-                    ui.painter().rect_filled(r, CornerRadius::same(6), sel_fill);
-                    ui.painter().rect_filled(
-                        Rect::from_min_size(
-                            pos2(r.left() + 2.0, r.center().y - 8.0),
-                            vec2(3.0, 16.0),
-                        ),
-                        CornerRadius::same(2),
-                        accent,
-                    );
-                } else if resp.hovered() {
-                    ui.painter()
-                        .rect_filled(r, CornerRadius::same(6), hover_fill);
-                }
-                let mut job = egui::text::LayoutJob::single_section(
-                    label.to_string(),
-                    egui::TextFormat::simple(uc::font(13.0), p.text),
-                );
-                job.wrap = egui::text::TextWrapping {
-                    max_width: r.width() - 20.0 - 52.0,
-                    max_rows: 1,
-                    break_anywhere: true,
-                    overflow_character: Some('\u{2026}'),
-                };
-                let g = ui.painter().layout_job(job);
-                ui.painter().galley(
-                    pos2(r.left() + 12.0, r.center().y - g.size().y / 2.0),
-                    g,
-                    p.text,
-                );
-                if let Some(c) = count {
-                    ui.painter().text(
-                        pos2(r.right() - 10.0, r.center().y),
-                        Align2::RIGHT_CENTER,
-                        uc::fmt_thousands(c),
-                        uc::font(13.0),
-                        p.text_tertiary,
-                    );
-                }
-                resp.clicked()
-            };
-            if nav_row(
-                ui,
-                &mut y,
-                SIDEBAR_ROW_H,
-                tr!("history.nav.all"),
-                Some(stats.count),
-                filter == Filter::All,
-                "all".into(),
-            ) {
-                new_filter = Some(Filter::All);
-            }
-            if nav_row(
-                ui,
-                &mut y,
-                SIDEBAR_ROW_H,
-                tr!("history.nav.starred"),
-                Some(stats.starred),
-                filter == Filter::Starred,
-                "starred".into(),
-            ) {
-                new_filter = Some(Filter::Starred);
-            }
-            if nav_row(
-                ui,
-                &mut y,
-                SIDEBAR_ROW_H,
-                tr!("history.nav.recordings"),
-                Some(stats.recordings),
-                filter == Filter::Recordings,
-                "rec".into(),
-            ) {
-                new_filter = Some(Filter::Recordings);
-            }
-            y += 14.0;
-            // No heading over an empty list.
-            if !apps.is_empty() {
-                ui.painter().text(
-                    pos2(sidebar.left() + 22.0, y),
-                    Align2::LEFT_TOP,
-                    tr!("history.nav.source_app"),
-                    uc::font(12.0),
-                    p.text_tertiary,
-                );
-            }
-            y += 24.0;
-
-            // Footer first so the app list knows how much room it has.
-            let footer_g = ui.painter().layout(
-                retention.clone(),
-                uc::font(12.0),
-                p.text_tertiary,
-                SIDEBAR_W - 44.0,
-            );
-            let footer_h = footer_g.size().y + 24.0;
-            // Link to Settings at the very bottom (same place as Settings' link to History).
-            if uc::sidebar_link(
-                ui,
-                sidebar,
-                Icon::Settings,
-                tr!("history.nav.settings"),
-                "Ctrl+,",                                         // l10n-ok
-                &tr!("history.nav.settings_tip", key = "Ctrl+,"), // l10n-ok
-                shared.dark,
-            )
-            .clicked()
-            {
-                open_settings = true;
-            }
-            let footer_top = uc::sidebar_link_top(sidebar) - footer_h + 8.0;
-            // The retention summary links straight to Settings > History, where it is changed.
-            let footer_link = Rect::from_min_size(
-                pos2(sidebar.left() + 12.0, footer_top + 4.0),
-                vec2(SIDEBAR_W - 24.0, footer_g.size().y + 16.0),
-            );
-            let footer_resp = ui
-                .interact(
-                    footer_link,
-                    ui.scope_id().with("hist_retention"),
-                    Sense::click(),
-                )
-                .on_hover_text(tr!("history.retention.tip"));
-            crate::a11y::role(&footer_resp, egui::accesskit::Role::Link);
-            if footer_resp.hovered() {
-                ui.painter().rect_filled(
-                    footer_link,
-                    CornerRadius::same(6),
-                    theme::subtle_fill(
-                        shared.dark,
-                        1 + footer_resp.is_pointer_button_down_on() as u8,
-                    ),
-                );
-            }
-            if footer_resp.clicked() {
-                open_retention = true;
-            }
-            ui.painter().galley(
-                pos2(sidebar.left() + 22.0, footer_top + 12.0),
-                footer_g,
-                if footer_resp.hovered() {
-                    p.text_secondary
-                } else {
-                    p.text_tertiary
-                },
-            );
-            let list_rect = Rect::from_min_max(
-                pos2(sidebar.left(), y),
-                pos2(sidebar.right(), (footer_top - 4.0).max(y)),
-            );
-            ui.scope_builder(UiBuilder::new().max_rect(list_rect), |ui| {
-                ScrollArea::vertical()
-                    .id_salt("hist_apps")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        // The same pitch as the rows above: no item spacing on top of the gap.
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        for (name, count) in apps {
-                            let active = matches!(&filter, Filter::App(a) if a == name);
-                            let r = Rect::from_min_size(
-                                pos2(sidebar.left() + 12.0, ui.cursor().top()),
-                                // As wide as the rows above (counts line up); the scroll bar has the
-                                // 12 pt beside them.
-                                vec2(SIDEBAR_W - 24.0, SIDEBAR_ROW_H),
-                            );
-                            ui.allocate_rect(r, Sense::hover());
-                            let resp = ui.interact(
-                                r,
-                                ui.scope_id().with(("hist_app", name.as_str())),
-                                Sense::click(),
-                            );
-                            crate::a11y::describe_with(
-                                &resp,
-                                egui::accesskit::Role::Tab,
-                                Some(active),
-                                || pretty_app(name),
-                            );
-                            if active {
-                                ui.painter().rect_filled(r, CornerRadius::same(6), sel_fill);
-                                ui.painter().rect_filled(
-                                    Rect::from_min_size(
-                                        pos2(r.left() + 2.0, r.center().y - 8.0),
-                                        vec2(3.0, 16.0),
-                                    ),
-                                    CornerRadius::same(2),
-                                    accent,
-                                );
-                            } else if resp.hovered() {
-                                ui.painter()
-                                    .rect_filled(r, CornerRadius::same(6), hover_fill);
-                            }
-                            // One line with an ellipsis, clear of the count (as `nav_row`).
-                            let mut job = egui::text::LayoutJob::single_section(
-                                pretty_app(name),
-                                egui::TextFormat::simple(uc::font(13.0), p.text),
-                            );
-                            job.wrap = egui::text::TextWrapping {
-                                max_width: r.width() - 20.0 - 52.0,
-                                max_rows: 1,
-                                break_anywhere: true,
-                                overflow_character: Some('\u{2026}'),
-                            };
-                            let g = ui.painter().layout_job(job);
-                            ui.painter().galley(
-                                pos2(r.left() + 12.0, r.center().y - g.size().y / 2.0),
-                                g,
-                                p.text,
-                            );
-                            ui.painter().text(
-                                pos2(r.right() - 10.0, r.center().y),
-                                Align2::RIGHT_CENTER,
-                                uc::fmt_thousands(*count),
-                                uc::font(13.0),
-                                p.text_tertiary,
-                            );
-                            if resp.clicked() {
-                                new_filter = Some(Filter::App(name.clone()));
-                            }
-                            ui.add_space(SIDEBAR_ROW_GAP);
-                        }
-                    });
-            });
-
-            // ---------------- Main: header ----------------
             let inner = main.shrink2(vec2(22.0, 18.0));
             let header = Rect::from_min_size(inner.min, vec2(inner.width(), 36.0));
             // Size the folder button and date picker to their text so longer languages fit.
@@ -2732,6 +2510,224 @@ fn snippet_job(s: &Snippet, p: &theme::Palette) -> egui::text::LayoutJob {
     }
     job.append(&s.text[at..], 0.0, plain);
     job
+}
+
+/// What the sidebar shows.
+struct Sidebar<'a> {
+    p: &'a theme::Palette,
+    accent: Color32,
+    dark: bool,
+    stats: &'a Stats,
+    filter: &'a Filter,
+    /// Source apps with their capture counts.
+    apps: &'a [(String, u64)],
+    /// "Keeping 30 days · 1.2 GB used".
+    retention: &'a str,
+}
+
+/// What was clicked in the sidebar this frame.
+#[derive(Default)]
+struct SidebarOut {
+    filter: Option<Filter>,
+    open_settings: bool,
+    open_retention: bool,
+}
+
+/// One sidebar row: the selection or hover fill, the label on one line with an ellipsis,
+/// and the count at the right.
+fn paint_nav_row(ui: &egui::Ui, s: &Sidebar<'_>, r: Rect, hovered: bool, row: (String, u64, bool)) {
+    let (label, count, active) = row;
+    let fill = |strong: u8, soft: u8| {
+        if s.dark {
+            Color32::from_white_alpha(strong)
+        } else {
+            Color32::from_black_alpha(soft)
+        }
+    };
+    if active {
+        ui.painter()
+            .rect_filled(r, CornerRadius::same(6), fill(18, 14));
+        ui.painter().rect_filled(
+            Rect::from_min_size(pos2(r.left() + 2.0, r.center().y - 8.0), vec2(3.0, 16.0)),
+            CornerRadius::same(2),
+            s.accent,
+        );
+    } else if hovered {
+        ui.painter()
+            .rect_filled(r, CornerRadius::same(6), fill(10, 8));
+    }
+    let mut job = egui::text::LayoutJob::single_section(
+        label,
+        egui::TextFormat::simple(uc::font(13.0), s.p.text),
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: r.width() - 20.0 - 52.0,
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('\u{2026}'),
+    };
+    let g = ui.painter().layout_job(job);
+    ui.painter().galley(
+        pos2(r.left() + 12.0, r.center().y - g.size().y / 2.0),
+        g,
+        s.p.text,
+    );
+    ui.painter().text(
+        pos2(r.right() - 10.0, r.center().y),
+        Align2::RIGHT_CENTER,
+        uc::fmt_thousands(count),
+        uc::font(13.0),
+        s.p.text_tertiary,
+    );
+}
+
+/// The sidebar: All Captures, Starred and Recordings, the source apps (scrolling), the
+/// retention summary and the link to Settings.
+fn draw_sidebar(ui: &mut egui::Ui, sidebar: Rect, s: &Sidebar<'_>) -> SidebarOut {
+    let mut out = SidebarOut::default();
+    let p = s.p;
+    let mut y = sidebar.top() + 8.0;
+    let fixed = [
+        (tr!("history.nav.all"), s.stats.count, Filter::All, "all"),
+        (
+            tr!("history.nav.starred"),
+            s.stats.starred,
+            Filter::Starred,
+            "starred",
+        ),
+        (
+            tr!("history.nav.recordings"),
+            s.stats.recordings,
+            Filter::Recordings,
+            "rec",
+        ),
+    ];
+    for (label, count, filter, id) in fixed {
+        let r = Rect::from_min_size(
+            pos2(sidebar.left() + 12.0, y),
+            vec2(SIDEBAR_W - 24.0, SIDEBAR_ROW_H),
+        );
+        y += SIDEBAR_ROW_H + SIDEBAR_ROW_GAP;
+        let resp = ui.interact(
+            r,
+            ui.scope_id().with(("hist_nav", id.to_string())),
+            Sense::click(),
+        );
+        let active = *s.filter == filter;
+        crate::a11y::describe(&resp, egui::accesskit::Role::Tab, label, Some(active));
+        paint_nav_row(ui, s, r, resp.hovered(), (label.to_string(), count, active));
+        if resp.clicked() {
+            out.filter = Some(filter);
+        }
+    }
+    y += 14.0;
+    // No heading over an empty list.
+    if !s.apps.is_empty() {
+        ui.painter().text(
+            pos2(sidebar.left() + 22.0, y),
+            Align2::LEFT_TOP,
+            tr!("history.nav.source_app"),
+            uc::font(12.0),
+            p.text_tertiary,
+        );
+    }
+    y += 24.0;
+
+    // Footer first so the app list knows how much room it has.
+    let footer_g = ui.painter().layout(
+        s.retention.to_owned(),
+        uc::font(12.0),
+        p.text_tertiary,
+        SIDEBAR_W - 44.0,
+    );
+    let footer_h = footer_g.size().y + 24.0;
+    // Link to Settings at the very bottom (same place as Settings' link to History).
+    if uc::sidebar_link(
+        ui,
+        sidebar,
+        Icon::Settings,
+        tr!("history.nav.settings"),
+        "Ctrl+,",                                         // l10n-ok
+        &tr!("history.nav.settings_tip", key = "Ctrl+,"), // l10n-ok
+        s.dark,
+    )
+    .clicked()
+    {
+        out.open_settings = true;
+    }
+    let footer_top = uc::sidebar_link_top(sidebar) - footer_h + 8.0;
+    // The retention summary links straight to Settings > History, where it is changed.
+    let footer_link = Rect::from_min_size(
+        pos2(sidebar.left() + 12.0, footer_top + 4.0),
+        vec2(SIDEBAR_W - 24.0, footer_g.size().y + 16.0),
+    );
+    let footer_resp = ui
+        .interact(
+            footer_link,
+            ui.scope_id().with("hist_retention"),
+            Sense::click(),
+        )
+        .on_hover_text(tr!("history.retention.tip"));
+    crate::a11y::role(&footer_resp, egui::accesskit::Role::Link);
+    if footer_resp.hovered() {
+        ui.painter().rect_filled(
+            footer_link,
+            CornerRadius::same(6),
+            theme::subtle_fill(s.dark, 1 + footer_resp.is_pointer_button_down_on() as u8),
+        );
+    }
+    if footer_resp.clicked() {
+        out.open_retention = true;
+    }
+    ui.painter().galley(
+        pos2(sidebar.left() + 22.0, footer_top + 12.0),
+        footer_g,
+        if footer_resp.hovered() {
+            p.text_secondary
+        } else {
+            p.text_tertiary
+        },
+    );
+    let list_rect = Rect::from_min_max(
+        pos2(sidebar.left(), y),
+        pos2(sidebar.right(), (footer_top - 4.0).max(y)),
+    );
+    ui.scope_builder(UiBuilder::new().max_rect(list_rect), |ui| {
+        ScrollArea::vertical()
+            .id_salt("hist_apps")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                // The same pitch as the rows above: no item spacing on top of the gap.
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (name, count) in s.apps {
+                    let active = matches!(s.filter, Filter::App(a) if a == name);
+                    let r = Rect::from_min_size(
+                        pos2(sidebar.left() + 12.0, ui.cursor().top()),
+                        // As wide as the rows above (counts line up); the scroll bar has the
+                        // 12 pt beside them.
+                        vec2(SIDEBAR_W - 24.0, SIDEBAR_ROW_H),
+                    );
+                    ui.allocate_rect(r, Sense::hover());
+                    let resp = ui.interact(
+                        r,
+                        ui.scope_id().with(("hist_app", name.as_str())),
+                        Sense::click(),
+                    );
+                    crate::a11y::describe_with(
+                        &resp,
+                        egui::accesskit::Role::Tab,
+                        Some(active),
+                        || pretty_app(name),
+                    );
+                    paint_nav_row(ui, s, r, resp.hovered(), (pretty_app(name), *count, active));
+                    if resp.clicked() {
+                        out.filter = Some(Filter::App(name.clone()));
+                    }
+                    ui.add_space(SIDEBAR_ROW_GAP);
+                }
+            });
+    });
+    out
 }
 
 #[allow(clippy::too_many_arguments)]

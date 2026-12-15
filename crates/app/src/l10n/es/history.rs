@@ -114,6 +114,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "history.player.time" => "{pos} de {dur}",
         "history.player.open_default" => "Abrir en la aplicación predeterminada",
         "history.player.close" => "Cerrar",
+        "history.player.key.space" => "Espacio",
         "history.player.failed" => "No se puede reproducir este archivo",
         "history.player.failed.body" => "Ábrelo en la aplicación predeterminada.",
         _ => return None,

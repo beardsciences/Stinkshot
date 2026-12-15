@@ -505,6 +505,8 @@ pub fn action_bar(
                     {
                         out.push(UiAction::ToggleBeautify);
                     }
+                    // What to do with the picture, apart from what is done to it.
+                    separator(ui, pal);
                     let ocr_tip = if ocr {
                         tr!("overlay.tip.copy_text", key = super::keys::COPY_TEXT.label)
                     } else {
@@ -542,6 +544,8 @@ pub fn action_bar(
                     }
                     if let Some((record_tip, scroll_tip)) = st.region_actions {
                         use crate::state::RegionPurpose;
+                        // The region goes somewhere else: not a way to finish this capture.
+                        separator(ui, pal);
                         // One click from a selected region, in the record dot's red.
                         if theme::widgets::icon_button_tinted(
                             ui,
@@ -560,6 +564,7 @@ pub fn action_bar(
                             out.push(UiAction::RegionTo(RegionPurpose::Scrolling));
                         }
                     }
+                    separator(ui, pal);
                     if theme::widgets::icon_button(
                         ui,
                         Icon::Close,

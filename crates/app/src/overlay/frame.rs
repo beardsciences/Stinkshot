@@ -1298,15 +1298,12 @@ impl Overlay {
                     Vec2::new(ref_mon.w as f32 * k, ref_mon.h as f32 * k),
                 )
             };
-            self.help_scroll_max = ui::shortcut_sheet(
-                ctx,
-                center,
-                max,
-                &keys::sheet(mode),
-                self.help_scroll,
-                pal,
-                accent,
-            );
+            let mut sheet = keys::sheet(mode);
+            if self.region_actions() {
+                keys::add_region_actions(&mut sheet, &shared.config.hotkeys);
+            }
+            self.help_scroll_max =
+                ui::shortcut_sheet(ctx, center, max, &sheet, self.help_scroll, pal, accent);
             self.help_scroll = self.help_scroll.min(self.help_scroll_max);
         }
 
