@@ -293,6 +293,15 @@ revisiting only if 4K at 120 FPS still drops frames.
   preview, play to the end and restart on frame 0, paused seeks), `yuv::tests`,
   `gifdec::tests`.
 
+Software-encoded files start one frame in (found Dec 15 2026, on CI): the Microsoft software
+H.264 encoder uses B-frames, the MP4 gets a `ctts` table and no edit list, so the first frame's
+time is one frame (33 ms at 30 fps) instead of 0. A hardware encoder (NVENC here) writes none of
+that and starts at 0. The player is right either way (it shows the frame whose span holds the
+clock), but tests must not assume frame `i` is at `i / fps`: count from the first frame's time
+(`video_tests::seeking_a_paused_video_shows_that_frame`). The picture is 33 ms behind the sound
+in such files; not corrected. To reproduce on a PC with a GPU, call `Encoder::create_with(..,
+false)` in the test's `clip`.
+
 ## Contract changes (additive)
 
 - `Recorder::prepare(RecordOptions) -> Result<Recorder>` and `Recorder::begin(&self)` (Nov 26

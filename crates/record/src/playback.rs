@@ -1276,13 +1276,29 @@ mod video_tests {
         );
         let first = until(&mut pl, 15, |pl| pl.shown.is_some());
         assert_eq!(index(first.last().unwrap()), 0);
-        for (ms, want) in [(510u64, 15u32), (100, 3), (990, 29)] {
+        // The software H.264 encoder (no GPU, as on CI) reorders frames and so starts the
+        // picture one frame into the file; a hardware encoder starts it at 0. Frame numbers
+        // are counted from wherever the first frame is.
+        let start = pl.shown.as_ref().unwrap().pts;
+        assert!((0..=2 * 333_334).contains(&start), "{start}");
+        for ms in [510i64, 110, 990] {
+            let target = ms * 10_000;
             let epoch = pl.epoch + 1;
-            pl.seek(Duration::from_millis(ms));
+            pl.seek(Duration::from_millis(ms as u64));
             let got = until(&mut pl, 15, |pl| {
                 pl.shown.as_ref().is_some_and(|s| s.epoch == epoch)
             });
+            // The frame on screen is the one whose time span holds the target.
+            let s = pl.shown.as_ref().unwrap();
+            assert!(
+                s.pts <= target && target < s.pts + s.dur,
+                "at {ms} ms: {}..{}",
+                s.pts,
+                s.pts + s.dur
+            );
+            let want = ((s.pts - start) as f64 * 30.0 / 1e7).round() as u32;
             assert_eq!(index(got.last().unwrap()), want, "at {ms} ms");
+            assert_eq!(want, ((target - start) * 30 / 10_000_000) as u32);
             assert!(!pl.playing());
         }
         std::fs::remove_dir_all(&d).ok();
