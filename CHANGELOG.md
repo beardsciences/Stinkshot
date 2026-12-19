@@ -25,6 +25,9 @@ write entries for people who use Stinkshot, not for people who read the diff.
   no longer inside a More menu. With a region selected, the Record and Scrolling Capture
   hotkeys do the same, and the shortcut sheet (F1) lists them.
 - The capture toolbar's buttons are grouped with dividers: edit, output, record, finish.
+- The mouse wheel scrolls History and Settings about two and a half times as far per notch,
+  and follows the Windows "lines to scroll" setting. Page Up and Page Down move the History
+  selection a screenful.
 - The Windows Text size setting now scales all text in Settings, History, Help, the tour, the
   Trim window and the editor's side panels. The capture toolbar, notifications, the recording
   bar and pinned images keep their size.

@@ -135,6 +135,9 @@ pub enum Nav {
     Down,
     Home,
     End,
+    /// Up or down by this many rows (a screenful).
+    PageUp(usize),
+    PageDown(usize),
 }
 
 /// Keyboard selection movement in a `cols`-wide grid of `len` items.
@@ -167,6 +170,12 @@ pub fn move_selection(cur: Option<usize>, nav: Nav, cols: usize, len: usize) -> 
         }
         Nav::Home => 0,
         Nav::End => len - 1,
+        Nav::PageUp(rows) => c - cols * rows.max(1).min(c / cols),
+        Nav::PageDown(rows) => {
+            let last_row = (len - 1) / cols;
+            let row = (c / cols + rows.max(1)).min(last_row);
+            (row * cols + c % cols).min(len - 1)
+        }
     })
 }
 
@@ -679,6 +688,8 @@ pub struct HistoryWindow {
     focus_search: bool,
     was_focused: bool,
     cols: usize,
+    /// Whole rows that fit in the grid: what Page Up and Page Down move by.
+    page_rows: usize,
     hwnd: Option<Hwnd>,
     load_error: Option<String>,
     pub(crate) place: uc::Placement,
@@ -740,6 +751,7 @@ impl HistoryWindow {
             focus_search: false,
             was_focused: true,
             cols: 3,
+            page_rows: 1,
             hwnd: None,
             load_error: None,
             place: uc::Placement::under_cursor(),
@@ -1084,6 +1096,8 @@ impl HistoryWindow {
                         (Key::ArrowDown, Nav::Down),
                         (Key::Home, Nav::Home),
                         (Key::End, Nav::End),
+                        (Key::PageUp, Nav::PageUp(self.page_rows)),
+                        (Key::PageDown, Nav::PageDown(self.page_rows)),
                     ]
                     .into_iter()
                     .find(|(k, _)| i.key_pressed(*k))
@@ -1497,6 +1511,7 @@ impl Surface for HistoryWindow {
         let mut search_changed = false;
         let focus_search = std::mem::take(&mut self.focus_search);
         let mut cols_out = self.cols;
+        let mut page_rows_out = self.page_rows;
 
         let filter = self.filter.clone();
         let stats = self.stats.clone();
@@ -1972,6 +1987,7 @@ impl Surface for HistoryWindow {
                 ui.scope_builder(UiBuilder::new().max_rect(grid_rect), |ui| {
                     let mut grid = ScrollArea::vertical()
                         .id_salt("hist_grid")
+                        .wheel_scroll_multiplier(uc::wheel_multiplier(grid_rect.height()))
                         .auto_shrink([false, false]);
                     if scroll_top {
                         grid = grid.vertical_scroll_offset(0.0);
@@ -1982,6 +1998,7 @@ impl Surface for HistoryWindow {
                         cols_out = cols;
                         let nrows = items.len().div_ceil(cols);
                         let pitch = card_h() + GAP;
+                        page_rows_out = ((viewport.height() / pitch) as usize).max(1);
                         let total_h = nrows as f32 * pitch;
                         let (full, _) =
                             ui.allocate_exact_size(vec2(avail_w, total_h), Sense::hover());
@@ -2385,6 +2402,7 @@ impl Surface for HistoryWindow {
 
         // ---------------- Apply the frame's results ----------------
         self.cols = cols_out;
+        self.page_rows = page_rows_out;
         self.hover_card = hover_out;
         self.card_px = card_px_out;
         self.grid_focus = grid_focus;
@@ -2695,6 +2713,7 @@ fn draw_sidebar(ui: &mut egui::Ui, sidebar: Rect, s: &Sidebar<'_>) -> SidebarOut
     ui.scope_builder(UiBuilder::new().max_rect(list_rect), |ui| {
         ScrollArea::vertical()
             .id_salt("hist_apps")
+            .wheel_scroll_multiplier(uc::wheel_multiplier(list_rect.height()))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 // The same pitch as the rows above: no item spacing on top of the gap.
@@ -2967,6 +2986,14 @@ mod tests {
         assert_eq!(move_selection(Some(6), Nav::Down, 3, 7), Some(6));
         assert_eq!(move_selection(Some(3), Nav::End, 3, 7), Some(6));
         assert_eq!(move_selection(Some(3), Nav::Home, 3, 7), Some(0));
+        // A page keeps the column, and stops at the first and last rows.
+        assert_eq!(move_selection(Some(1), Nav::PageDown(2), 3, 20), Some(7));
+        assert_eq!(move_selection(Some(7), Nav::PageUp(2), 3, 20), Some(1));
+        assert_eq!(move_selection(Some(4), Nav::PageUp(5), 3, 20), Some(1));
+        assert_eq!(move_selection(Some(14), Nav::PageDown(5), 3, 20), Some(19));
+        assert_eq!(move_selection(Some(12), Nav::PageDown(5), 3, 20), Some(18));
+        assert_eq!(move_selection(Some(19), Nav::PageDown(1), 3, 20), Some(19));
+        assert_eq!(move_selection(Some(2), Nav::PageDown(0), 3, 20), Some(5));
         assert_eq!(move_selection(Some(2), Nav::Down, 3, 0), None);
         // A stale index (list shrank) restarts at the top.
         assert_eq!(move_selection(Some(50), Nav::Right, 3, 7), Some(0));

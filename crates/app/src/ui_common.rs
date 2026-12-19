@@ -817,6 +817,66 @@ pub fn card(ui: &Ui, rect: Rect, radius: u8, fill: Color32, stroke: Color32) {
     );
 }
 
+/// Points a list moves per line of the Windows "lines to scroll" wheel setting: three lines
+/// (the default) come to about what browsers and Explorer move per notch.
+const WHEEL_LINE_PT: f32 = 34.0;
+/// What egui moves per notch on its own (`InputOptions::line_scroll_speed`).
+const EGUI_NOTCH_PT: f32 = 40.0;
+
+/// The Windows wheel setting: lines per notch, or a page at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WheelStep {
+    Lines(u32),
+    Page,
+}
+
+impl WheelStep {
+    /// The user's setting (Settings > Mouse > Lines to scroll at a time). Three lines where
+    /// it cannot be read, and in tests so they do not depend on the machine.
+    pub fn system() -> Self {
+        #[cfg(all(windows, not(test)))]
+        {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                SPI_GETWHEELSCROLLLINES, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+            };
+            let mut lines = 3u32;
+            // SAFETY: `lines` is a live u32, which is what this query writes.
+            let ok = unsafe {
+                SystemParametersInfoW(
+                    SPI_GETWHEELSCROLLLINES,
+                    0,
+                    Some(&mut lines as *mut u32 as *mut _),
+                    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+                )
+            };
+            match (ok.is_ok(), lines) {
+                (false, _) => Self::Lines(3),
+                // WHEEL_PAGESCROLL
+                (true, u32::MAX) => Self::Page,
+                (true, n) => Self::Lines(n),
+            }
+        }
+        #[cfg(not(all(windows, not(test))))]
+        Self::Lines(3)
+    }
+
+    /// Points one notch moves a list `page_h` tall: never more than most of a page, so a
+    /// short list keeps some of what was on screen.
+    pub fn notch_points(self, page_h: f32) -> f32 {
+        let page = (page_h * 0.8).max(EGUI_NOTCH_PT);
+        match self {
+            Self::Lines(n) => (n as f32 * WHEEL_LINE_PT).min(page),
+            Self::Page => page,
+        }
+    }
+}
+
+/// For `ScrollArea::wheel_scroll_multiplier`: makes one wheel notch move a list `page_h`
+/// tall by the Windows wheel setting. egui's own 40 points crawl through tall rows.
+pub fn wheel_multiplier(page_h: f32) -> Vec2 {
+    Vec2::splat(WheelStep::system().notch_points(page_h) / EGUI_NOTCH_PT)
+}
+
 /// Wheel notches from a raw egui mouse wheel event (lines = 1 notch, points ~ 50 px/notch).
 pub fn wheel_notches(unit: egui::MouseWheelUnit, delta_y: f32) -> f32 {
     match unit {
@@ -1244,6 +1304,15 @@ mod tests {
     #[test]
     fn wheel_units() {
         assert_eq!(wheel_notches(egui::MouseWheelUnit::Line, 2.0), 2.0);
+        // The default three lines: about 100 points, 2.55 of egui's notches.
+        assert_eq!(WheelStep::Lines(3).notch_points(700.0), 102.0);
+        assert_eq!(wheel_multiplier(700.0), Vec2::splat(2.55));
+        // Zero lines turns the wheel off, as Windows documents it.
+        assert_eq!(WheelStep::Lines(0).notch_points(700.0), 0.0);
+        // A short list never jumps past what was on screen; a page keeps a little overlap.
+        assert_eq!(WheelStep::Lines(3).notch_points(100.0), 80.0);
+        assert_eq!(WheelStep::Lines(100).notch_points(500.0), 400.0);
+        assert_eq!(WheelStep::Page.notch_points(500.0), 400.0);
         assert_eq!(wheel_notches(egui::MouseWheelUnit::Point, 100.0), 2.0);
         assert_eq!(wheel_notches(egui::MouseWheelUnit::Page, 1.0), 10.0);
     }

@@ -141,3 +141,19 @@ bar) needs its two dozen result locals gathered into a struct first; not done.
 Player details (Dec 15 2026): `fmt_time_in` shows tenths for clips under 10 s; `seek_step` is
 5 s, or a tenth of a clip under 50 s; the scrubber paints the time under the pointer; button
 tooltips carry the key (`tip_key`), while the accessible name stays the bare name.
+
+## Scrolling (Dec 18 2026)
+
+- egui moves a list 40 points per wheel notch and ignores the Windows wheel setting. With
+  220-point card rows that took five or six notches per row. `ui_common::wheel_multiplier`
+  reads the setting (`SPI_GETWHEELSCROLLLINES`, 3 by default) and gives 34 points per line,
+  so 102 per notch, capped at 80% of the list's height; "one screen at a time" uses that cap.
+  It goes on the History grid, the History app list and the Settings pages through
+  `ScrollArea::wheel_scroll_multiplier`.
+- Not `InputOptions::line_scroll_speed`: that is global and also changes Ctrl+wheel zoom in
+  the overlay and editor. The small lists in the editor's panels keep egui's step.
+- Tests always see three lines, so they do not depend on the machine.
+- Page Up and Page Down move the selection by the whole rows that fit (`page_rows`), in the
+  same column, like the arrows.
+- Measured in a kittest probe before the change (150 cards): no jump or snap-back after a
+  click, an arrow key, or the window regaining focus. Only the step size was off.

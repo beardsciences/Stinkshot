@@ -660,6 +660,120 @@ fn editor_tab_does_not_take_focus() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// One wheel notch moves History about 100 points (egui's own 40 crawls through 220-point
+/// rows), and Page Down moves the selection a screenful in the same column.
+#[test]
+fn history_wheel_and_page_keys_move_a_useful_distance() {
+    let dir = scratch("history-scroll");
+    let sh = shared(&dir);
+    for i in 0..60 {
+        let path = dir.join(format!("cap-{i:03}.png"));
+        image::RgbaImage::from_pixel(64, 40, image::Rgba([90, 120, 160, 255]))
+            .save(&path)
+            .unwrap();
+        sh.history
+            .add(stinkshot_history::NewItem {
+                path,
+                kind: None,
+                width: 64,
+                height: 40,
+                app: "notepad".into(),
+                window_title: format!("cap-{i:03}"),
+                mode: "region".into(),
+            })
+            .unwrap();
+    }
+    let s = crate::history_ui::HistoryWindow::new(&sh);
+    let mut h = harness(sh, Box::new(s), (1280.0, 820.0));
+    settle(&mut h);
+    let cards = |h: &Harness<'_, Rig>| -> Vec<(String, egui::Rect, bool)> {
+        h.query_all_by_label_contains("cap-")
+            .filter_map(|n| {
+                let a = n.accesskit_node();
+                let sel = a.toggled() == Some(egui::accesskit::Toggled::True)
+                    || a.is_selected() == Some(true);
+                Some((a.label()?, n.rect(), sel))
+            })
+            .collect()
+    };
+    let top_of = |h: &Harness<'_, Rig>, label: &str| {
+        cards(h)
+            .into_iter()
+            .find(|(l, ..)| l == label)
+            .map(|(_, r, _)| r.top())
+    };
+    let before = cards(&h);
+    let rows: std::collections::BTreeSet<i32> =
+        before.iter().map(|(_, r, _)| r.top() as i32).collect();
+    assert!(rows.len() >= 3, "need three rows on screen, have {rows:?}");
+    // A card in the lowest row stays on screen after one notch.
+    let low = before
+        .iter()
+        .max_by(|a, b| a.1.top().total_cmp(&b.1.top()))
+        .unwrap()
+        .clone();
+    h.event(egui::Event::PointerMoved(low.1.center()));
+    settle(&mut h);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, -1.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(30);
+    let moved = low.1.top() - top_of(&h, &low.0).expect("the card left the screen");
+    assert!(
+        (moved - 102.0).abs() < 1.0,
+        "one notch moved {moved} points, not about 102"
+    );
+
+    // Page Down from the first card: same column, a screenful of whole rows down.
+    let first = before
+        .iter()
+        .min_by(|a, b| {
+            (a.1.top(), a.1.left())
+                .partial_cmp(&(b.1.top(), b.1.left()))
+                .unwrap()
+        })
+        .unwrap()
+        .clone();
+    let per_row = before
+        .iter()
+        .filter(|(_, r, _)| r.top() as i32 == first.1.top() as i32)
+        .count();
+    let num = |label: &str| -> i32 {
+        let at = label.find("cap-").unwrap() + 4;
+        label[at..at + 3].parse().unwrap()
+    };
+    h.key_press(egui::Key::Home);
+    h.run_steps(30);
+    h.get_by_label(&first.0).focus();
+    settle(&mut h);
+    h.key_press(egui::Key::PageDown);
+    h.run_steps(30);
+    let sel: Vec<_> = cards(&h).into_iter().filter(|c| c.2).collect();
+    assert_eq!(sel.len(), 1, "Page Down left {} cards selected", sel.len());
+    let page_rows = 2.max(rows.len() as i32 - 1);
+    let jumped = (num(&sel[0].0) - num(&first.0)).abs();
+    assert!(
+        jumped % per_row as i32 == 0 && jumped >= page_rows * per_row as i32,
+        "Page Down moved {jumped} cards with {per_row} per row"
+    );
+    assert_eq!(
+        sel[0].1.left() as i32,
+        first.1.left() as i32,
+        "Page Down changed column"
+    );
+    h.key_press(egui::Key::PageUp);
+    h.run_steps(30);
+    let back: Vec<_> = cards(&h).into_iter().filter(|c| c.2).collect();
+    assert_eq!(back.len(), 1);
+    assert_eq!(back[0].0, first.0, "Page Up did not come back");
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Keyboard in the History grid: focusing a card selects it, the arrows move selection and
 /// focus together, and Delete then asks about that card.
 #[test]

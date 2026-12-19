@@ -909,6 +909,7 @@ impl Surface for SettingsWindow {
                 };
                 ScrollArea::vertical()
                     .id_salt(("settings_page", salt))
+                    .wheel_scroll_multiplier(uc::wheel_multiplier(ui.available_height()))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.set_width(w - 12.0);
