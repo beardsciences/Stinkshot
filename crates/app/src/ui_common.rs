@@ -827,6 +827,8 @@ const EGUI_NOTCH_PT: f32 = 40.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WheelStep {
     Lines(u32),
+    /// Only Windows has this setting, so nothing builds it elsewhere.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Page,
 }
 
