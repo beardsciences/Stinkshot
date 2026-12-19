@@ -9,6 +9,8 @@ write entries for people who use Stinkshot, not for people who read the diff.
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-12-19
+
 ### Added
 
 - History selects several captures at once: Ctrl+Click, Shift+Click or Ctrl+A, then copy
@@ -29,6 +31,9 @@ write entries for people who use Stinkshot, not for people who read the diff.
 - The Windows Text size setting now scales all text in Settings, History, Help, the tour, the
   Trim window and the editor's side panels. The capture toolbar, notifications, the recording
   bar and pinned images keep their size.
+- Releases are signed with a new key from this version on (`SECURITY.md` has it). Update Now
+  works from 0.1.7 and 0.1.8. A copy on 0.1.6 or older has to download this version from
+  stinkshot.com once.
 
 ### Fixed
 
@@ -403,7 +408,8 @@ Tagged in the repository; no downloads were published.
 - No upload targets, accounts or telemetry. The update check is the only network request and
   is off by default.
 
-[Unreleased]: https://code.mccullough.dev/christian/stinkshot/compare/v0.1.8...main
+[Unreleased]: https://code.mccullough.dev/christian/stinkshot/compare/v0.1.9...main
+[0.1.9]: https://code.mccullough.dev/christian/stinkshot/compare/v0.1.8...v0.1.9
 [0.1.8]: https://code.mccullough.dev/christian/stinkshot/compare/v0.1.7...v0.1.8
 [0.1.7]: https://code.mccullough.dev/christian/stinkshot/compare/v0.1.6...v0.1.7
 [0.1.6]: https://code.mccullough.dev/christian/stinkshot/compare/v0.1.5...v0.1.6
