@@ -164,6 +164,11 @@ mod tests {
             });
             assert!(matches!(r, Err(Hang::Skipped(_))));
         }
+        // On a busy machine the first call's thread may not have been scheduled yet.
+        let t = Instant::now();
+        while started.load(Ordering::SeqCst) == 0 && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(started.load(Ordering::SeqCst), 1);
         // The blocked call returns: the count drops and calls run again (no cooldown here).
         release_tx.send(()).unwrap();
