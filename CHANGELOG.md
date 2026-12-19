@@ -15,9 +15,7 @@ write entries for people who use Stinkshot, not for people who read the diff.
   their files (Ctrl+C), star or delete them together. Esc goes back to one.
 - GIFs and recordings play inside History. A card previews silently while you point at it or
   have it selected, and Play opens a player with sound, a seek bar and keys (Space, the arrows,
-  M, Esc). The player has Open in Default App, and Play on a recording's notification opens
-  the player too. Clips under ten seconds show tenths of a second, the arrows move a tenth of
-  a short clip, and the seek bar shows the time under the pointer.
+  M, Esc).
 
 ### Changed
 
