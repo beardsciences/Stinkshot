@@ -279,11 +279,13 @@ check_for_updates = false
             if (-not (Test-Path -LiteralPath $rec)) {
                 $saved = $env:CARGO_TARGET_DIR
                 $env:CARGO_TARGET_DIR = $TargetDir
+                # cargo finds the workspace from the current folder, which may be anywhere.
+                Push-Location -LiteralPath $Repo
                 try {
                     $ErrorActionPreference = 'Continue'
                     & cargo build --release --locked -q -p stinkshot-record --example smoke_record --target $Triples[$Arch] 2>&1 | Out-Host
                     if ($LASTEXITCODE -ne 0) { throw "building smoke_record failed ($LASTEXITCODE)" }
-                } finally { $env:CARGO_TARGET_DIR = $saved }
+                } finally { Pop-Location; $env:CARGO_TARGET_DIR = $saved }
             }
             $mp4 = Join-Path $WorkDir 'smoke.mp4'
             # Desktop Duplication allows only a few sessions per output; a busy box (other

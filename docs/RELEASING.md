@@ -334,6 +334,9 @@ winget validate --manifest dist/X.Y.Z/winget/manifests/s/Stinkshot/Stinkshot/X.Y
 wingetcreate submit dist/X.Y.Z/winget/manifests/s/Stinkshot/Stinkshot/X.Y.Z
 ```
 
+If it stops with "The forked repository could not be synced", bring the fork up to date and
+submit again: `gh repo sync <you>/winget-pkgs --source microsoft/winget-pkgs --branch master`.
+
 `wingetcreate` (`winget install Microsoft.WingetCreate`) signs in to GitHub in the browser the
 first time and remembers it; no token on the command line. It forks microsoft/winget-pkgs,
 commits the folder and opens the pull request. Without it: fork
