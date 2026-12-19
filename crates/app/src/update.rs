@@ -44,9 +44,10 @@ pub const RELEASE_PUBLIC_KEY: &str = include_str!("../assets/release-key.pub");
 /// Every key a manifest may be signed with. During a key rotation (docs/RELEASING.md) the
 /// next key is added here, as `include_str!("../assets/release-key-next.pub")`, by a release
 /// still signed with the current key; later releases are signed with the new key.
-pub const RELEASE_PUBLIC_KEYS: &[&str] = &[RELEASE_PUBLIC_KEY, RELEASE_PUBLIC_KEY_NEXT];
-/// The next release signing key (key id 7E7AD6FEEB5DEDC4), trusted from 0.1.7 on.
-pub const RELEASE_PUBLIC_KEY_NEXT: &str = include_str!("../assets/release-key-next.pub");
+///
+/// No rotation is under way: 0.1.9 moved to key 7E7AD6FEEB5DEDC4 (which 0.1.7 and 0.1.8
+/// already trusted) and dropped the key before it.
+pub const RELEASE_PUBLIC_KEYS: &[&str] = &[RELEASE_PUBLIC_KEY];
 /// Error text prefix for signature failures, so the shell can say so instead of "offline".
 pub const UNTRUSTED: &str = "release manifest failed verification";
 /// Error text prefix for a newer release without its signed manifest or signature attached

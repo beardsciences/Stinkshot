@@ -67,8 +67,11 @@ Every release ships `SHA256SUMS` and `SHA256SUMS.minisig`. With
 [minisign](https://jedisct1.github.io/minisign/):
 
 ```
-minisign -Vm SHA256SUMS -P RWSgFp6pSQuSoo99V89nCiRKQ+SToPCxbnLeyViYxFzzfnbNKV77DFH3
+minisign -Vm SHA256SUMS -P RWTE7V3r/tZ6fvLyh8ogBGNOfoqPVxSLzjtHC927dYv0F7XPXMgCNMA6
 ```
+
+That key signs 0.1.9 and later. Releases up to 0.1.8 were signed with the key before it:
+`RWSgFp6pSQuSoo99V89nCiRKQ+SToPCxbnLeyViYxFzzfnbNKV77DFH3`.
 
 then compare the file's hash (`Get-FileHash <file>` in PowerShell) with its line in
 `SHA256SUMS`. The same key is in `crates/app/assets/release-key.pub`.

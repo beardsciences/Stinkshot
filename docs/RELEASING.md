@@ -45,8 +45,11 @@ The minisign secret key is kept outside the repo, on the maintainer's PC only. `
 finds it on its own; `-SigningKey` points it at another location. Never commit it.
 
 The public key is committed as `crates/app/assets/release-key.pub` and compiled into the app.
-Key id `A2920B49A99E16A0`, public key
-`RWSgFp6pSQuSoo99V89nCiRKQ+SToPCxbnLeyViYxFzzfnbNKV77DFH3`.
+Key id `7E7AD6FEEB5DEDC4`, public key
+`RWTE7V3r/tZ6fvLyh8ogBGNOfoqPVxSLzjtHC927dYv0F7XPXMgCNMA6`, in use from 0.1.9 on.
+
+Releases up to 0.1.8 were signed with the key before it (id `A2920B49A99E16A0`, public key
+`RWSgFp6pSQuSoo99V89nCiRKQ+SToPCxbnLeyViYxFzzfnbNKV77DFH3`); verify those with that key.
 
 - The key must have a password (`minisign -C -s <key file>` sets or changes it). minisign asks
   for it on every release. Never keep an unprotected copy, not even briefly.
@@ -65,10 +68,17 @@ Key id `A2920B49A99E16A0`, public key
 
 #### Rotating the key
 
-In progress: the next key (id `7E7AD6FEEB5DEDC4`, public key
-`RWTE7V3r/tZ6fvLyh8ogBGNOfoqPVxSLzjtHC927dYv0F7XPXMgCNMA6`, secret key
-`stinkshot-release-next.key` in the key folder) is trusted from 0.1.7 on (step 2 done
-Dec 1 2026). Step 3 is next.
+Last rotation: 0.1.7 (Dec 1 2026) began trusting key `7E7AD6FEEB5DEDC4`, and 0.1.9 signs
+with it and no longer trusts `A2920B49A99E16A0` (step 4). Copies on 0.1.6 or older cannot
+verify 0.1.9 and have to be updated by hand once.
+
+Still open from that rotation:
+
+- The new secret key is still named `stinkshot-release-next.key`, and `release.ps1` looks
+  for `stinkshot-release.key`. Until you rename it yourself, pass
+  `-SigningKey $env:USERPROFILE\.stinkshot-release\stinkshot-release-next.key`. The two keys
+  have different passwords.
+- Step 5: destroy the old secret key and its backups.
 
 The app trusts every key in `RELEASE_PUBLIC_KEYS` (`crates/app/src/update.rs`), so a new key
 can be introduced while the old one still signs:

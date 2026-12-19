@@ -131,7 +131,8 @@ Manifest (`stinkshot-release.json`, written by the release script, LF, UTF-8 wit
 Unknown fields are ignored, so later versions can add some without breaking old clients.
 
 Keys: release keypair in `C:\Users\beard\.stinkshot-release\` (generated with minisign 0.12
-`-G -W`, no password; key id A2920B49A99E16A0). Backup and password steps are in
+`-G -W`, no password; key id A2920B49A99E16A0). That first key signed 0.1.1 to 0.1.8; 0.1.9
+moved to key 7E7AD6FEEB5DEDC4, which has a password. Backup and password steps are in
 `docs/RELEASING.md`. The test fixture under `crates/app/testdata/update` is signed with a
 separate throwaway key whose secret was deleted right after signing; a test asserts it differs
 from the release key. `.gitattributes` marks the fixtures and the public key `-text`
