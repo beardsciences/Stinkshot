@@ -472,7 +472,7 @@ shadows keeps the duplication path: the first capture after the release took 37.
 
 Timeline of a cold launch with `region` sent 30 ms after it (`STINKSHOT_LOG=debug`): GPU adapter
 at +310-375 ms (D3D12 driver load; wgpu also creates a WARP device while enumerating, which it
-offers no way to skip), device +45-75 ms, eframe +110-145 ms (root window 35 ms, egui's two
+offers no way to skip, but that one costs only 3-5 ms: "Cold start floor", Dec 19), device +45-75 ms, eframe +110-145 ms (root window 35 ms, egui's two
 shaders), then the overlay about 105 ms. Changes:
 
 - `instance_flags`: without `VALIDATION_INDIRECT_CALL` (wgpu's release default; egui never draws
@@ -757,3 +757,46 @@ hand-over and fewer fill threads).
   megapixel (zopfli about 13 s per megapixel up to 1 MP).
 - The separate-process design that could reach the 60 MB target was not built (see the
   frontier table); it is the remaining lever.
+
+## Cold start floor, re-measured (Dec 19 2026)
+
+Question: can the full region overlay on a cold launch (476-482 ms in the Dec 12 run) get under
+the 400 ms target? Answer: not with app-side changes worth making. Nothing was changed.
+
+Start-up timeline of the 0.1.9 release build (528177b), `STINKSHOT_LOG=debug`, profile `bench`,
+6 launches without a command, displays off (nothing is shown, so no away gate). Median (range)
+from process start:
+
+| Point | ms |
+|---|---|
+| history opened (config, tray, hotkeys, fonts before it) | 25 (23-29) |
+| gpu: adapter (DX12); the `gpu-init` thread starts at +2 | 233 (230-278) |
+| gpu: device ready | 268 (264-312) |
+| gpu device joined | 281 (268-317) |
+| eframe up, first frame | 358 (345-442) |
+
+The overlay then takes its usual 105-125 ms (the same as a warm one), which gives the 480.
+
+- **The driver is half of it and cannot be shortened.** A scratch script
+  (`D3D12CreateDevice` per DXGI adapter in a fresh process, 3 runs): the NVIDIA adapter takes
+  247-262 ms (529 ms on the very first run), the Microsoft Basic Render Driver (WARP) 3-5 ms.
+  So skipping WARP, which would need a patched wgpu-hal, is worth nothing.
+- **`gpu-init` already starts first**, right after the single-instance mutex.
+- **Join lag, 5-15 ms**: `prefreeze_while_gpu_starts` polls `is_finished` with a 5 ms
+  `recv_timeout`, which Windows rounds up to its 15.6 ms timer tick. Waiting on the thread
+  instead would delay a forwarded command's early freeze by the same amount, so it is a trade,
+  not a gain. Left alone.
+- **eframe, 76 ms** (root window, egui's renderer and its two FXC shader compiles). The one
+  overlap left: hand the device to the main thread as soon as it exists and build a throwaway
+  `egui_wgpu::Renderer` on the worker meanwhile, so the shaders land in wgpu-hal's per-device
+  shader cache while winit creates the root window. Best case about 35 ms (480 -> 445), still
+  over the target, and it depends on the cache key matching eframe's own pipeline. Not built.
+
+Why it is not worth more: a cold launch straight into a capture is rare (the app starts with
+Windows and waits in the tray), and the frozen screen that takes the first drag is already up
+at about 150 ms. Under 400 ms for the full overlay needs the GPU work out of the launch path
+(the separate-process design in the frontier table), not tuning.
+
+Method: `C:\dev\stinkshot-bench\harness-mem\startup-probe.ps1 -Name base` (quiet) and
+`cold-probe.ps1` (the full overlay, away-gated; not run, the displays were off). Raw numbers:
+`C:\dev\stinkshot-bench\cold-probe\base\startup`.

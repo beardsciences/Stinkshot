@@ -346,5 +346,7 @@ background pass took 6.3 s (4K) and 7.6-9.1 s (6400x2160) on one core with the P
 keeps 68 MB committed even after both of Stinkshot's devices are released, so only a design
 that keeps the GPU out of the idle process could get there (frontier in the notes). Full region
 overlay under 400 ms on a cold start: still not met (476-482 ms median with the displays on),
-but the frozen screen that takes the first drag is up in about 150 ms. A hotkey or PrintScreen
+but the frozen screen that takes the first drag is up in about 150 ms. About 250 ms of the
+480 is the graphics driver creating its device, which the app cannot shorten (re-measured Dec
+19, docs/notes/app-shell.md, "Cold start floor"). A hotkey or PrintScreen
 press during start-up is still not pre-frozen.
