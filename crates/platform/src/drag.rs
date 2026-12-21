@@ -464,12 +464,13 @@ mod tests {
             .join()
             .unwrap()
             .unwrap();
+        // Compare the files, not the text: TEMP can hold a short 8.3 name (CI's `RUNNER~1`),
+        // and the shell hands paths back long.
+        let real = |p: &PathBuf| std::fs::canonicalize(p).unwrap();
+        let got: Vec<PathBuf> = got.iter().map(real).collect();
+        let want = vec![real(&a), real(&b)];
         let _ = std::fs::remove_dir_all(&dir);
-        let canon = |p: &PathBuf| p.to_string_lossy().to_lowercase();
-        assert_eq!(
-            got.iter().map(canon).collect::<Vec<_>>(),
-            vec![canon(&a), canon(&b)]
-        );
+        assert_eq!(got, want);
     }
 
     #[test]
