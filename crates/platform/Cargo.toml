@@ -62,6 +62,7 @@ windows = { workspace = true, features = [
     "Win32_System_RemoteDesktop",
     "Win32_System_Shutdown",
     "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
     "Win32_Storage_Packaging_Appx",
     "ApplicationModel",
     "ApplicationModel_Activation",

@@ -53,6 +53,7 @@ History and App
 
 - History: plain image files plus a small index. Full-text search through background OCR, with
   filters by app, window title and date.
+- Drag captures out of History or a notification into a chat, a mail or a folder.
 - Retention by age or size. Starred items are kept.
 - Update Now installs a new release when you click it. Update checks are off by default.
 - Fluent look with dark and light themes, tray icon, portable single exe.

@@ -69,6 +69,8 @@ pub mod clipboard;
 pub mod display_power;
 #[cfg_attr(not(windows), path = "unsupported/dpi.rs")]
 pub mod dpi;
+#[cfg_attr(not(windows), path = "unsupported/drag.rs")]
+pub mod drag;
 #[cfg_attr(not(windows), path = "unsupported/files.rs")]
 pub mod files;
 pub mod hang;

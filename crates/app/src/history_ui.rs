@@ -989,6 +989,26 @@ impl HistoryWindow {
         }
     }
 
+    /// A drag that started on a card: the whole multi-selection when the card is part of
+    /// it, else that card alone (which becomes the selection, as in Explorer).
+    fn drag_card(&mut self, shared: &mut Shared, id: ItemId) {
+        let ids: Vec<ItemId> = if self.marked.contains(&id) {
+            self.items
+                .iter()
+                .map(|m| m.id)
+                .filter(|i| self.marked.contains(i))
+                .collect()
+        } else {
+            self.marked.clear();
+            self.selected = Some(id);
+            vec![id]
+        };
+        // No window handle only in tests; the drag then skips the button release it
+        // would post to the window.
+        let hwnd = self.hwnd.unwrap_or(0);
+        shared.outbox.push(Command::DragItems { hwnd, ids });
+    }
+
     fn delete_marked_now(&mut self, shared: &mut Shared) {
         for id in std::mem::take(&mut self.marked) {
             self.confirm_delete_now(shared, id);
@@ -1453,6 +1473,9 @@ impl Surface for HistoryWindow {
             .with_position(self.place.open_pos(size))
             .with_min_inner_size(HISTORY_MIN)
             .with_resizable(true)
+            // Not a drop target: a capture dragged out of the grid must not look
+            // droppable on the window it came from.
+            .with_drag_and_drop(false)
     }
 
     fn on_created(&mut self, hwnd: Hwnd, shared: &Shared) {
@@ -1505,6 +1528,7 @@ impl Surface for HistoryWindow {
         let mut open_settings = want_settings;
         let mut open_retention = false;
         let mut clicked: Option<ItemId> = None;
+        let mut drag_req: Option<ItemId> = None;
         let mut act_req: Option<(Act, ItemId)> = want_act;
         let mut to_request: Vec<ThumbKey> = Vec::new();
         let mut want_more = false;
@@ -2049,8 +2073,11 @@ impl Surface for HistoryWindow {
                                 let resp = ui.interact(
                                     r,
                                     ui.scope_id().with(("hist_card", m.id)),
-                                    Sense::click(),
+                                    Sense::click_and_drag(),
                                 );
+                                if resp.drag_started_by(egui::PointerButton::Primary) {
+                                    drag_req = Some(m.id);
+                                }
                                 crate::a11y::describe_with(
                                     &resp,
                                     egui::accesskit::Role::ListBoxOption,
@@ -2481,6 +2508,9 @@ impl Surface for HistoryWindow {
         }
         if let Some(id) = clicked {
             self.click_card(id, click_mods);
+        }
+        if let Some(id) = drag_req {
+            self.drag_card(shared, id);
         }
         if bulk_copy {
             self.copy_marked(shared);

@@ -93,6 +93,14 @@ mod shape {
     }
 
     #[test]
+    fn drag() {
+        use stinkshot_platform::drag::*;
+        let _: fn(Hwnd, Vec<std::path::PathBuf>, Option<Rgba>) -> anyhow::Result<()> = start_drag;
+        let _: [DragOutcome; 2] = [DragOutcome::Dropped, DragOutcome::Cancelled];
+        let _: bool = SUPPORTED;
+    }
+
+    #[test]
     fn input() {
         use stinkshot_platform::input::*;
         let _: fn() -> PxPoint = cursor_pos;
@@ -359,6 +367,15 @@ mod stand_ins {
             assert_eq!(d.device, "x");
             assert!(!d.advanced_color);
             assert!(!hdr::display_for_monitor(1).advanced_color);
+        }
+    }
+
+    #[test]
+    fn drag() {
+        if !stinkshot_platform::drag::SUPPORTED {
+            let r =
+                stinkshot_platform::drag::start_drag(0, vec![Path::new("a").to_path_buf()], None);
+            assert_unsupported("start_drag", r);
         }
     }
 

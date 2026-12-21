@@ -96,6 +96,26 @@ the stored base too (`annotate::stored_form`), so the sidecar JSON no longer hol
   and mail. Enter does nothing, since there is no single target. A right-click selects just
   that card.
 - Only loaded cards can be marked (the list pages in as it scrolls).
+
+## Drag out (Dec 2026)
+
+- Cards sense click and drag. `drag_started_by(Primary)` on a card calls
+  `HistoryWindow::drag_card`: the whole marked set when the card is part of it (grid order),
+  else that card alone, which becomes the selection as in Explorer. It pushes
+  `Command::DragItems { hwnd, ids }`; the toast's thumbnail pushes the same for its item.
+- `App::drag_items` (shell.rs) runs when the outbox is drained, after every surface has drawn:
+  it looks the paths up, drops files that no longer exist, loads the first item's cached
+  thumbnail (`History::cached_thumbnail`, never generates one on the UI thread) scaled to
+  220 px as the drag picture, and calls `stinkshot_platform::drag::start_drag`.
+- `start_drag` only queues the drag; it starts once the frame is done, outside winit's
+  event handler. Whether a playing card keeps playing during the drag has not been seen
+  on a real desktop. See docs/notes/platform.md, "Drag out".
+- Only a copy is offered. History's own window is not a drop target
+  (`with_drag_and_drop(false)`), so the pointer shows "no drop" over the grid it came from.
+- Pins are not a drag source: dragging a pin moves it.
+- Tests: `ui_tests::history_card_drag_takes_the_selection`; platform `drag::tests` (the
+  CF_HDROP list a target reads, the drag picture on the data object, a missing file).
+  The drag itself needs a real pointer and is not covered by any test.
 - Tests: `ui_tests::history_multi_select_stars_and_deletes_together`,
   `history_ctrl_and_shift_click_select_several`. Renders: `history-selected`,
   `history-multi`.

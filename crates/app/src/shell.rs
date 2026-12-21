@@ -78,6 +78,8 @@ pub(crate) mod soak;
 
 const ROOT_TITLE: &str = "StinkShot.Root";
 const MAX_TOASTS: usize = 6;
+/// Longest edge of the picture that rides under the pointer during a drag out, in pixels.
+const DRAG_IMAGE_MAX: u32 = 220;
 /// How long Quit waits for recordings, exports and saves in flight before closing anyway.
 /// Shortest Scrolling Capture region, in logical px (see `region_chosen`).
 const SCROLL_MIN_HEIGHT_PT: f32 = 160.0;
@@ -1478,6 +1480,31 @@ impl Shell {
         self.needs_repaint = true;
     }
 
+    /// Drag history items' files out of one of our windows. Only queues the drag: it starts
+    /// once this frame is done (see `stinkshot_platform::drag`), and the app keeps drawing.
+    fn drag_items(&mut self, hwnd: stinkshot_platform::Hwnd, ids: &[ItemId]) {
+        let history = &self.shared.history;
+        let paths: Vec<PathBuf> = ids
+            .iter()
+            .filter_map(|id| history.get(*id).ok().flatten())
+            .map(|meta| meta.path)
+            .filter(|p| p.exists())
+            .collect();
+        if paths.is_empty() {
+            log::warn!("drag out: none of the {} file(s) exist", ids.len());
+            return;
+        }
+        // The first item's stored thumbnail rides under the pointer.
+        let image = ids
+            .first()
+            .and_then(|id| history.cached_thumbnail(*id))
+            .and_then(|p| Rgba::load(&p).ok())
+            .map(|img| img.thumbnail(DRAG_IMAGE_MAX, DRAG_IMAGE_MAX));
+        if let Err(e) = stinkshot_platform::drag::start_drag(hwnd, paths, image) {
+            log::warn!("drag out failed: {e:#}");
+        }
+    }
+
     fn new_id(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
@@ -1890,6 +1917,7 @@ impl Shell {
             }
             Command::CopyItemImage(id) => workers::copy_item_image(&self.env(), id),
             Command::CopyItemFiles(ids) => workers::copy_item_files(&self.env(), ids),
+            Command::DragItems { hwnd, ids } => self.drag_items(hwnd, &ids),
             Command::CopyItemText(id) => workers::copy_item_text(&self.env(), id),
             Command::RevealItem(id) => workers::reveal_item(&self.env(), id),
             Command::OpenItem(id) => workers::open_item(&self.env(), id),

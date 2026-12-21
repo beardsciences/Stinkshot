@@ -9,6 +9,12 @@ write entries for people who use Stinkshot, not for people who read the diff.
 
 ## [Unreleased]
 
+### Added
+
+- Drag a capture out of History, or off its notification, straight into a chat, a mail or an
+  Explorer folder. With several captures selected, dragging one takes them all. The file is
+  copied; the capture stays in History.
+
 ## [0.1.9] - 2026-12-19
 
 ### Added

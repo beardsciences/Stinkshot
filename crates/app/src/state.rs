@@ -117,6 +117,12 @@ pub enum Command {
     CopyItemImage(ItemId),
     /// History's multi-selection: the items' files, as a file list.
     CopyItemFiles(Vec<ItemId>),
+    /// Drag the items' files out of the window `hwnd` into another app. The left button is
+    /// down in that window.
+    DragItems {
+        hwnd: stinkshot_platform::Hwnd,
+        ids: Vec<ItemId>,
+    },
     CopyItemText(ItemId),
     RevealItem(ItemId),
     /// Open in the default app.

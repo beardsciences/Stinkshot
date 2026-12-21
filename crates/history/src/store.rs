@@ -885,6 +885,13 @@ impl History {
         Ok((added, removed))
     }
 
+    /// The thumbnail already on disk, if any. Never makes one, so it is safe on the UI
+    /// thread.
+    pub fn cached_thumbnail(&self, id: ItemId) -> Option<PathBuf> {
+        let thumb = self.thumb_path(id);
+        thumb.exists().then_some(thumb)
+    }
+
     /// Cached thumbnail path (generate on first request; videos: None unless cached by
     /// `store_thumbnail`). `max_size` is the longest edge in pixels; an existing cached
     /// thumbnail at least that large (or as large as the source allows) is reused, and

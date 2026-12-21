@@ -432,3 +432,41 @@ Additive: new public module only. Core gained `Hotkeys::selected_text` and
 - [ ] Tray menu path (focus moved to the tray): the fallback window search finds the selection.
 - `cargo test -p stinkshot-platform -- --ignored reads_selection_of_own_richedit` checks
   an Edit control the test creates (shown without activation).
+
+## Drag out (`drag.rs`, Dec 2026)
+
+- `start_drag(hwnd, paths, image)` drags files from one of our windows into another app.
+  The data object is the shell's own (`SHParseDisplayName` per path,
+  `SHCreateShellItemArrayFromIDLists`, `BindToHandler(BHID_DataObject)`), so a target sees
+  what it sees for a drag from Explorer: CF_HDROP, the shell ID list, file descriptors.
+  Writing an `IDataObject` by hand would have covered CF_HDROP only.
+- Only `DROPEFFECT_COPY` is offered, so no target can move a capture out of the history
+  folder.
+- The picture under the pointer goes through the shell's drag helper
+  (`IDragSourceHelper::InitializeFromBitmap`, a premultiplied 32-bit DIB). The helper owns
+  the bitmap on success. Standard cursors are used (`DRAGDROP_S_USEDEFAULTCURSORS`); drop
+  descriptions ("Copy to Desktop") are not enabled, because they need the source to hide
+  the cursor when the target shows a layered picture.
+- `DoDragDrop` needs an STA with OLE started. The UI thread already is one (winit calls
+  `OleInitialize` for its drop targets); the drag adds and removes its own reference, so it
+  does not depend on that. `keep_mta_alive` holds a process-wide MTA reference and does
+  not change the UI thread's apartment.
+- OLE takes the mouse capture, so the window never gets the button release. The drag
+  posts `WM_LBUTTONUP` to `hwnd` afterwards, and `WM_MOUSELEAVE` when the pointer ended up
+  outside it; without that egui believes the button is still down and loses the next click.
+- `DoDragDrop` runs its own message loop until the button goes up, and it must not start
+  inside winit's event handler (a frame). winit cannot re-enter its handler: it buffers
+  other events, and for WM_PAINT it re-requests the paint it could not deliver
+  (`RedrawWindow(RDW_INTERNALPAINT)` after `DefWindowProc`), which repeats for the whole
+  drag and spins a core while no window repaints. So `start_drag` queues the job and posts
+  a message to a message-only window of ours ("StinkShot.DragPump", one per thread, made on
+  first use); winit's loop dispatches it after the handler has returned, and the drag's loop
+  then delivers events to winit normally, as the resize loop does. Timed repaints (a playing
+  card) are scheduled by winit's outer loop, so they may pause until the drop; not yet seen.
+- If no mouse button is physically down when the drag is about to start (a flick), it is
+  dropped: `DoDragDrop` would otherwise end at once and drop on whatever is under the
+  pointer. Tests must never run a real `DoDragDrop` for the same reason.
+- Not verified on a real desktop by any test: the drag needs a real pointer. To check by
+  hand: drag a card onto the desktop (a copy appears), into a chat, press Esc mid-drag,
+  then click a card once (it must select on the first click). Drag a playing card and see
+  whether it keeps playing.

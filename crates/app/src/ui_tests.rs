@@ -976,6 +976,72 @@ fn history_action_bar_tabs_left_to_right() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Dragging a card asks the shell to drag that capture's file out; with several selected,
+/// dragging one of them takes them all.
+#[test]
+fn history_card_drag_takes_the_selection() {
+    let dir = scratch("history-drag");
+    let sh = shared(&dir);
+    let s = crate::history_ui::HistoryWindow::new(&sh);
+    let mut h = harness(sh, Box::new(s), (1280.0, 820.0));
+    settle(&mut h);
+    let rects: Vec<egui::Rect> = h
+        .query_all_by_label_contains(" by 40, ")
+        .map(|n| n.rect())
+        .collect();
+    let total = rects.len();
+    assert!(total >= 2, "need two cards, have {total}");
+    let dragged = |h: &mut Harness<'_, Rig>| -> Vec<usize> {
+        let got = h
+            .state()
+            .shared
+            .outbox
+            .iter()
+            .filter_map(|c| match c {
+                crate::state::Command::DragItems { ids, .. } => Some(ids.len()),
+                _ => None,
+            })
+            .collect();
+        h.state_mut().shared.outbox.clear();
+        got
+    };
+    let drag = |h: &mut Harness<'_, Rig>, from: egui::Pos2| {
+        h.drag_at(from);
+        h.step();
+        h.hover_at(from + egui::vec2(40.0, 24.0));
+        h.step();
+        h.drop_at(from + egui::vec2(40.0, 24.0));
+        settle(h);
+    };
+
+    // A plain click drags nothing.
+    h.drag_at(rects[1].center());
+    h.step();
+    h.drop_at(rects[1].center());
+    settle(&mut h);
+    assert_eq!(
+        dragged(&mut h),
+        Vec::<usize>::new(),
+        "a click started a drag"
+    );
+
+    // One card: its file alone.
+    drag(&mut h, rects[1].center());
+    assert_eq!(dragged(&mut h), vec![1], "one card did not drag one file");
+
+    // Every card selected: dragging one takes them all, once.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    settle(&mut h);
+    drag(&mut h, rects[0].center());
+    assert_eq!(
+        dragged(&mut h),
+        vec![total],
+        "the selection did not go along"
+    );
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Ctrl+A selects every capture: the action bar offers Star All and Delete for all of them,
 /// Delete asks once, and Esc goes back to one selected capture.
 #[test]

@@ -492,6 +492,7 @@ impl Surface for Toast {
 
         let mut close = expired;
         let mut command: Option<Command> = None;
+        let mut drag: Option<Command> = None;
 
         uc::root_ui(ctx, p.flyout, |ui, rect| {
             ui.set_opacity(fade);
@@ -524,7 +525,20 @@ impl Surface for Toast {
                     Stroke::new(1.0, p.stroke),
                     StrokeKind::Inside,
                 );
-                let r = ui.interact(thumb_rect, ui.scope_id().with("thumb"), Sense::click());
+                let r = ui.interact(
+                    thumb_rect,
+                    ui.scope_id().with("thumb"),
+                    Sense::click_and_drag(),
+                );
+                // Drag the picture into another app: the capture's file goes with it.
+                if r.drag_started_by(egui::PointerButton::Primary)
+                    && let (Some(id), Some(hwnd)) = (item, self.hwnd)
+                {
+                    drag = Some(Command::DragItems {
+                        hwnd,
+                        ids: vec![id],
+                    });
+                }
                 // Named by what a click does, or as the picture when it does nothing.
                 if item.is_some() && (can_edit || is_recording) {
                     let name = if can_edit {
@@ -749,6 +763,9 @@ impl Surface for Toast {
             }
         });
 
+        if let Some(c) = drag {
+            shared.outbox.push(c);
+        }
         if let Some(c) = command {
             shared.outbox.push(c);
         }
