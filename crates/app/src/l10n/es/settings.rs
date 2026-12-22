@@ -80,6 +80,10 @@ pub fn get(key: &str) -> Option<&'static str> {
             "Está desactivado en la lista de aplicaciones de inicio de Windows."
         }
         "settings.general.start_with_windows.open" => "Abrir aplicaciones de inicio",
+        "settings.general.explorer" => "Menú contextual del Explorador",
+        "settings.general.explorer.desc" => {
+            "Añade Editar con Stinkshot a las imágenes. Windows 11 lo muestra en Mostrar más opciones."
+        }
         "settings.theme.dark" => "Oscuro",
         "settings.theme.light" => "Claro",
         "settings.theme.system" => "Predeterminado del sistema",

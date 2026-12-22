@@ -2,13 +2,53 @@
 
 use std::cell::{Cell, RefCell};
 
+use anyhow::Context;
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, REG_DWORD, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
-    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+    RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW,
 };
-use windows::core::PCWSTR;
+use windows::core::{PCSTR, PCWSTR};
+
+/// A function of a system DLL, as its raw address. For DLLs that would slow the start down if
+/// the program were linked to them.
+pub fn system_fn(dll: PCWSTR, name: PCSTR) -> anyhow::Result<unsafe extern "system" fn() -> isize> {
+    // SAFETY: both names are NUL-terminated constants, and only System32 is searched. The DLL
+    // is never unloaded, so the address stays good.
+    unsafe {
+        let lib = LoadLibraryExW(dll, None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
+        GetProcAddress(lib, name).context("missing function")
+    }
+}
+
+/// This thread is on the desktop that stinkshot-bench `events/hidden.ps1` makes for tests
+/// that show windows.
+#[cfg(test)]
+pub fn on_test_desktop() -> bool {
+    use windows::Win32::System::StationsAndDesktops::{
+        GetThreadDesktop, GetUserObjectInformationW, UOI_NAME,
+    };
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    let mut name = [0u16; 64];
+    // SAFETY: names this thread's desktop into a buffer of the size given.
+    let named = unsafe {
+        GetThreadDesktop(GetCurrentThreadId()).and_then(|d| {
+            GetUserObjectInformationW(
+                windows::Win32::Foundation::HANDLE(d.0),
+                UOI_NAME,
+                Some(name.as_mut_ptr().cast()),
+                size_of_val(&name) as u32,
+                None,
+            )
+        })
+    };
+    let end = name.iter().position(|c| *c == 0).unwrap_or(name.len());
+    named.is_ok() && String::from_utf16_lossy(&name[..end]) == "stinkshot-test"
+}
 
 struct ComGuard;
 
@@ -214,6 +254,18 @@ pub(crate) fn reg_delete_value(subkey: &str, name: &str) -> anyhow::Result<()> {
         Ok(())
     } else {
         Err(anyhow::anyhow!("registry delete {subkey}\\{name}: {r:?}"))
+    }
+}
+
+/// Delete a key with everything in it; a missing key counts as success.
+pub(crate) fn reg_delete_tree(subkey: &str) -> anyhow::Result<()> {
+    let sk = wide(subkey);
+    // SAFETY: a valid NUL-terminated string.
+    let r = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(sk.as_ptr())) };
+    if r.is_ok() || r == windows::Win32::Foundation::ERROR_FILE_NOT_FOUND {
+        Ok(())
+    } else {
+        Err(anyhow::anyhow!("registry delete {subkey}: {r:?}"))
     }
 }
 

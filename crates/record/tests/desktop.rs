@@ -106,8 +106,7 @@ fn record_probe_thumbnails_trim_gif() {
     trim(
         &out,
         &trimmed,
-        Duration::from_millis(500),
-        Duration::from_millis(1500),
+        &[Duration::from_millis(500)..Duration::from_millis(1500)],
         &|p| last.set(p),
     )
     .expect("trim");
@@ -126,8 +125,7 @@ fn record_probe_thumbnails_trim_gif() {
     let gopts = GifOptions {
         fps: 10,
         max_width: 480,
-        start: Duration::ZERO,
-        end: None,
+        keep: Vec::new(),
         quality: 80,
         loop_forever: true,
     };

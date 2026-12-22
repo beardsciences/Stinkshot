@@ -58,6 +58,8 @@ pub struct Tray {
     more: Submenu,
     fixed: Vec<(MenuItem, &'static str)>,
     update_item: Option<MenuItem>,
+    /// Make Pins Clickable, while a pin lets clicks through.
+    pins_item: Option<MenuItem>,
     /// The update entry's release tag and whether it installs (Update Now) or links.
     update_label: Option<(String, bool)>,
     update_url: Option<String>,
@@ -72,10 +74,12 @@ pub struct Tray {
 }
 
 const ID_HISTORY: &str = "history";
+const ID_OPEN: &str = "open_picture";
 const ID_SETTINGS: &str = "settings";
 const ID_HELP: &str = "help";
 const ID_QUIT: &str = "quit";
 const ID_UPDATE: &str = "update";
+const ID_PINS: &str = "pins_clickable";
 
 /// "Stinkshot 1.2.3", plus "Update Checks On" while the only network feature is on.
 fn header_text(config: &Config) -> String {
@@ -183,6 +187,7 @@ impl Tray {
         });
         let mut fixed = Vec::new();
         for (id, key) in [
+            (ID_OPEN, "shell.open_picture.menu"),
             (ID_SETTINGS, "shell.tray.settings"),
             (ID_HELP, "shell.tray.help"),
             (ID_QUIT, "shell.tray.quit"),
@@ -251,6 +256,7 @@ impl Tray {
             more,
             fixed,
             update_item: None,
+            pins_item: None,
             update_label: None,
             update_url: None,
             rx,
@@ -336,6 +342,9 @@ impl Tray {
     pub fn update_labels(&mut self, config: &Config) {
         self.header.set_text(header_text(config));
         self.more.set_text(tr!("shell.tray.more"));
+        if let Some(item) = &self.pins_item {
+            item.set_text(tr!("shell.tray.pins_clickable"));
+        }
         for (item, key) in &self.fixed {
             item.set_text(crate::l10n::lookup(key));
         }
@@ -380,6 +389,25 @@ impl Tray {
         }
     }
 
+    /// Show Make Pins Clickable at the top of the menu while a pin lets clicks through: such
+    /// a pin cannot be reached itself. Cheap to call every frame.
+    pub fn set_click_through_pins(&mut self, any: bool) {
+        if any == self.pins_item.is_some() {
+            return;
+        }
+        if let Some(old) = self.pins_item.take() {
+            if let Err(e) = self.menu.remove(&old) {
+                log::warn!("remove pins item: {e}");
+            }
+            return;
+        }
+        let item = MenuItem::with_id(ID_PINS, tr!("shell.tray.pins_clickable"), true, None);
+        match self.menu.insert(&item, 1) {
+            Ok(()) => self.pins_item = Some(item),
+            Err(e) => log::warn!("tray pins item: {e}"),
+        }
+    }
+
     /// Drain menu/icon events into commands. Call every frame.
     pub fn poll(&mut self) -> Vec<Command> {
         self.tick_animation();
@@ -413,9 +441,11 @@ impl Tray {
         }
         Some(match id {
             ID_HISTORY => Command::OpenHistory,
+            ID_OPEN => Command::PickPicture,
             ID_SETTINGS => Command::OpenSettings,
             ID_HELP => Command::OpenSettingsAt(crate::settings_ui::Section::Help),
             ID_QUIT => Command::Quit,
+            ID_PINS => Command::PinsClickable,
             ID_UPDATE => return self.update_url.as_ref().map(|_| Command::InstallUpdate),
             _ => return None,
         })

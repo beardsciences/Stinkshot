@@ -2,6 +2,7 @@
 //! start/stop, export, scrolling capture, history maintenance, update check) runs here and
 //! reports back through `WorkerMsg`; every send wakes the UI thread.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -63,6 +64,18 @@ pub enum WorkerMsg {
         /// The edited item's file, to check it is still that item when this arrives.
         path: PathBuf,
     },
+    /// A picture file was read: open it in an Editor Window, or add it to the one with the
+    /// title `editor`.
+    PictureLoaded {
+        image: Rgba,
+        file: PathBuf,
+        editor: Option<String>,
+    },
+    /// The clipboard as a picture, for a pin of its own (no history item).
+    ClipboardPin {
+        image: Rgba,
+        title: String,
+    },
     PinReady {
         image: Rgba,
         title: String,
@@ -111,6 +124,8 @@ pub struct CaptureSaved {
     pub item: Option<ItemId>,
     pub path: Option<PathBuf>,
     pub saved_as: Option<PathBuf>,
+    /// Handed to a printer.
+    pub printed: bool,
     pub width: u32,
     pub height: u32,
     pub thumb: Rgba,
@@ -490,6 +505,11 @@ pub fn finish_capture(env: &Env, out: CaptureOutput) {
             }
         }
 
+        let printed = action == FinishAction::Print && {
+            let name = path.as_ref().and_then(|p| p.file_stem());
+            print_now(env, &flattened, name)
+        };
+
         let mut copied_text = None;
         if action == FinishAction::CopyText {
             match &env.ocr {
@@ -532,6 +552,7 @@ pub fn finish_capture(env: &Env, out: CaptureOutput) {
             item,
             path,
             saved_as,
+            printed,
             width,
             height,
             thumb,
@@ -963,18 +984,17 @@ fn media_parts(info: &MediaInfo) -> (u32, u32) {
     (info.width, info.height)
 }
 
-/// Export the recording at `source` (trimmed to [start, end)) as MP4 and/or GIF into the
-/// history folder, index the results and delete the temporary source.
+/// Export the `keep` parts of the recording at `source` (none = everything) as MP4 and/or GIF
+/// into the history folder, index the results and delete the temporary source.
 pub fn export_recording(
     env: &Env,
     source: PathBuf,
-    start: Duration,
-    end: Duration,
+    keep: Vec<Range<Duration>>,
     as_gif: bool,
     as_mp4: bool,
 ) {
     job(env, "recording-export", move |env| {
-        let result = export_inner(env, &source, start, end, as_gif, as_mp4);
+        let result = export_inner(env, &source, &keep, as_gif, as_mp4);
         let exported = match result {
             Ok(x) => x,
             Err(e) => {
@@ -999,22 +1019,31 @@ pub fn export_recording(
 fn export_inner(
     env: &Env,
     source: &Path,
-    start: Duration,
-    end: Duration,
+    keep: &[Range<Duration>],
     as_gif: bool,
     as_mp4: bool,
 ) -> anyhow::Result<Exported> {
     let info = stinkshot_record::probe(source).context("read the recording")?;
-    let end = if end.is_zero() || end > info.duration {
+    // The whole of it, or as good as: saved as it is.
+    let full = match keep {
+        [] => true,
+        [one] => {
+            one.start <= Duration::from_millis(40)
+                && one.end + Duration::from_millis(80) >= info.duration
+        }
+        _ => false,
+    };
+    let duration = if full {
         info.duration
     } else {
-        end
+        keep.iter().map(|k| k.end.saturating_sub(k.start)).sum()
     };
-    let start = start.min(end);
-    let full =
-        start <= Duration::from_millis(40) && end + Duration::from_millis(80) >= info.duration;
     let (w, h) = media_parts(&info);
-    let mid = start + (end - start) / 2;
+    // From the middle of the longest part.
+    let mid = keep
+        .iter()
+        .max_by_key(|k| k.end.saturating_sub(k.start))
+        .map_or(info.duration / 2, |k| (k.start + k.end) / 2);
     let thumb = stinkshot_record::frame_at(source, mid, 220).ok();
     let steps = (as_gif as u32 + as_mp4 as u32).max(1) as f32;
     let progress_for = |index: u32| {
@@ -1053,8 +1082,7 @@ fn export_inner(
         let opts = GifOptions {
             fps: rec.gif_fps.clamp(1, 50),
             max_width: rec.gif_max_width,
-            start,
-            end: Some(end),
+            keep: keep.to_vec(),
             quality: 90,
             loop_forever: true,
         };
@@ -1081,7 +1109,7 @@ fn export_inner(
             moved.context("move recording into history")
         } else {
             let p = progress_for(step);
-            stinkshot_record::trim(source, &dest, start, end, &p).context("trim recording")
+            stinkshot_record::trim(source, &dest, keep, &p).context("trim recording")
         };
         match outcome {
             Ok(()) => items.push((dest, ItemKind::Video)),
@@ -1133,7 +1161,7 @@ fn export_inner(
         items: indexed,
         unlisted,
         thumb,
-        duration: end - start,
+        duration,
         width: w,
         height: h,
         bytes,
@@ -1166,7 +1194,7 @@ fn move_recording(source: &Path, dest: &Path) -> std::io::Result<()> {
 
 /// Save a finished raw recording into history untrimmed, as MP4.
 pub fn keep_raw_recording(env: &Env, source: &Path) -> anyhow::Result<()> {
-    let x = export_inner(env, source, Duration::ZERO, Duration::ZERO, false, true)?;
+    let x = export_inner(env, source, &[], false, true)?;
     match x.error {
         Some(e) if x.items.is_empty() && x.unlisted.is_empty() => Err(anyhow!(e)),
         _ => Ok(()),
@@ -1473,6 +1501,104 @@ pub fn pin_item(env: &Env, id: ItemId) {
             ),
         }
     });
+}
+
+/// Pin what is on the clipboard: a picture, else a picture file, else text on a card.
+pub fn pin_clipboard(env: &Env, fonts: Arc<stinkshot_core::fonts::Fonts>, dark: bool) {
+    let scale = crate::toast::ui_common::area_under_cursor().scale;
+    job(
+        env,
+        "pin-clipboard",
+        move |env| match crate::clip_pin::from_clipboard(&fonts, scale, dark) {
+            Some((image, title)) => env.send(WorkerMsg::ClipboardPin { image, title }),
+            None => env.notify(
+                tr!("shell.pin.clipboard_empty"),
+                tr!("shell.pin.clipboard_empty.body"),
+                true,
+            ),
+        },
+    );
+}
+
+/// Ask for a printer and print `img`; says so when that fails. True when it was printed.
+fn print_now(env: &Env, img: &Rgba, name: Option<&std::ffi::OsStr>) -> bool {
+    let name = name.map_or("Stinkshot".into(), |n| n.to_string_lossy());
+    stinkshot_platform::print::print(img, &name).unwrap_or_else(|e| {
+        env.notify(
+            tr!("shell.print.failed"),
+            report("print", &e, tr!("shell.print.failed.body")),
+            true,
+        );
+        false
+    })
+}
+
+/// Print a history picture.
+pub fn print_item(env: &Env, id: ItemId) {
+    job(env, "print-item", move |env| {
+        let load = || -> anyhow::Result<(Rgba, PathBuf)> {
+            let meta = env
+                .history
+                .get(id)?
+                .ok_or_else(|| anyhow!("item no longer exists"))?;
+            Ok((Rgba::load(&meta.path)?, meta.path))
+        };
+        match load() {
+            Ok((img, path)) => {
+                if print_now(env, &img, path.file_stem()) {
+                    env.notify(tr!("shell.saved.printed"), String::new(), false);
+                }
+            }
+            Err(e) => env.notify(
+                tr!("shell.print.failed"),
+                report("print item", &e, tr!("shell.item.pin_failed.body")),
+                true,
+            ),
+        }
+    });
+}
+
+/// Read a picture file for the editor (`WorkerMsg::PictureLoaded`).
+pub fn load_picture(env: &Env, file: PathBuf, editor: Option<String>) {
+    job(env, "open-picture", move |env| {
+        load_picture_now(env, file, editor);
+    });
+}
+
+fn load_picture_now(env: &Env, file: PathBuf, editor: Option<String>) {
+    match stinkshot_platform::picture::load(&file) {
+        Ok(image) => env.send(WorkerMsg::PictureLoaded {
+            image,
+            file,
+            editor,
+        }),
+        Err(e) => {
+            log::warn!("open picture: {e:#}");
+            let name = file.file_name().unwrap_or(file.as_os_str());
+            env.notify(
+                tr!("shell.picture.failed"),
+                tr!("shell.picture.failed.body", file = name.to_string_lossy()),
+                true,
+            );
+        }
+    }
+}
+
+/// Ask for a picture file and read it.
+pub fn pick_picture(env: &Env) {
+    job(
+        env,
+        "pick-picture",
+        move |env| match crate::filedialog::open_picture() {
+            Ok(Some(file)) => load_picture_now(env, file, None),
+            Ok(None) => {}
+            Err(e) => env.notify(
+                tr!("shell.picture.failed"),
+                report("open dialog", &e, tr!("shell.picture.dialog_failed")),
+                true,
+            ),
+        },
+    );
 }
 
 /// Load an image item's picture (with its annotations) for Add to Canvas.

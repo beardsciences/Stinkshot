@@ -133,6 +133,101 @@ pub fn fill(img: &mut Rgba, rect: PxRect, color: [u8; 4]) {
     }
 }
 
+/// The pixels just before and just after a row or column of a rectangle; None outside the
+/// picture.
+type Ends = (Option<[f32; 4]>, Option<[f32; 4]>);
+
+fn difference(a: [f32; 4], b: [f32; 4]) -> f32 {
+    (0..4).map(|k| (a[k] - b[k]).abs()).sum()
+}
+
+/// The middle color of each of the two sides.
+fn side_colors(ends: &[Ends]) -> [[f32; 4]; 2] {
+    let middle = |side: Vec<[f32; 4]>| -> [f32; 4] {
+        std::array::from_fn(|k| {
+            let mut v: Vec<f32> = side.iter().map(|c| c[k]).collect();
+            v.sort_unstable_by(f32::total_cmp);
+            v.get(v.len() / 2).copied().unwrap_or(0.0)
+        })
+    };
+    [
+        middle(ends.iter().filter_map(|e| e.0).collect()),
+        middle(ends.iter().filter_map(|e| e.1).collect()),
+    ]
+}
+
+/// Take away what is inside `rect`: every pixel is made from the ones right outside the
+/// rectangle, in its row and in its column. The direction whose two ends look alike counts
+/// more, so a plain or shaded background fills in evenly, and even more when they stand out
+/// from their neighbours: a line or an edge that crosses goes on.
+pub fn erase(img: &mut Rgba, rect: PxRect) {
+    let bounds = img.bounds();
+    let Some(r) = rect.intersect(&bounds) else {
+        return;
+    };
+    // Premultiplied, so a see-through neighbour does not darken the fill.
+    let at = |img: &Rgba, x: i32, y: i32| -> Option<[f32; 4]> {
+        (x >= 0 && y >= 0 && x < bounds.w && y < bounds.h).then(|| {
+            let p = img.pixel(x as u32, y as u32);
+            let a = p[3] as f32 / 255.0;
+            [
+                p[0] as f32 * a,
+                p[1] as f32 * a,
+                p[2] as f32 * a,
+                p[3] as f32,
+            ]
+        })
+    };
+    let rows: Vec<_> = (r.y..r.y + r.h)
+        .map(|y| (at(img, r.x - 1, y), at(img, r.x + r.w, y)))
+        .collect();
+    let columns: Vec<_> = (r.x..r.x + r.w)
+        .map(|x| (at(img, x, r.y - 1), at(img, x, r.y + r.h)))
+        .collect();
+    let (row_sides, column_sides) = (side_colors(&rows), side_colors(&columns));
+    // The color `i` px into a gap of `n` px between two pixels, and how far to trust it.
+    // `usual` is what the two sides mostly show.
+    let between = |(a, b): Ends, usual: [[f32; 4]; 2], i: i32, n: i32| {
+        let (from_a, from_b) = ((i + 1) as f32, (n - i) as f32);
+        match (a, b) {
+            (Some(a), Some(b)) => {
+                let t = from_a / (n + 1) as f32;
+                let c: [f32; 4] = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t);
+                let apart = difference(a, b);
+                let stands_out = difference(a, usual[0]) + difference(b, usual[1]);
+                let crosses = stands_out * (-apart / 16.0).exp();
+                let trust = (1.0 + crosses * crosses) / (1.0 + apart);
+                Some((c, trust / from_a.min(from_b)))
+            }
+            // At the picture's edge there is only one side to go by.
+            (Some(a), None) => Some((a, 0.02 / from_a)),
+            (None, Some(b)) => Some((b, 0.02 / from_b)),
+            (None, None) => None,
+        }
+    };
+    for (y, row) in rows.iter().enumerate() {
+        for (x, column) in columns.iter().enumerate() {
+            let c = match (
+                between(*row, row_sides, x as i32, r.w),
+                between(*column, column_sides, y as i32, r.h),
+            ) {
+                (Some((h, wh)), Some((v, wv))) => {
+                    std::array::from_fn(|k| (h[k] * wh + v[k] * wv) / (wh + wv))
+                }
+                (Some((c, _)), None) | (None, Some((c, _))) => c,
+                // The whole picture: nothing around it to go by.
+                (None, None) => [255.0; 4],
+            };
+            let unmultiply = if c[3] > 0.0 { 255.0 / c[3] } else { 0.0 };
+            let px = std::array::from_fn(|k| match k {
+                3 => c[3].round() as u8,
+                _ => (c[k] * unmultiply).round().clamp(0.0, 255.0) as u8,
+            });
+            img.set_pixel(r.x as u32 + x as u32, r.y as u32 + y as u32, px);
+        }
+    }
+}
+
 /// Deterministic per-pixel noise in [-1, 1] for three channels.
 fn hash_noise(x: u32, y: u32) -> [f32; 3] {
     let mut s = (x as u64).wrapping_mul(0x9E37_79B1_85EB_CA87)
@@ -236,6 +331,67 @@ fn box_line(src: &[f32], dst: &mut [f32], r: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn erase_fills_in_the_surroundings() {
+        // Text-like marks on a background that is lighter to the right.
+        let shade = |x: u32| [40 + x as u8, 60 + x as u8, 200, 255];
+        let mut img = Rgba::new(100, 60);
+        for y in 0..60 {
+            for x in 0..100 {
+                img.set_pixel(x, y, shade(x));
+            }
+        }
+        // A line across all of it, one part of which is erased.
+        for x in 0..100 {
+            img.set_pixel(x, 30, [255, 0, 0, 255]);
+        }
+        let clean = img.clone();
+        for y in 22..38 {
+            for x in 25..60 {
+                if (x + y) % 3 == 0 {
+                    img.set_pixel(x, y, [0, 0, 0, 255]);
+                }
+            }
+        }
+        let marked = img.clone();
+        erase(&mut img, PxRect::new(20, 20, 50, 20));
+        for y in 0..60 {
+            for x in 0..100 {
+                let (got, want) = (img.pixel(x, y), clean.pixel(x, y));
+                let off = (0..4).map(|k| got[k].abs_diff(want[k])).max().unwrap();
+                assert!(off <= 6, "{x},{y}: {got:?} instead of {want:?}");
+                if !(20..70).contains(&x) || !(20..40).contains(&y) {
+                    assert_eq!(got, marked.pixel(x, y), "outside the rectangle");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn erase_depends_on_nothing_inside() {
+        for rect in [
+            PxRect::new(5, 5, 20, 10),
+            PxRect::new(-5, -5, 20, 20),
+            PxRect::new(0, 10, 40, 5),
+            PxRect::new(30, 0, 60, 30),
+            PxRect::new(-1, -1, 90, 90),
+        ] {
+            let make = |ink: [u8; 4]| {
+                let mut img = Rgba::filled(40, 30, [10, 120, 220, 255]);
+                fill(&mut img, rect, ink);
+                erase(&mut img, rect);
+                img
+            };
+            let (a, b) = (make([255, 0, 0, 255]), make([0, 0, 0, 0]));
+            assert!(a.data == b.data, "{rect:?} still shows what was there");
+            assert_eq!(a.pixel(39, 29)[3], 255);
+        }
+        // Outside the picture: nothing to do.
+        let mut img = Rgba::filled(4, 4, [1, 2, 3, 255]);
+        erase(&mut img, PxRect::new(10, 10, 5, 5));
+        assert_eq!(img.pixel(3, 3), [1, 2, 3, 255]);
+    }
 
     fn stripes(w: u32, h: u32) -> Rgba {
         // Stand-in for dense small text: 1px vertical bars with some vertical variation.

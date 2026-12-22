@@ -191,7 +191,7 @@ pub fn paint_shape(
                 Color32::from_rgb(t[0], t[1], t[2]),
             );
         }
-        ShapeKind::Blur { rect, .. } => {
+        ShapeKind::Blur { rect, .. } | ShapeKind::Erase { rect } => {
             let r = m.r(*rect);
             painter.rect_filled(r, 0.0, Color32::from_white_alpha(46));
             dashed_rect(painter, r, Color32::from_white_alpha(170));

@@ -23,7 +23,15 @@ pub fn bgra_to_nv12(src: &[u8], stride: usize, w: usize, h: usize, dst: &mut [u8
         band(src, stride, 0, w, h, y_plane, uv_plane, w);
         return;
     }
-    pool().convert(src, stride, w, h, y_plane, uv_plane, threads);
+    let rows = pool().rows_each(h, threads);
+    let bands = y_plane
+        .chunks_mut(rows * w)
+        .zip(uv_plane.chunks_mut(rows / 2 * w))
+        .enumerate();
+    pool().run(bands.map(|(n, (y, uv))| -> Job<'_> {
+        let src = &src[n * rows * stride..];
+        Box::new(move || band(src, stride, 0, w, y.len() / w, y, uv, w))
+    }));
 }
 
 /// Convert BGRA pixels into the part of a `w` x `h` NV12 frame inside `rect = (x, y, w, h)`
@@ -174,21 +182,8 @@ fn chroma_row(a: &[u8], b: &[u8], uv: &mut [u8]) {
 
 // ------------------------------------------------------------------ worker pool
 
-/// One band of a frame for a pool worker. The pointers come from disjoint slices of a call
-/// that waits for the band to finish before it returns (see `Pool::convert`).
-struct Band {
-    src: *const u8,
-    src_len: usize,
-    stride: usize,
-    w: usize,
-    rows: usize,
-    y: *mut u8,
-    uv: *mut u8,
-    done: Arc<Latch>,
-}
-
-// SAFETY: see `Band`: the memory outlives the job and no two jobs share output bytes.
-unsafe impl Send for Band {}
+/// One band of a frame.
+type Job<'a> = Box<dyn FnOnce() + Send + 'a>;
 
 /// Counts outstanding bands; `wait` blocks until all have finished.
 struct Latch {
@@ -234,9 +229,9 @@ impl Drop for WaitGuard<'_> {
 }
 
 /// Persistent conversion threads: spawning threads for every frame cost more than the
-/// conversion of a small frame.
+/// conversion, most of all on a busy PC (ten times as much there).
 struct Pool {
-    workers: Vec<mpsc::Sender<Band>>,
+    workers: Vec<mpsc::Sender<(Job<'static>, Arc<Latch>)>>,
 }
 
 fn pool() -> &'static Pool {
@@ -244,23 +239,13 @@ fn pool() -> &'static Pool {
     POOL.get_or_init(|| {
         let mut workers = Vec::new();
         for i in 0..MAX_THREADS - 1 {
-            let (tx, rx) = mpsc::channel::<Band>();
+            let (tx, rx) = mpsc::channel::<(Job<'static>, Arc<Latch>)>();
             let spawned = std::thread::Builder::new()
                 .name(format!("nv12-convert-{i}"))
                 .spawn(move || {
-                    while let Ok(job) = rx.recv() {
-                        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            // SAFETY: see `Band`; the lengths are the slices' lengths.
-                            let (src, y, uv) = unsafe {
-                                (
-                                    std::slice::from_raw_parts(job.src, job.src_len),
-                                    std::slice::from_raw_parts_mut(job.y, job.rows * job.w),
-                                    std::slice::from_raw_parts_mut(job.uv, job.rows / 2 * job.w),
-                                )
-                            };
-                            band(src, job.stride, 0, job.w, job.rows, y, uv, job.w);
-                        }));
-                        job.done.finish(run.is_err());
+                    while let Ok((job, done)) = rx.recv() {
+                        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                        done.finish(run.is_err());
                     }
                 });
             match spawned {
@@ -276,63 +261,189 @@ fn pool() -> &'static Pool {
 }
 
 impl Pool {
-    #[allow(clippy::too_many_arguments)]
-    fn convert(
-        &self,
-        src: &[u8],
-        stride: usize,
-        w: usize,
-        h: usize,
-        y_plane: &mut [u8],
-        uv_plane: &mut [u8],
-        threads: usize,
-    ) {
+    /// How many rows (even) of an `h` row frame each of `threads` threads gets.
+    fn rows_each(&self, h: usize, threads: usize) -> usize {
         let threads = threads.min(self.workers.len() + 1).max(1);
-        let per = (h / 2).div_ceil(threads) * 2;
-        let bands = h.div_ceil(per.max(2));
-        if bands <= 1 {
-            band(src, stride, 0, w, h, y_plane, uv_plane, w);
+        ((h / 2).div_ceil(threads) * 2).max(2)
+    }
+
+    /// Runs the jobs at the same time, the last one on this thread, and waits for them all.
+    fn run<'a>(&self, jobs: impl IntoIterator<Item = Job<'a>>) {
+        let mut jobs: Vec<Job<'a>> = jobs.into_iter().collect();
+        let Some(last) = jobs.pop() else {
             return;
-        }
-        let latch = Arc::new(Latch::new(bands - 1));
+        };
+        let latch = Arc::new(Latch::new(jobs.len()));
         let guard = WaitGuard(&latch);
-        let mut y_rest = y_plane;
-        let mut uv_rest = uv_plane;
-        let mut row = 0usize;
-        let mut worker = 0usize;
-        while row < h {
-            let rows = per.min(h - row);
-            let (y_band, yr) = y_rest.split_at_mut(rows * w);
-            let (uv_band, uvr) = uv_rest.split_at_mut(rows / 2 * w);
-            y_rest = yr;
-            uv_rest = uvr;
-            let s = &src[row * stride..];
-            if row + rows >= h {
-                // The last band: this thread.
-                band(s, stride, 0, w, rows, y_band, uv_band, w);
-            } else {
-                let job = Band {
-                    src: s.as_ptr(),
-                    src_len: s.len(),
-                    stride,
-                    w,
-                    rows,
-                    y: y_band.as_mut_ptr(),
-                    uv: uv_band.as_mut_ptr(),
-                    done: latch.clone(),
-                };
-                if self.workers[worker].send(job).is_err() {
-                    // The worker is gone (it cannot be in practice): do the band here.
-                    band(s, stride, 0, w, rows, y_band, uv_band, w);
-                    latch.finish(false);
-                }
-                worker += 1;
+        for (n, job) in jobs.into_iter().enumerate() {
+            // SAFETY: only the lifetime changes. `guard` waits for the job, which its worker
+            // has used up by then, before this function returns or unwinds: all that the job
+            // borrows outlives it.
+            let job = unsafe { std::mem::transmute::<Job<'a>, Job<'static>>(job) };
+            if let Err(mpsc::SendError((job, done))) = self.workers[n].send((job, latch.clone())) {
+                // The worker is gone (it cannot be in practice): do the band here.
+                job();
+                done.finish(false);
             }
-            row += rows;
         }
+        last();
         drop(guard);
         if latch.wait() {
             panic!("NV12 conversion worker panicked");
+        }
+    }
+}
+
+// ------------------------------------------------------------------ smaller frames
+
+/// Makes NV12 frames smaller: each pixel is the average of what lies under it.
+pub struct Nv12Shrink {
+    from: (usize, usize),
+    to: (usize, usize),
+    luma: (Axis, Axis),
+    chroma: (Axis, Axis),
+}
+
+/// Source pixels looked at for every output pixel: enough for a picture up to seven times as
+/// large as the video, which no desktop reaches.
+const TAPS: usize = 8;
+
+/// Which source pixels lie under each output pixel along one axis, and how much each counts:
+/// the first pixel, and a share for each from there on, 256 in total.
+struct Axis(Vec<(usize, [u16; TAPS])>);
+
+impl Axis {
+    /// `from` is at least `TAPS`.
+    fn new(from: usize, to: usize) -> Axis {
+        let step = from as f64 / to as f64;
+        let one = |i: usize| {
+            let start = i as f64 * step;
+            let first = (start as usize).min(from - TAPS);
+            // How much of the output pixel lies before source pixel `n`, in 256ths. Shares
+            // are differences of this, so they always add up to 256.
+            let before = |n: usize| (((n as f64 - start) / step).clamp(0.0, 1.0) * 256.0).round();
+            let share = |k: usize| (before(first + k + 1) - before(first + k)) as u16;
+            (first, std::array::from_fn(share))
+        };
+        Axis((0..to).map(one).collect())
+    }
+
+    /// The most source pixels that count for one output pixel, at its start.
+    fn reach(&self) -> usize {
+        let used = |(_, shares): &(usize, [u16; TAPS])| {
+            TAPS - shares.iter().rev().take_while(|s| **s == 0).count()
+        };
+        self.0.iter().map(used).max().unwrap_or(TAPS)
+    }
+}
+
+impl Nv12Shrink {
+    /// Sizes are even, and `to` is not larger than `from`.
+    pub fn new(from: (usize, usize), to: (usize, usize)) -> Nv12Shrink {
+        let half = |(w, h): (usize, usize)| (w / 2, h / 2);
+        let axes =
+            |a: (usize, usize), b: (usize, usize)| (Axis::new(a.0, b.0), Axis::new(a.1, b.1));
+        Nv12Shrink {
+            from,
+            to,
+            luma: axes(from, to),
+            chroma: axes(half(from), half(to)),
+        }
+    }
+
+    pub fn run(&self, src: &[u8], dst: &mut [u8]) {
+        let ((sw, sh), (dw, dh)) = (self.from, self.to);
+        let (src_y, src_uv) = src.split_at(sw * sh);
+        let (dst_y, dst_uv) = dst.split_at_mut(dw * dh);
+        let rows = pool().rows_each(dh, pool_threads());
+        let bands = dst_y
+            .chunks_mut(rows * dw)
+            .zip(dst_uv.chunks_mut(rows / 2 * dw))
+            .enumerate();
+        pool().run(bands.map(|(n, (y, uv))| -> Job<'_> {
+            Box::new(move || {
+                shrink_plane::<1>(src_y, sw, &self.luma, n * rows, y, dw);
+                shrink_plane::<2>(src_uv, sw, &self.chroma, n * rows / 2, uv, dw);
+            })
+        }));
+    }
+}
+
+/// Rows `row..` of a plane with `N` values per pixel, `stride` and `dst_stride` bytes a row.
+fn shrink_plane<const N: usize>(
+    src: &[u8],
+    stride: usize,
+    axes: &(Axis, Axis),
+    row: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+) {
+    #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+    if has_avx2() {
+        // SAFETY: the CPU supports AVX2 (checked at run time).
+        unsafe { shrink_plane_avx2::<N>(src, stride, axes, row, dst, dst_stride) };
+        return;
+    }
+    shrink_plane_any::<N>(src, stride, axes, row, dst, dst_stride);
+}
+
+/// The same loops compiled for AVX2.
+#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+#[target_feature(enable = "avx2")]
+fn shrink_plane_avx2<const N: usize>(
+    src: &[u8],
+    stride: usize,
+    axes: &(Axis, Axis),
+    row: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+) {
+    shrink_plane_any::<N>(src, stride, axes, row, dst, dst_stride);
+}
+
+#[inline(always)]
+fn shrink_plane_any<const N: usize>(
+    src: &[u8],
+    stride: usize,
+    (cols, rows): &(Axis, Axis),
+    row: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+) {
+    // Most videos are at least half as large as the picture: three pixels at a time do.
+    let few = cols.reach() <= 3;
+    // Rows first: shares of bytes that add up to 256 fit 16 bits.
+    let mut sums = vec![0u16; stride];
+    for (line, (first, shares)) in dst.chunks_exact_mut(dst_stride).zip(&rows.0[row..]) {
+        sums.fill(0);
+        for (k, share) in shares.iter().enumerate().filter(|(_, share)| **share > 0) {
+            let from = &src[(first + k) * stride..][..stride];
+            for (sum, v) in sums.iter_mut().zip(from) {
+                *sum += u16::from(*v) * share;
+            }
+        }
+        if few {
+            shrink_row::<N, 3>(&sums, cols, line);
+        } else {
+            shrink_row::<N, TAPS>(&sums, cols, line);
+        }
+    }
+}
+
+/// One output row from the sums of the rows under it, looking at `T` pixels for each.
+#[inline(always)]
+fn shrink_row<const N: usize, const T: usize>(sums: &[u16], cols: &Axis, line: &mut [u8]) {
+    let sums = sums.as_chunks::<N>().0;
+    for (px, (first, shares)) in line.as_chunks_mut::<N>().0.iter_mut().zip(&cols.0) {
+        let Some(under) = sums[*first..].first_chunk::<T>() else {
+            continue;
+        };
+        for c in 0..N {
+            let mut acc = 1u32 << 15;
+            for k in 0..T {
+                acc += u32::from(under[k][c]) * u32::from(shares[k]);
+            }
+            px[c] = (acc >> 16) as u8;
         }
     }
 }
@@ -494,6 +605,68 @@ pub fn fit_within(w: u32, h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shrinking_averages_what_lies_under_each_pixel() {
+        for (from, to) in [(6400, 4096), (3600, 2788), (100, 99), (64, 64), (90, 34)] {
+            let axis = Axis::new(from, to);
+            for (first, shares) in axis.0 {
+                assert_eq!(shares.iter().sum::<u16>(), 256, "{from} to {to}, {first}");
+                assert!(first + TAPS <= from);
+            }
+        }
+        // Half the size: the mean of 2x2 blocks, in both planes.
+        let (w, h) = (64usize, 40usize);
+        let src: Vec<u8> = (0..w * h * 3 / 2).map(|i| (i * 37 % 251) as u8).collect();
+        let mut got = vec![0u8; w / 2 * (h / 2) * 3 / 2];
+        Nv12Shrink::new((w, h), (w / 2, h / 2)).run(&src, &mut got);
+        let mean = |plane: &[u8], x: usize, y: usize, step: usize| {
+            let at = |dx: usize, dy: usize| u32::from(plane[(y + dy) * w + x + dx * step]);
+            ((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8
+        };
+        let (luma, chroma) = src.split_at(w * h);
+        for y in 0..h / 2 {
+            for x in 0..w / 2 {
+                assert_eq!(
+                    got[y * w / 2 + x],
+                    mean(luma, x * 2, y * 2, 1),
+                    "luma {x},{y}"
+                );
+            }
+        }
+        for y in 0..h / 4 {
+            for x in 0..w / 2 {
+                let from = x / 2 * 4 + x % 2;
+                let at = w / 2 * (h / 2) + y * w / 2 + x;
+                assert_eq!(got[at], mean(chroma, from, y * 2, 2), "chroma {x},{y}");
+            }
+        }
+        // A plain picture stays plain at an odd ratio.
+        let mut got = vec![0u8; 41 * 2 * 26 * 3 / 2];
+        Nv12Shrink::new((128, 40), (82, 26)).run(&vec![200; 128 * 40 * 3 / 2], &mut got);
+        assert!(got.iter().all(|v| *v == 200));
+    }
+
+    /// `cargo test -p stinkshot-record --release --lib bench_shrink -- --ignored --nocapture`
+    #[test]
+    #[ignore = "benchmark; prints timings"]
+    fn bench_shrink() {
+        let (from, to) = ((6400usize, 2160usize), (4096usize, 1382usize));
+        let src: Vec<u8> = (0..from.0 * from.1 * 3 / 2)
+            .map(|i| (i * 37) as u8)
+            .collect();
+        let mut dst = vec![0u8; to.0 * to.1 * 3 / 2];
+        let shrink = Nv12Shrink::new(from, to);
+        let mut ms: Vec<f64> = (0..40)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                shrink.run(&src, &mut dst);
+                t.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        ms.sort_by(f64::total_cmp);
+        println!("{from:?} to {to:?}: {:.1} ms, best {:.1} ms", ms[20], ms[0]);
+    }
 
     /// The converter as it was before the worker pool (Nov 2026): the oracle every new path
     /// must match bit for bit.

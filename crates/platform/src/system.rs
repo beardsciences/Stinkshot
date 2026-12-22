@@ -28,8 +28,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 
 use crate::util::{
-    reg_delete_value, reg_get_dword, reg_get_first_byte, reg_set_dword, reg_set_string,
-    reg_value_exists, wide, wide_os,
+    reg_delete_tree, reg_delete_value, reg_get_dword, reg_get_first_byte, reg_set_dword,
+    reg_set_string, reg_value_exists, wide, wide_os,
 };
 
 pub use crate::portable::system::{EndSessionPhase, Forwarded, SessionEvent};
@@ -215,6 +215,33 @@ pub fn autostart_enabled() -> bool {
             .is_ok_and(|s| matches!(s, S::Enabled | S::EnabledByPolicy));
     }
     reg_value_exists(RUN_KEY, &run_value())
+}
+
+/// Explorer's right-click entry for picture files.
+fn edit_verb_key() -> String {
+    format!(
+        r"Software\Classes\SystemFileAssociations\image\shell\Stinkshot{}",
+        stinkshot_core::config::profile_suffix()
+    )
+}
+
+/// Whether Explorer's right-click menu can get an entry: not from the Store build, whose
+/// registry writes Explorer does not see.
+pub fn edit_verb_supported() -> bool {
+    !is_packaged()
+}
+
+/// Add `label` to the right-click menu of picture files (it runs `<exe> edit "<file>"`), or
+/// take it out again.
+pub fn set_edit_verb(label: Option<&str>, exe: &Path) -> anyhow::Result<()> {
+    let key = edit_verb_key();
+    let Some(label) = label else {
+        return reg_delete_tree(&key);
+    };
+    reg_set_string(&key, "", label)?;
+    reg_set_string(&key, "Icon", &format!("\"{}\"", exe.display()))?;
+    let run = format!("\"{}\" edit \"%1\"", exe.display());
+    reg_set_string(&format!(r"{key}\command"), "", &run)
 }
 
 /// Where Windows notes which Run values the user turned off.

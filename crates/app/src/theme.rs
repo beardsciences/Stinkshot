@@ -1120,12 +1120,15 @@ pub enum Icon {
     Blur,
     Pixelate,
     Redact,
+    Eraser,
+    Emoji,
     Magnifier,
     Callout,
     Spotlight,
     Ocr,
     Pin,
     Save,
+    Print,
     /// Save as a new history item (two stacked disks).
     SaveCopy,
     /// Save to a file of your choice (disk with a pen).
@@ -1170,6 +1173,17 @@ pub enum Icon {
     Record,
     /// Refresh: a clockwise arrow.
     Refresh,
+    /// The editor's Picture popup: crop marks.
+    Crop,
+    RotateLeft,
+    RotateRight,
+    FlipHorizontal,
+    FlipVertical,
+    /// Cut a strip out: two halves and the gap between them.
+    CutOut,
+    Scissors,
+    /// Two chain links: keep the proportions.
+    Link,
 }
 
 /// Icon vector data (24x24 design grid, stroke 1.8) and the painter that draws it.
@@ -1218,6 +1232,18 @@ mod icons {
                 FillRect(15.0, 15.0, 5.0, 5.0, 0.0),
             ],
             Icon::Redact => &[FillRect(4.0, 8.0, 16.0, 8.0, 1.0)],
+            Icon::Emoji => &[
+                Circle(12.0, 12.0, 9.0),
+                Path("M8 14c1 1.8 2.4 2.7 4 2.7s3-.9 4-2.7"),
+                Path("M9 9v1M15 9v1"),
+            ],
+            Icon::Eraser => &[
+                Path(
+                    "M8.5 20L3.5 15a1.8 1.8 0 0 1 0-2.6l8.4-8.4a1.8 1.8 0 0 1 2.6 0l5.5 5.5a1.8 1.8 0 0 1 0 2.6L12 20z",
+                ),
+                Path("M8 8l8 8"),
+                Path("M8.5 20H21"),
+            ],
             // A source circle with a lead line to the enlarged inset.
             Icon::Magnifier => &[
                 Circle(6.5, 6.5, 3.5),
@@ -1233,6 +1259,11 @@ mod icons {
             Icon::Ocr => &[Path("M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3M8 9h8M12 9v7")],
             Icon::Pin => &[Path("M9 4h6l-1 6 3 3H7l3-3zM12 13v7")],
             Icon::Save => &[Path("M5 4h11l3 3v13H5z M8 4v5h7V4 M8 20v-6h8v6")],
+            Icon::Print => &[
+                Path("M7 9V3h10v6"),
+                Path("M7 17H4V9h16v8h-3"),
+                Path("M7 14h10v7H7z"),
+            ],
             Icon::SaveCopy => &[
                 Path("M8 3h10l3 3v11"),
                 Path("M3 7h10l3 3v11H3z M6 7v4h6V7 M6 21v-5h7v5"),
@@ -1327,6 +1358,40 @@ mod icons {
             Icon::Refresh => &[
                 Path("M20 12a8 8 0 1 1-2.34-5.66L20 8.5"),
                 Path("M20 4v4.5h-4.5"),
+            ],
+            Icon::Crop => &[Path("M7 2v15h15M2 7h15v15")],
+            // A page and the way it turns.
+            Icon::RotateLeft => &[
+                Rect(10.5, 10.0, 10.5, 10.5, 1.5),
+                Path("M14.5 4.5H11a5.5 5.5 0 0 0-5.5 5.5v4M2.5 11l3 3 3-3"),
+            ],
+            Icon::RotateRight => &[
+                Rect(3.0, 10.0, 10.5, 10.5, 1.5),
+                Path("M9.5 4.5H13a5.5 5.5 0 0 1 5.5 5.5v4M15.5 11l3 3 3-3"),
+            ],
+            // Mirrored about the line.
+            Icon::FlipHorizontal => &[
+                Path("M12 3v3M12 10.5v3M12 18v3"),
+                Fill("M9 6v12H2.5z"),
+                Path("M15 6v12h6.5z"),
+            ],
+            Icon::FlipVertical => &[
+                Path("M3 12h3M10.5 12h3M18 12h3"),
+                Fill("M6 9h12V2.5z"),
+                Path("M6 15h12v6.5z"),
+            ],
+            Icon::Scissors => &[
+                Path("M9 6a3 3 0 1 1-6 0a3 3 0 1 1 6 0M9 18a3 3 0 1 1-6 0a3 3 0 1 1 6 0"),
+                Path("M20 4L8.2 15.9M20 20L8.2 8.1"),
+            ],
+            Icon::CutOut => &[
+                Path("M4 7V3h16v4M4 17v4h16v-4"),
+                Path("M3 12h3M9 12h2M13 12h2M18 12h3"),
+            ],
+            Icon::Link => &[
+                Path("M10 14l4-4"),
+                Path("M8.5 11.5L6 14a3.6 3.6 0 0 0 5 5l2.5-2.5"),
+                Path("M15.5 12.5L18 10a3.6 3.6 0 0 0-5-5l-2.5 2.5"),
             ],
             Icon::OpenWindow => &[
                 Path(
@@ -1821,12 +1886,23 @@ mod icons {
                 Blur,
                 Pixelate,
                 Redact,
+                Eraser,
+                Emoji,
+                Crop,
+                RotateLeft,
+                RotateRight,
+                FlipHorizontal,
+                FlipVertical,
+                CutOut,
+                Scissors,
+                Link,
                 Magnifier,
                 Callout,
                 Spotlight,
                 Ocr,
                 Pin,
                 Save,
+                Print,
                 Close,
                 Copy,
                 Pause,

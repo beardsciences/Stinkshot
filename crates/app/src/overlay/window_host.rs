@@ -156,8 +156,6 @@ pub struct EditorWindow {
     hwnd: Option<Hwnd>,
     /// Cloaked until its size settles: frames presented and the last outer rect seen.
     reveal: Option<(u8, Option<PxRect>)>,
-    /// Client size (px) and scale the picture was last fitted for.
-    laid: Option<((i32, i32), f32, f32)>,
     /// The Discard Changes prompt is showing.
     confirm: bool,
 }
@@ -217,8 +215,10 @@ impl EditorWindow {
         ov.fixed_rect = rect;
         ov.undo = undo;
         ov.mark_clean();
-        // An empty canvas is nothing to lose.
-        ov.unsaved_capture = editing.is_none() && !(ov.is_canvas() && ov.doc.shapes.is_empty());
+        // An empty canvas and a picture that is a file already are nothing to lose.
+        ov.unsaved_capture = editing.is_none()
+            && mode != crate::state::OPENED_MODE
+            && !(ov.is_canvas() && ov.doc.shapes.is_empty());
         ov.bar_origin = None;
         let bars = bars_height_pt(f32::INFINITY, ov.bar_sizes.0, ov.bar_sizes.1);
         let min_w = min_width_pt(ov.bar_sizes.0, ov.bar_sizes.1);
@@ -233,7 +233,6 @@ impl EditorWindow {
             init_client_pt,
             hwnd: None,
             reveal: None,
-            laid: None,
             confirm: false,
         }
     }
@@ -305,17 +304,14 @@ impl EditorWindow {
         let ov = &mut self.ov;
         ov.bounds = PxRect::new(origin.0, origin.1, client.0, client.1);
         let bottom = bars_height_pt(client.0 as f32 / ppp, ov.bar_sizes.0, ov.bar_sizes.1);
-        if self.laid == Some((client, ppp, bottom)) {
+        let area = Some((client, ppp, bottom));
+        if ov.fit_area == area {
             return;
         }
-        self.laid = Some((client, ppp, bottom));
-        let Some(orig) = ov.orig.clone() else { return };
-        let (scale, at) = fit((orig.width, orig.height), client, ppp, bottom);
-        ov.scale = scale;
-        ov.img_origin = at;
+        ov.fit_area = area;
         ov.monitors = vec![(PxRect::new(0, 0, client.0, client.1), ppp)];
         ov.cursor_local = (client.0 / 2, client.1 / 2);
-        ov.sel = Some(ov.sel_from_crop());
+        ov.refit();
         if !ov.view.is_identity() {
             let v = ov.view;
             ov.set_view(v);
@@ -483,6 +479,12 @@ impl Surface for EditorWindow {
     fn show(&mut self, ctx: &Context, shared: &mut Shared) -> SurfaceStatus {
         self.settle(ctx);
         self.sync_layout(ctx);
+        for file in uc::dropped_files(ctx) {
+            shared.outbox.push(Command::AddPictureFile {
+                editor: self.title.clone(),
+                file,
+            });
+        }
 
         if !self.ov.closed && ctx.input(|i| i.viewport().close_requested()) {
             if self.ov.finishing.is_some() {
@@ -515,6 +517,9 @@ impl Surface for EditorWindow {
             if self.ov.closed {
                 status = SurfaceStatus::Close;
             }
+        }
+        if uc::files_over(ctx) {
+            uc::drop_veil(ctx, tr!("overlay.window.drop"), shared);
         }
         // Closing a window is not a cancelled screen capture (the shell would drop an OCR
         // overlay's frozen screen).

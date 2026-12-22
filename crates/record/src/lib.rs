@@ -89,6 +89,7 @@ mod mf;
 mod mfread;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod overlay;
+mod parts;
 mod playback;
 #[cfg_attr(not(windows), path = "unsupported/recorder.rs")]
 mod recorder;
@@ -100,6 +101,7 @@ mod timeline;
 mod webcam;
 mod yuv;
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -217,16 +219,16 @@ pub fn frame_at(input: &Path, at: Duration, max_height: u32) -> anyhow::Result<R
     media::frame_at(input, at, max_height)
 }
 
-/// Cut [start, end) into `output` (re-encodes so cuts are frame-accurate; keeps audio).
+/// Write the `keep` parts of `input` one after the other to `output` (re-encodes so cuts are
+/// frame-accurate; keeps audio). They are in order and do not overlap; none = everything.
 /// `progress` receives 0.0..=1.0.
 pub fn trim(
     input: &Path,
     output: &Path,
-    start: Duration,
-    end: Duration,
+    keep: &[Range<Duration>],
     progress: &dyn Fn(f32),
 ) -> anyhow::Result<()> {
-    media::trim(input, output, start, end, progress)
+    media::trim(input, output, keep, progress)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -234,9 +236,8 @@ pub struct GifOptions {
     pub fps: u32,
     /// Downscale so width <= this (0 = keep).
     pub max_width: u32,
-    pub start: Duration,
-    /// None = to the end.
-    pub end: Option<Duration>,
+    /// The parts to keep, as for `trim`.
+    pub keep: Vec<Range<Duration>>,
     /// imagequant quality 0..=100.
     pub quality: u8,
     pub loop_forever: bool,

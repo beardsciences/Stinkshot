@@ -52,11 +52,13 @@ pub fn history_target(
         FinishAction::Save => Target::Update(id),
         FinishAction::SaveCopy | FinishAction::SaveAs => Target::New,
         FinishAction::CopyText => Target::Keep(id),
-        FinishAction::Copy | FinishAction::Pin | FinishAction::Quick => match changed {
-            Changed::Nothing => Target::Keep(id),
-            Changed::Annotations if is_own(history, id) => Target::Update(id),
-            Changed::Annotations | Changed::Crop => Target::New,
-        },
+        FinishAction::Copy | FinishAction::Pin | FinishAction::Print | FinishAction::Quick => {
+            match changed {
+                Changed::Nothing => Target::Keep(id),
+                Changed::Annotations if is_own(history, id) => Target::Update(id),
+                Changed::Annotations | Changed::Crop => Target::New,
+            }
+        }
     }
 }
 
@@ -73,6 +75,7 @@ pub fn copies_image(action: FinishAction, copy_to_clipboard: bool) -> bool {
         | FinishAction::Save
         | FinishAction::SaveCopy
         | FinishAction::Pin
+        | FinishAction::Print
         | FinishAction::Quick => copy_to_clipboard,
         FinishAction::CopyText => false,
     }
@@ -88,7 +91,7 @@ pub fn save_shortcut(editing: bool, shift: bool) -> FinishAction {
     }
 }
 
-/// Encode `img` in the format its extension names and write it atomically.
+/// Encode `img` as the file its extension names and write it atomically.
 pub fn encode_save(img: &Rgba, path: &Path, cfg: &Config) -> anyhow::Result<()> {
     encode_save_with(img, path, cfg, None)
 }
@@ -104,13 +107,13 @@ pub fn encode_save_with(
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
-    let format = filedialog::format_for_path(path);
+    let is_png = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"));
     let bytes = match png {
-        Some(p) if format == stinkshot_core::image::ImageFormat::Png => {
-            std::borrow::Cow::Borrowed(p)
-        }
+        Some(p) if is_png => std::borrow::Cow::Borrowed(p),
         _ => std::borrow::Cow::Owned(
-            img.encode(format, cfg.capture.jpeg_quality)
+            filedialog::encode_for_path(img, path, cfg.capture.jpeg_quality)
                 .with_context(|| format!("encode {}", path.display()))?,
         ),
     };
@@ -393,7 +396,7 @@ mod tests {
         for a in [FinishAction::SaveAs, FinishAction::SaveCopy] {
             assert_eq!(to(a, Some(own), Annotations), Target::New);
         }
-        for a in [FinishAction::Copy, FinishAction::Pin] {
+        for a in [FinishAction::Copy, FinishAction::Pin, FinishAction::Print] {
             assert_eq!(to(a, Some(own), Nothing), Target::Keep(own));
             assert_eq!(to(a, Some(own), Annotations), Target::Update(own));
             // The cut-off part stays in the old item, and the user's own file as it was.

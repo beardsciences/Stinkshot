@@ -42,13 +42,15 @@ pub enum RenderOut {
 }
 
 pub struct RenderResult {
+    /// The picture it was drawn on.
+    pub base: Arc<Rgba>,
     pub doc: Doc,
     /// None if the renderer failed (the error is logged); the UI keeps its previous frame.
     pub out: Option<RenderOut>,
 }
 
 /// Last finished full image, kept by the worker, so finishing can reuse it.
-type Latest = Arc<Mutex<Option<(Doc, Rgba)>>>;
+type Latest = Arc<Mutex<Option<(Arc<Rgba>, Doc, Rgba)>>>;
 
 /// Single long-lived worker; jobs submitted while it is busy are coalesced so only the
 /// newest one is rendered.
@@ -107,7 +109,8 @@ impl Renderer {
                             None => "failed",
                         }
                     );
-                    if res_tx.send(RenderResult { doc: job.doc, out }).is_err() {
+                    let (base, doc) = (job.base, job.doc);
+                    if res_tx.send(RenderResult { base, doc, out }).is_err() {
                         break;
                     }
                     ctx.request_repaint();
@@ -144,11 +147,11 @@ impl Renderer {
         out
     }
 
-    /// The worker's flattened image when it shows exactly `doc`.
-    pub fn image_for(&self, doc: &Doc) -> Option<Rgba> {
+    /// The worker's flattened image when it shows exactly `doc` on `base`.
+    pub fn image_for(&self, base: &Arc<Rgba>, doc: &Doc) -> Option<Rgba> {
         let g = self.latest.lock().ok()?;
         match &*g {
-            Some((d, img)) if d == doc => Some(img.clone()),
+            Some((b, d, img)) if Arc::ptr_eq(b, base) && d == doc => Some(img.clone()),
             _ => None,
         }
     }
@@ -178,7 +181,7 @@ impl WorkerState {
                 if r.is_empty() {
                     self.doc = Some(job.doc.clone());
                     if let Ok(mut g) = latest.lock()
-                        && let Some((d, _)) = g.as_mut()
+                        && let Some((_, d, _)) = g.as_mut()
                     {
                         *d = job.doc.clone();
                     }
@@ -186,7 +189,7 @@ impl WorkerState {
                 }
                 let patch = annotate::render_region(ground, &job.doc, &job.fonts, r);
                 let mut g = latest.lock().ok()?;
-                let (d, img) = g.as_mut()?;
+                let (_, d, img) = g.as_mut()?;
                 blit(img, &patch, r.x, r.y);
                 *d = job.doc.clone();
                 drop(g);
@@ -202,7 +205,7 @@ impl WorkerState {
                 let img = annotate::render_region(ground, &job.doc, &job.fonts, full_rect);
                 let tiles = tile_images(&img);
                 if let Ok(mut g) = latest.lock() {
-                    *g = Some((job.doc.clone(), img));
+                    *g = Some((base.clone(), job.doc.clone(), img));
                 }
                 self.doc = Some(job.doc.clone());
                 Some(RenderOut::Full(tiles))
@@ -211,7 +214,7 @@ impl WorkerState {
     }
 }
 
-/// A Blur or Pixelate also covers shapes drawn under it, so an edit inside one changes its
+/// A Blur, Pixelate or Erase also covers shapes drawn under it, so an edit inside one changes its
 /// whole rectangle (and any other one that overlaps).
 fn grow_over_blurs(mut r: PxRect, doc: &Doc, fonts: &Fonts) -> PxRect {
     if r.is_empty() {
@@ -220,8 +223,15 @@ fn grow_over_blurs(mut r: PxRect, doc: &Doc, fonts: &Fonts) -> PxRect {
     loop {
         let before = r;
         for s in &doc.shapes {
-            if matches!(s.kind, ShapeKind::Blur { .. } | ShapeKind::Pixelate { .. }) {
-                let b = annotate::shape_bounds(s, fonts).to_px();
+            if matches!(
+                s.kind,
+                ShapeKind::Blur { .. } | ShapeKind::Pixelate { .. } | ShapeKind::Erase { .. }
+            ) {
+                let mut b = annotate::shape_bounds(s, fonts).to_px();
+                if matches!(s.kind, ShapeKind::Erase { .. }) {
+                    // Made from the pixels right around it.
+                    b = PxRect::new(b.x - 1, b.y - 1, b.w + 2, b.h + 2);
+                }
                 if b.intersect(&r).is_some() {
                     r = r.union(&b);
                 }

@@ -30,6 +30,7 @@ use crate::state::{Command, Shared, Surface, SurfaceStatus};
 use crate::theme::{self, Icon};
 use crate::toast::ui_common as uc;
 
+mod keep;
 mod trim;
 
 pub use trim::TrimWindow;

@@ -518,7 +518,7 @@ mod example {
         } else {
             (Duration::from_secs(2), Duration::from_secs_f64(secs - 2.0))
         };
-        trim(&out, &trimmed, a, b, &|_| {})?;
+        trim(&out, &trimmed, &[a..b], &|_| {})?;
         let tinfo = probe(&trimmed)?;
         println!(
             "trim 30..50 s took {:?}: {tinfo:?}, {} KB",
@@ -544,8 +544,7 @@ mod example {
             &GifOptions {
                 fps: 15,
                 max_width: 640,
-                start: Duration::ZERO,
-                end: None,
+                keep: Vec::new(),
                 quality: 80,
                 loop_forever: true,
             },

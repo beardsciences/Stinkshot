@@ -18,6 +18,8 @@ pub struct Encoder {
     video_stream: u32,
     audio_stream: Option<u32>,
     pub encoder_name: String,
+    /// The size of its frames.
+    pub size: (u32, u32),
     /// The frame rate the stream was opened with (`MAX_SOFTWARE_FPS` when a higher one
     /// needed a hardware encoder that was not there).
     pub fps: u32,
@@ -57,6 +59,25 @@ impl Encoder {
             return Self::create_any(path, &lower, audio);
         }
         Self::create_any(path, vp, audio)
+    }
+
+    /// `create`, or, when no encoder takes frames this large, a writer for smaller ones (see
+    /// `fitting_size`; `Encoder::size` says which it is).
+    pub fn create_fitting(path: &Path, vp: &VideoParams, audio: bool) -> Result<Encoder> {
+        Self::create(path, vp, audio).or_else(|e| {
+            let (width, height) = fitting_size(vp.width, vp.height);
+            if (width, height) == (vp.width, vp.height) {
+                return Err(e);
+            }
+            log::warn!("{e:#}; recording at {width}x{height}");
+            let _ = std::fs::remove_file(path);
+            let smaller = VideoParams {
+                width,
+                height,
+                ..*vp
+            };
+            Self::create(path, &smaller, audio)
+        })
     }
 
     fn create_any(path: &Path, vp: &VideoParams, audio: bool) -> Result<Encoder> {
@@ -194,6 +215,7 @@ impl Encoder {
                 video_stream,
                 audio_stream,
                 encoder_name,
+                size: (vp.width, vp.height),
                 fps: vp.fps,
                 hardware: is_hw,
                 frames: Mutex::new(FramePool::new(
@@ -360,5 +382,36 @@ fn attr_string(attrs: &IMFAttributes, key: &GUID) -> Option<String> {
         let s = String::from_utf16_lossy(std::slice::from_raw_parts(p.0, len as usize));
         windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
         Some(s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two monitors side by side, larger than any H.264 encoder takes.
+    #[test]
+    fn a_picture_too_large_for_the_encoder_is_recorded_smaller() {
+        let _mf = crate::mf::MfSession::new().unwrap();
+        let path = std::env::temp_dir().join(format!("stinkshot-fit-{}.mp4", std::process::id()));
+        let vp = VideoParams {
+            width: 6400,
+            height: 2160,
+            fps: 30,
+            bitrate_kbps: 8000,
+        };
+        assert!(Encoder::create(&path, &vp, false).is_err());
+        let enc = Encoder::create_fitting(&path, &vp, false).unwrap();
+        assert_eq!(enc.size, (4096, 1382));
+        for i in 0..3 {
+            let at = crate::timeline::pts_hns(i, 30);
+            enc.write_video(&vec![90; 4096 * 1382 * 3 / 2], at, 333_333)
+                .unwrap();
+        }
+        enc.finalize().unwrap();
+        let info = crate::probe(&path);
+        let _ = std::fs::remove_file(&path);
+        let info = info.unwrap();
+        assert_eq!((info.width, info.height), (4096, 1382));
     }
 }

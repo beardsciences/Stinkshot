@@ -292,6 +292,71 @@ fn editor_for(
     crate::overlay::EditorWindow::new(req, "Editor Test".into(), sh)
 }
 
+#[derive(Debug)]
+struct Dropped(std::path::PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        Err("not read here".into())
+    }
+}
+
+/// Drop `files` on the window in the next frame.
+fn drop_files(h: &mut Harness<'_, Rig>, files: &[std::path::PathBuf]) {
+    let files = files
+        .iter()
+        .map(|f| Arc::new(Dropped(f.clone())) as egui::DroppedFileHandle);
+    h.input_mut().dropped_files = files.collect();
+    h.run_steps(1);
+    h.input_mut().dropped_files.clear();
+}
+
+/// A picture dropped on History opens in the editor; one from History's own folder (its own
+/// drag, dropped back) does not. Dropped on an editor it is added to that picture.
+#[test]
+fn dropped_pictures_open_or_are_added() {
+    use crate::state::Command;
+    let dir = scratch("drop");
+    let sh = shared(&dir);
+    let own = sh.history.folder().join("invoice.png");
+    let other = std::env::temp_dir().join("elsewhere.png");
+    let s = crate::history_ui::HistoryWindow::new(&sh);
+    let mut h = harness(sh, Box::new(s), (1280.0, 820.0));
+    settle(&mut h);
+    h.state_mut().shared.outbox.clear();
+    drop_files(&mut h, &[own, other.clone()]);
+    let out = std::mem::take(&mut h.state_mut().shared.outbox);
+    let opened: Vec<_> = out
+        .iter()
+        .filter_map(|c| match c {
+            Command::OpenPicture(f) => Some(f.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(opened, vec![other.clone()]);
+    h.get_by_label("Open Picture").click();
+    settle(&mut h);
+    let out = std::mem::take(&mut h.state_mut().shared.outbox);
+    assert!(out.iter().any(|c| matches!(c, Command::PickPicture)));
+    drop(h);
+
+    let sh = shared(&dir.join("editor"));
+    let e = editor(&sh, false);
+    let mut h = harness(sh, Box::new(e), (900.0, 700.0));
+    settle(&mut h);
+    drop_files(&mut h, std::slice::from_ref(&other));
+    let out = std::mem::take(&mut h.state_mut().shared.outbox);
+    assert!(out.iter().any(|c| matches!(
+        c,
+        Command::AddPictureFile { editor, file } if editor == "Editor Test" && *file == other
+    )));
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn cancelled(h: &Harness<'_, Rig>) -> bool {
     h.state().closed
 }
@@ -330,6 +395,26 @@ fn editor_cancel_button_asks_before_discarding() {
     settle(&mut h);
     assert!(!cancelled(&h), "Cancel dropped a capture that is not saved");
     assert!(h.query_by_label("Discard Capture?").is_some());
+    drop(h);
+
+    // A picture file: it is on disk already, so nothing is lost until something is drawn.
+    let sh = shared(&dir.join("opened"));
+    let req = crate::state::EditorRequest {
+        base: stinkshot_core::Rgba::filled(400, 300, [200, 210, 220, 255]),
+        doc: stinkshot_core::annotate::Doc::new(400, 300),
+        mode: crate::state::OPENED_MODE,
+        editing: None,
+        source: Default::default(),
+        name: Some("photo.png".into()),
+        rect: None,
+        undo: Default::default(),
+    };
+    let e = crate::overlay::EditorWindow::new(req, "Editor Test".into(), &sh);
+    let mut h = harness(sh, Box::new(e), (900.0, 700.0));
+    settle(&mut h);
+    h.get_by_label("Cancel (Esc)").click();
+    h.run_steps(2);
+    assert!(cancelled(&h), "an opened picture asked before closing");
     drop(h);
 
     // A history item without changes: Cancel closes at once.
@@ -495,6 +580,43 @@ fn editor_esc_keeps_unsaved_annotations() {
     h.key_press(egui::Key::Escape);
     settle(&mut h);
     assert!(!h.state().closed, "one Esc dropped unsaved annotations");
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The Picture button turns and resizes the capture, and Ctrl+Z takes each step back.
+#[test]
+fn editor_picture_button_changes_the_picture() {
+    use egui::accesskit::Role;
+
+    /// The size the popup's two fields show.
+    fn size(h: &Harness<'_, Rig>) -> (String, String) {
+        let field = |name| {
+            let n = h.get_by_role_and_label(Role::TextInput, name);
+            n.accesskit_node().value().unwrap_or_default()
+        };
+        (field("Width in Pixels"), field("Height in Pixels"))
+    }
+    let was = |w: &str, h: &str| (w.to_owned(), h.to_owned());
+    let dir = scratch("editor-picture");
+    let sh = shared(&dir);
+    let e = editor(&sh, true);
+    let mut h = harness(sh, Box::new(e), (1100.0, 700.0));
+    settle(&mut h);
+    h.get_by_label("Rotate, Flip, Resize, Cut Out").click();
+    settle(&mut h);
+    assert_eq!(size(&h), was("400", "300"));
+    h.get_by_label("Rotate Right").click();
+    settle(&mut h);
+    assert_eq!(size(&h), was("300", "400"));
+    h.get_by_label("Flip Horizontally").click();
+    settle(&mut h);
+    assert_eq!(size(&h), was("300", "400"));
+    for _ in 0..2 {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        settle(&mut h);
+    }
+    assert_eq!(size(&h), was("400", "300"), "two steps back");
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1368,6 +1490,125 @@ fn trim_plays_the_recording_and_lets_go_of_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// X cuts a part out at the playhead, playing goes around it, and Delete puts it back.
+#[cfg(windows)]
+#[test]
+fn trim_cuts_a_part_out() {
+    use egui::accesskit::Role;
+    use std::time::Instant;
+    use stinkshot_record::testing::Clip;
+
+    fn value(h: &Harness<'_, Rig>, name: &str) -> f64 {
+        let slider = h.get_by_role_and_label(Role::Slider, name);
+        slider.accesskit_node().numeric_value().expect("a value")
+    }
+    let dir = scratch("trim-cut");
+    let path = dir.join("take.mp4");
+    let clip = Clip {
+        width: 320,
+        height: 180,
+        fps: 30,
+        frames: 60,
+        sound: None,
+    };
+    clip.write(&path, |i| [i as u8 * 4, 120, 60, 255].repeat(320 * 180))
+        .unwrap();
+    let info = stinkshot_record::probe(&path).unwrap();
+    let length = info.duration.as_secs_f64();
+    let surface = crate::record_ui::TrimWindow::new(path, info);
+    let mut h = harness(shared(&dir), Box::new(surface), (560.0, 600.0));
+    settle(&mut h);
+    // To 0.5 s, then the end of the cut to 1.5 s.
+    for _ in 0..5 {
+        h.key_press(egui::Key::ArrowRight);
+        h.step();
+    }
+    h.key_press(egui::Key::X);
+    settle(&mut h);
+    let from = value(&h, "Cut Start");
+    assert!((from - 0.5).abs() < 1e-6, "cut at {from}");
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowRight);
+    settle(&mut h);
+    let to = value(&h, "Cut End");
+    assert!(to > 1.5, "the cut ends at {to}");
+    let mut missing = Vec::new();
+    unnamed(&h, "Trim", &mut missing);
+    assert!(missing.is_empty(), "unnamed controls: {missing:?}");
+
+    // Twice around: never in the cut, on both sides of it.
+    h.key_press(egui::Key::Space);
+    let (mut last, mut rounds, mut before, mut after) = (f64::MAX, 0, false, false);
+    let give_up = Instant::now() + Duration::from_secs(20);
+    while rounds < 3 {
+        assert!(Instant::now() < give_up, "waited too long");
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+        let at = value(&h, "Playhead");
+        assert!(!(from..to - 0.06).contains(&at), "played {at} in the cut");
+        before |= at < from;
+        after |= at >= to - 0.06;
+        rounds += i32::from(at < last - 0.2);
+        last = at;
+    }
+    assert!(before && after);
+    h.key_press(egui::Key::Space);
+    settle(&mut h);
+
+    h.key_press(egui::Key::Enter);
+    h.step();
+    match h.state().shared.outbox.as_slice() {
+        [crate::state::Command::TrimDone { keep, .. }] => {
+            let secs = |t: Duration| t.as_secs_f64();
+            assert_eq!(keep.len(), 2);
+            assert!(keep[0].start.is_zero() && (secs(keep[0].end) - from).abs() < 1e-3);
+            assert!((secs(keep[1].start) - to).abs() < 1e-3);
+            assert!((secs(keep[1].end) - length).abs() < 1e-3);
+        }
+        other => panic!("Enter asked for {other:?}"),
+    }
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The Put Back button on the strip, and Delete.
+#[test]
+fn trim_puts_a_part_back() {
+    use egui::accesskit::Role;
+    let dir = scratch("trim-back");
+    let info = stinkshot_record::MediaInfo {
+        duration: Duration::from_secs(42),
+        width: 1280,
+        height: 720,
+        fps: 30.0,
+        has_audio: false,
+    };
+    let surface = crate::record_ui::TrimWindow::new(dir.join("missing.mp4"), info);
+    let mut h = harness(shared(&dir), Box::new(surface), (560.0, 600.0));
+    settle(&mut h);
+    let cuts = |h: &Harness<'_, Rig>| {
+        h.query_all_by_role_and_label(Role::Button, "Put Back")
+            .count()
+    };
+    h.get_by_role_and_label(Role::Button, "Cut Out").click();
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "Cut Out").click();
+    settle(&mut h);
+    assert_eq!(cuts(&h), 2);
+    h.get_all_by_role_and_label(Role::Button, "Put Back")
+        .next()
+        .unwrap()
+        .click();
+    settle(&mut h);
+    assert_eq!(cuts(&h), 1);
+    h.get_by_role_and_label(Role::Slider, "Cut End").focus();
+    settle(&mut h);
+    h.key_press(egui::Key::Delete);
+    settle(&mut h);
+    assert_eq!(cuts(&h), 0);
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The same on a copy of the recording named by `STINKSHOT_CLIP`, such as the one `av_harness`
 /// keeps. Its sound is played.
 #[cfg(windows)]
@@ -1448,14 +1689,14 @@ fn use_trim(dir: &std::path::Path, path: &std::path::Path) {
     match h.state().shared.outbox.as_slice() {
         [
             crate::state::Command::TrimDone {
-                start,
-                end: to,
+                keep,
                 as_mp4: true,
                 as_gif: false,
             },
         ] => {
-            assert_eq!(*start, Duration::ZERO);
-            assert!((to.as_secs_f64() - end).abs() < 1e-3);
+            assert_eq!(keep.len(), 1);
+            assert_eq!(keep[0].start, Duration::ZERO);
+            assert!((keep[0].end.as_secs_f64() - end).abs() < 1e-3);
         }
         other => panic!("Enter asked for {other:?}"),
     }

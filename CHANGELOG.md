@@ -14,6 +14,22 @@ write entries for people who use Stinkshot, not for people who read the diff.
 - Drag a capture out of History, or off its notification, straight into a chat, a mail or an
   Explorer folder. With several captures selected, dragging one takes them all. The file is
   copied; the capture stays in History.
+- Edit any picture file: Open Picture in History (Ctrl+O) or the tray menu, drop files on
+  History, or turn on Explorer Right-Click Menu in Settings > General. The file itself is never
+  changed.
+- The editor's new Picture button rotates, flips and resizes, and cuts a strip out of the middle
+  and closes the gap. Your annotations move along and stay editable.
+- Eraser (D): removes what is in a box and fills it from the pixels around it.
+- Emoji Stamp (J): put a check mark, a warning sign or any emoji on a capture.
+- Freehand capture: draw around what you want. Everything outside the line is left out.
+- Cut parts out of a recording in the Trim window (X, or the scissors), as many as you like.
+  Playing skips them, and the X on a part puts it back.
+- Print from the editor (Ctrl+Shift+P) or History, over several pages when a capture is long,
+  and save as PDF.
+- Click Through in a pin's menu lets the mouse reach what is under it. Make Pins Clickable in the
+  tray menu turns that off again.
+- Pin Clipboard keeps a copied picture or text on top of other windows, from the tray menu or a
+  hotkey you choose.
 - Scrolling capture handles many more pages. Fixed sidebars, chat buttons and cookie boxes show
   up once, and a playing video, a highlighted row, a menu bar that sticks later or a slow page no
   longer end it after one screen.
@@ -42,6 +58,8 @@ write entries for people who use Stinkshot, not for people who read the diff.
 
 ### Fixed
 
+- Recording two large monitors at once works. The video is made smaller when it is more than the
+  graphics card can encode.
 - Stinkshot could keep waking the processor while idle after the mouse passed over its tray icon.
 - Select Text, Codes and Text and Find Sensitive Info no longer read words you blurred, pixelated
   or covered, and search no longer finds words you redacted after saving.

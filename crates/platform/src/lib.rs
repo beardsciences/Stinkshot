@@ -71,6 +71,8 @@ pub mod display_power;
 pub mod dpi;
 #[cfg_attr(not(windows), path = "unsupported/drag.rs")]
 pub mod drag;
+#[cfg_attr(not(windows), path = "unsupported/emoji.rs")]
+pub mod emoji;
 #[cfg_attr(not(windows), path = "unsupported/files.rs")]
 pub mod files;
 pub mod hang;
@@ -85,6 +87,10 @@ pub mod monitors;
 pub mod occlusion;
 #[cfg_attr(not(windows), path = "unsupported/ocr.rs")]
 pub mod ocr;
+#[cfg_attr(not(windows), path = "unsupported/picture.rs")]
+pub mod picture;
+#[cfg_attr(not(windows), path = "unsupported/print.rs")]
+pub mod print;
 #[cfg_attr(not(windows), path = "unsupported/quick_overlay.rs")]
 pub mod quick_overlay;
 #[cfg_attr(not(windows), path = "unsupported/snip.rs")]

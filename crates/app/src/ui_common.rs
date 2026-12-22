@@ -988,6 +988,54 @@ pub fn frame_wheel(ctx: &egui::Context) -> (f32, bool) {
 }
 
 // ---------------------------------------------------------------------------------------
+// Files dropped on a window
+// ---------------------------------------------------------------------------------------
+
+/// Most files one drop opens.
+const MAX_DROPPED: usize = 10;
+
+/// The files dropped on this window in this frame.
+pub fn dropped_files(ctx: &egui::Context) -> Vec<std::path::PathBuf> {
+    ctx.input(|i| {
+        let files = i.raw.dropped_files.iter().map(|f| f.path().to_path_buf());
+        files
+            .filter(|f| f.is_absolute())
+            .take(MAX_DROPPED)
+            .collect()
+    })
+}
+
+/// Files are being dragged over this window.
+pub fn files_over(ctx: &egui::Context) -> bool {
+    ctx.input(|i| !i.raw.hovered_files.is_empty())
+}
+
+/// Cover the window while files are dragged over it, saying what a drop does.
+pub fn drop_veil(ctx: &egui::Context, text: &str, shared: &crate::state::Shared) {
+    let p = pal(shared);
+    let accent = accent(shared);
+    let r = ctx.content_rect();
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::unique("drop_veil"),
+    ));
+    painter.rect_filled(r, 0.0, p.bg.gamma_multiply(0.86));
+    painter.rect_stroke(
+        r.shrink(12.0),
+        egui::CornerRadius::same(10),
+        egui::Stroke::new(2.0, accent),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        r.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        crate::theme::semibold(18.0),
+        p.text,
+    );
+}
+
+// ---------------------------------------------------------------------------------------
 // Threads
 // ---------------------------------------------------------------------------------------
 

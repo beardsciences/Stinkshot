@@ -89,6 +89,8 @@ fn scenes() -> Vec<(&'static str, Vec2, Scene)> {
                     has_stroke: true,
                     picking: false,
                     highlight_box: None,
+                    stamp: None,
+                    choosing_stamp: false,
                 };
                 ui::tool_bar(ctx, at, &info, pal(), false, &mut Vec::new());
                 let st = ActionBarState {
@@ -296,6 +298,58 @@ fn scenes() -> Vec<(&'static str, Vec2, Scene)> {
                     accent,
                     &mut Vec::new(),
                 );
+            }),
+        ),
+        (
+            // The editor's action bar and its Picture popup.
+            "picture",
+            Vec2::new(760.0, 170.0),
+            Box::new(move |ctx| {
+                let st = ActionBarState {
+                    ocr: true,
+                    editing: true,
+                    picture: Some(true),
+                    ..Default::default()
+                };
+                let at = Pos2::new(120.0, 16.0);
+                let bar = ui::action_bar(ctx, at, pal(), st, false, &mut Vec::new());
+                let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(760.0, 170.0));
+                let mut f = super::picture_tools::SizeFields::new((1920, 1080), true);
+                super::picture_tools::popup(
+                    ctx,
+                    bar.picture_btn,
+                    screen,
+                    &mut f,
+                    false,
+                    pal(),
+                    &mut Vec::new(),
+                );
+            }),
+        ),
+        (
+            "stamps",
+            Vec2::new(760.0, 270.0),
+            Box::new(move |ctx| {
+                let info = BarInfo {
+                    tool: Tool::Stamp,
+                    color: [230, 60, 60, 255],
+                    width: 4.0,
+                    has_stroke: false,
+                    picking: false,
+                    highlight_box: None,
+                    stamp: Some(None),
+                    choosing_stamp: true,
+                };
+                let lay = ui::tool_bar(
+                    ctx,
+                    Pos2::new(8.0, 12.0),
+                    &info,
+                    pal(),
+                    false,
+                    &mut Vec::new(),
+                );
+                let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(760.0, 270.0));
+                super::stamps::popup_drawn(ctx, (lay.stamp_btn, screen), pal());
             }),
         ),
         // Before a selection the mode strip leads the hint bar (Region active, no OCR so

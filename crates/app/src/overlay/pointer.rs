@@ -3,6 +3,7 @@
 //! guides, zoom and pan, the eyedropper, and caret placement while typing on the image.
 
 use stinkshot_core::annotate;
+use stinkshot_core::picture::PictureEdit;
 
 use super::selection::{handle_pos, hit_handle, px_to_f, resize_px_rect};
 use super::shapes::ShapeHandle;
@@ -115,7 +116,7 @@ impl Overlay {
         match self.tool {
             Tool::SelectText | Tool::Measure if self.can_start_region() => Outside::Nothing,
             // These place something where they are clicked.
-            Tool::Text | Tool::Step => Outside::Nothing,
+            Tool::Text | Tool::Step | Tool::Stamp => Outside::Nothing,
             Tool::Magnifier if self.magnifier_source.is_some() => Outside::Nothing,
             _ => Outside::Draw,
         }
@@ -349,7 +350,9 @@ impl Overlay {
             return;
         }
         if self.sel.is_none() {
-            self.update_snap(ctx, shared, p, inp);
+            if !self.draws_freehand() {
+                self.update_snap(ctx, shared, p, inp);
+            }
             ctx.set_cursor_icon(CursorIcon::Crosshair);
             return;
         }
@@ -394,6 +397,10 @@ impl Overlay {
         }
         if inp.space && (self.pan_on_space()) {
             ctx.set_cursor_icon(CursorIcon::Grab);
+            return;
+        }
+        if self.cutting {
+            ctx.set_cursor_icon(CursorIcon::Crosshair);
             return;
         }
         if let (Some(_), true) = (self.magnifier_source, self.tool == Tool::Magnifier) {
@@ -638,12 +645,17 @@ impl Overlay {
 
     fn begin_press(
         &mut self,
-        _ctx: &Context,
+        ctx: &Context,
         _shared: &mut Shared,
         p: (f32, f32),
         inp: &Input,
         ppp: f32,
     ) {
+        if self.draws_freehand() {
+            self.hover = None;
+            self.drag = Drag::Freehand { points: vec![p] };
+            return;
+        }
         let Some(sel) = self.sel else {
             self.drag = Drag::Selecting {
                 anchor: p,
@@ -670,6 +682,15 @@ impl Overlay {
             self.picking = false;
             self.set_color([c[0], c[1], c[2], 255]);
             self.drag = Drag::Ignore;
+            return;
+        }
+        if self.cutting {
+            let at = self.to_image(p);
+            self.drag = Drag::CutOut {
+                start: at,
+                cur: at,
+                start_screen: inp.spos.unwrap_or(p),
+            };
             return;
         }
         let measure = self.measurer();
@@ -868,6 +889,10 @@ impl Overlay {
                 );
                 self.drag = Drag::Ignore;
             }
+            Tool::Stamp => {
+                self.place_stamp(ctx, img, ppp);
+                self.drag = Drag::Ignore;
+            }
             Tool::Magnifier if self.magnifier_source.is_some() => {
                 if let Some(src) = self.magnifier_source.take() {
                     let (dest, circular) = annotate::magnifier_inset(src, self.clamp_image(img));
@@ -921,6 +946,28 @@ impl Overlay {
                     self.drag = Drag::SelectWords;
                 }
             }
+            Drag::CutOut {
+                start,
+                start_screen,
+                ..
+            } => {
+                let cur = self.to_image(p);
+                ctx.set_cursor_icon(CursorIcon::Crosshair);
+                self.drag = Drag::CutOut {
+                    start,
+                    cur,
+                    start_screen,
+                };
+                if inp.released || !inp.down {
+                    let strip = self.marked_strip();
+                    self.drag = Drag::None;
+                    let far = dist2(start_screen, inp.spos.unwrap_or(p)) >= CLICK_SLOP_PT * ppp;
+                    if far && let Some((axis, from, to)) = strip {
+                        self.edit_picture(PictureEdit::CutOut { axis, from, to });
+                        ctx.request_repaint();
+                    }
+                }
+            }
             Drag::Measure { a } => {
                 let mut b = self.ruler_point(p, inp.alt);
                 if inp.shift {
@@ -955,6 +1002,10 @@ impl Overlay {
                         };
                     }
                 }
+            }
+            Drag::Freehand { points } => {
+                ctx.set_cursor_icon(CursorIcon::Crosshair);
+                self.continue_freehand(points, p, inp.released, shared);
             }
             Drag::Selecting {
                 mut anchor,

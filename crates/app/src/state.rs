@@ -88,11 +88,25 @@ pub enum Command {
     SaveDiagnostics,
     /// Retry hotkeys another program held at registration (Settings > Hotkeys > Check Again).
     RetryHotkeys,
+    /// Pick a picture file and open it in an Editor Window.
+    PickPicture,
+    /// Open a picture file in an Editor Window. The file itself is never changed.
+    OpenPicture(PathBuf),
+    /// Add a picture file to the open editor with this window title (dropped on it).
+    AddPictureFile {
+        editor: String,
+        file: PathBuf,
+    },
     /// Re-open a history item in the overlay editor (annotations editable).
     EditItem(ItemId),
     /// Put the item's picture on the open canvas, or start a canvas with it.
     AddToCanvas(ItemId),
     PinItem(ItemId),
+    PrintItem(ItemId),
+    /// Pin the picture, picture file or text on the clipboard.
+    PinClipboard,
+    /// Every click-through pin takes the mouse again.
+    PinsClickable,
     /// Overlay finished an image capture.
     CaptureDone(Box<CaptureOutput>),
     /// Open a capture in an Editor Window (the overlay's Edit in Window, or Enter with
@@ -111,10 +125,9 @@ pub enum Command {
     RecordResume,
     RecordStop,
     RecordCancel,
-    /// Trim window finished: save [start,end) as mp4 and/or gif.
+    /// Trim window finished: save the `keep` parts (none = everything) as mp4 and/or gif.
     TrimDone {
-        start: std::time::Duration,
-        end: std::time::Duration,
+        keep: Vec<std::ops::Range<std::time::Duration>>,
         as_gif: bool,
         as_mp4: bool,
     },
@@ -206,6 +219,8 @@ pub enum FinishAction {
     /// Re-editing: add the edits as a new history item, leaving the original as it was.
     SaveCopy,
     Pin,
+    /// The Windows print dialog, also history (Ctrl+Shift+P).
+    Print,
     /// Copy recognized text instead of the image.
     CopyText,
     /// Finished without the editor (window / full screen with the editor setting off):
@@ -247,12 +262,15 @@ pub enum Changed {
     Crop,
 }
 
+/// Capture mode of a picture file opened in the editor.
+pub const OPENED_MODE: &str = "opened";
+
 /// A capture to open in an Editor Window (`overlay::EditorWindow`).
 #[derive(Debug)]
 pub struct EditorRequest {
     pub base: Rgba,
     pub doc: Doc,
-    /// "region" | "window" | "fullscreen" | "scrolling"
+    /// "region" | "window" | "fullscreen" | "scrolling" | "canvas" | `OPENED_MODE`
     pub mode: &'static str,
     /// Set when re-editing a history item: finishing overwrites it.
     pub editing: Option<ItemId>,

@@ -1,10 +1,11 @@
-//! Native Save As dialog (IFileSaveDialog). Call from a worker thread: it initializes COM
-//! (STA) for the calling thread and blocks until the user chooses or cancels.
+//! Native Save As and Open dialogs. Call from a worker thread: they initialize COM (STA) for
+//! the calling thread and block until the user chooses or cancels.
 
 use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
 use anyhow::Context;
+use stinkshot_core::Rgba;
 use stinkshot_core::image::ImageFormat;
 #[cfg(windows)]
 use windows::Win32::Foundation::HWND;
@@ -17,7 +18,8 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 #[cfg(windows)]
 use windows::Win32::UI::Shell::{
-    FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FileSaveDialog,
+    FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_OVERWRITEPROMPT,
+    FOS_PATHMUSTEXIST, FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog,
     IFileSaveDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
 };
 #[cfg(windows)]
@@ -40,14 +42,80 @@ pub fn save_image(
     start_dir: Option<&Path>,
 ) -> anyhow::Result<Option<PathBuf>> {
     // SAFETY: COM calls on a thread we initialized; all string buffers outlive the calls.
+    with_com(|| unsafe { show(default_stem, format, start_dir) })
+}
+
+/// Run a dialog on this thread, which gets a COM apartment for it.
+#[cfg(windows)]
+fn with_com<T>(dialog: impl FnOnce() -> T) -> T {
+    // SAFETY: a successful init is balanced on the same thread.
     unsafe {
         let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let uninit = init.is_ok();
-        let result = show(default_stem, format, start_dir);
-        if uninit {
+        let result = dialog();
+        if init.is_ok() {
             CoUninitialize();
         }
         result
+    }
+}
+
+/// Every picture extension the Open Picture dialog lists (HEIC, AVIF and JPEG XL need their
+/// Store extension; the dialog cannot tell).
+#[cfg(windows)]
+const PICTURES: PCWSTR = w!(
+    "*.png;*.jpg;*.jpeg;*.jfif;*.webp;*.gif;*.bmp;*.dib;*.tif;*.tiff;*.ico;*.heic;*.heif;*.avif;*.jxl;*.jxr"
+);
+
+/// Ask for a picture file. Returns None if the user cancelled.
+#[cfg(windows)]
+pub fn open_picture() -> anyhow::Result<Option<PathBuf>> {
+    // SAFETY: COM calls on a thread `with_com` initialized; the strings outlive the calls.
+    with_com(|| unsafe {
+        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
+            .context("create open dialog")?;
+        let names = [
+            HSTRING::from(tr!("shell.open_picture.pictures")),
+            HSTRING::from(tr!("shell.open_picture.all_files")),
+        ];
+        dlg.SetFileTypes(&[
+            COMDLG_FILTERSPEC {
+                pszName: PCWSTR(names[0].as_ptr()),
+                pszSpec: PICTURES,
+            },
+            COMDLG_FILTERSPEC {
+                pszName: PCWSTR(names[1].as_ptr()),
+                pszSpec: w!("*.*"),
+            },
+        ])?;
+        dlg.SetTitle(&HSTRING::from(tr!("shell.open_picture")))?;
+        let opts = dlg.GetOptions()?;
+        dlg.SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR)?;
+        show_and_get(&dlg, "show open dialog")
+    })
+}
+
+/// No Open dialog off Windows yet.
+#[cfg(not(windows))]
+pub fn open_picture() -> anyhow::Result<Option<PathBuf>> {
+    Err(stinkshot_platform::unsupported("the Open dialog"))
+}
+
+/// Show a dialog and wait for the path it gives, None when it was cancelled.
+#[cfg(windows)]
+unsafe fn show_and_get(dlg: &IFileDialog, what: &'static str) -> anyhow::Result<Option<PathBuf>> {
+    // SAFETY: a live dialog on its own thread; the name is copied before it is freed.
+    unsafe {
+        match dlg.Show(Some(HWND::default())) {
+            Ok(()) => {}
+            Err(e) if e.code() == CANCELLED => return Ok(None),
+            Err(e) => return Err(e).context(what),
+        }
+        let name = dlg.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let path = name
+            .to_string()
+            .context("the dialog returned a non-UTF-16 path");
+        CoTaskMemFree(Some(name.0 as *const _));
+        Ok(Some(PathBuf::from(path?)))
     }
 }
 
@@ -64,6 +132,7 @@ unsafe fn show(
             HSTRING::from(tr!("shell.save_as.png")),
             HSTRING::from(tr!("shell.save_as.jpeg")),
             HSTRING::from(tr!("shell.save_as.webp")),
+            HSTRING::from(tr!("shell.save_as.pdf")),
         ];
         let filters = [
             COMDLG_FILTERSPEC {
@@ -77,6 +146,10 @@ unsafe fn show(
             COMDLG_FILTERSPEC {
                 pszName: PCWSTR(names[2].as_ptr()),
                 pszSpec: w!("*.webp"),
+            },
+            COMDLG_FILTERSPEC {
+                pszName: PCWSTR(names[3].as_ptr()),
+                pszSpec: w!("*.pdf"),
             },
         ];
         dlg.SetFileTypes(&filters)?;
@@ -102,18 +175,7 @@ unsafe fn show(
         {
             let _ = dlg.SetFolder(&item);
         }
-        match dlg.Show(Some(HWND::default())) {
-            Ok(()) => {}
-            Err(e) if e.code() == CANCELLED => return Ok(None),
-            Err(e) => return Err(e).context("show save dialog"),
-        }
-        let item = dlg.GetResult()?;
-        let name = item.GetDisplayName(SIGDN_FILESYSPATH)?;
-        let path = name
-            .to_string()
-            .context("save dialog returned a non-UTF-16 path");
-        CoTaskMemFree(Some(name.0 as *const _));
-        Ok(Some(PathBuf::from(path?)))
+        show_and_get(&dlg, "show save dialog")
     }
 }
 
@@ -125,6 +187,20 @@ pub fn save_image(
     _start_dir: Option<&Path>,
 ) -> anyhow::Result<Option<PathBuf>> {
     Err(stinkshot_platform::unsupported("the Save As dialog"))
+}
+
+/// `img` as the file `path` names: a picture, or a PDF page.
+pub fn encode_for_path(img: &Rgba, path: &Path, jpeg_quality: u8) -> anyhow::Result<Vec<u8>> {
+    if is_pdf(path) {
+        stinkshot_core::pdf::from_image(img)
+    } else {
+        img.encode(format_for_path(path), jpeg_quality)
+    }
+}
+
+fn is_pdf(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
 }
 
 /// The image format implied by a file extension (png default).
@@ -151,5 +227,17 @@ mod tests {
         assert_eq!(format_for_path(Path::new("a.jpeg")), ImageFormat::Jpeg);
         assert_eq!(format_for_path(Path::new("a.webp")), ImageFormat::Webp);
         assert_eq!(format_for_path(Path::new("a")), ImageFormat::Png);
+    }
+
+    #[test]
+    fn the_file_is_what_its_name_says() {
+        let mut img = Rgba::new(4, 4);
+        img.data.fill(255);
+        let head = |name: &str| encode_for_path(&img, Path::new(name), 90).unwrap()[..4].to_vec();
+        assert_eq!(head("a.png"), b"\x89PNG");
+        assert_eq!(head("a.JPG")[..2], [0xff, 0xd8]);
+        assert_eq!(head("a.webp"), b"RIFF");
+        assert_eq!(head("a.Pdf"), b"%PDF");
+        assert_eq!(head("a"), b"\x89PNG");
     }
 }

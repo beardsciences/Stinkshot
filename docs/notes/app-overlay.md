@@ -854,3 +854,22 @@ Renders: `overlay/pseudo_shots.rs` has `modes`, `modes_scroll`, `hints_faded*`, 
 - **Re-edits**: Copy and Pin write changed annotations back to the item, a crop becomes a new
   item, a file the user put in the folder is never overwritten by them (`edit_save.rs`, module
   docs). A failed save makes the changes unsaved again (`save_failed`).
+
+## Picture tools, eraser, stamps, freehand (Dec 22 2026)
+
+- Picture popup (`picture_tools.rs`): rotate, flip, resize and Cut Out change the picture itself
+  through `stinkshot_core::picture`, with the annotations moved along. Undo restores the picture
+  and the annotations together.
+- `Tool::Erase` (D) is a destructive shape like Blur: the box is filled from the pixels around it
+  in the output, and nothing of what was there is kept in the edit file.
+- `Tool::Stamp` (J): an emoji drawn once at the size it is placed, then an ordinary picture shape.
+- Freehand (`freehand.rs`) is a capture mode. The picture is the line's bounding box with what is
+  outside transparent (`picture::cut_shape`), and opens like a multi-region capture.
+- `edit <file>`, Open Picture, drops on History and Explorer's menu all end in
+  `Command::OpenPicture`: the picture opens in the Editor Window as a new capture, so the file is
+  never written to.
+- Pin Clipboard (`clip_pin.rs`): a picture, else a picture file, else the text as a card. Such a
+  pin has no History item, so it has no Open in Editor.
+
+Manual checks still to do: draw a freehand area with a real mouse, type an emoji with Win+. into
+the stamp field, print on paper, a click-through pin on a real desktop.

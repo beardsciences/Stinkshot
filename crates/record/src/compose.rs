@@ -5,7 +5,7 @@
 use anyhow::{Context, Result};
 use tiny_skia::Pixmap;
 
-use crate::convert::{bgra_to_nv12, bgra_to_nv12_rect};
+use crate::convert::{Nv12Shrink, bgra_to_nv12, bgra_to_nv12_rect};
 
 /// A part of the frame: x, y, width and height, all even and inside the frame.
 pub type Area = (usize, usize, usize, usize);
@@ -37,13 +37,19 @@ pub struct Composer {
     /// Where the next frame has something drawn on it, and where the last one had.
     areas: Vec<Area>,
     shown: Vec<Area>,
+    /// The video is smaller than the picture: the last frame at the picture's size, and what
+    /// makes the video's frame of it.
+    shrink: Option<(Vec<u8>, Nv12Shrink)>,
 }
 
 impl Composer {
-    pub fn new(w: usize, h: usize) -> Result<Composer> {
+    /// For `w` x `h` pictures and a video of `video` (as large, or smaller).
+    pub fn new(w: usize, h: usize, video: (usize, usize)) -> Result<Composer> {
         Ok(Composer {
             w,
             h,
+            shrink: (video != (w, h))
+                .then(|| (vec![0; w * h * 3 / 2], Nv12Shrink::new((w, h), video))),
             canvas: Pixmap::new(w as u32, h as u32).context("overlay pixmap")?,
             areas: Vec::new(),
             shown: Vec::new(),
@@ -77,20 +83,33 @@ impl Composer {
     /// Write the frame as NV12: the picture with the drawings over it. `prev` is the frame
     /// before, when that shows the same picture.
     pub fn write(&mut self, src: &[u8], stride: usize, prev: Option<&[u8]>, dst: &mut [u8]) {
-        let (w, h) = (self.w, self.h);
-        match prev {
-            Some(prev) => {
+        if let Some((mut full, shrink)) = self.shrink.take() {
+            self.compose(src, stride, prev.is_some(), &mut full);
+            shrink.run(&full, dst);
+            self.shrink = Some((full, shrink));
+        } else {
+            if let Some(prev) = prev {
                 dst.copy_from_slice(prev);
-                // Take the last drawings off, except where new ones come.
-                for old in &self.shown {
-                    if !self.areas.contains(old) {
-                        let (x, y, ..) = *old;
-                        let from = &src[y * stride + x * 4..];
-                        bgra_to_nv12_rect(from, stride, *old, dst, w, h);
-                    }
+            }
+            self.compose(src, stride, prev.is_some(), dst);
+        }
+    }
+
+    /// `write` at the picture's size. `same`: `dst` holds the frame before, which shows the
+    /// same picture.
+    fn compose(&mut self, src: &[u8], stride: usize, same: bool, dst: &mut [u8]) {
+        let (w, h) = (self.w, self.h);
+        if same {
+            // Take the last drawings off, except where new ones come.
+            for old in &self.shown {
+                if !self.areas.contains(old) {
+                    let (x, y, ..) = *old;
+                    let from = &src[y * stride + x * 4..];
+                    bgra_to_nv12_rect(from, stride, *old, dst, w, h);
                 }
             }
-            None => bgra_to_nv12(src, stride, w, h, dst),
+        } else {
+            bgra_to_nv12(src, stride, w, h, dst);
         }
         for new in &self.areas {
             let (x, y, ..) = *new;
@@ -142,7 +161,18 @@ mod tests {
     /// picture that stays or changes.
     #[test]
     fn partial_frames_equal_full_ones() {
+        partial_frames((640, 400));
+    }
+
+    /// The same for a video smaller than the picture.
+    #[test]
+    fn partial_frames_equal_full_ones_when_shrunk() {
+        partial_frames((410, 256));
+    }
+
+    fn partial_frames(video: (usize, usize)) {
         let (w, h) = (640usize, 400usize);
+        let size = video.0 * video.1 * 3 / 2;
         let stride = w * 4;
         let fonts = OverlayFonts::load();
         let mut state = OverlayState::new();
@@ -152,7 +182,7 @@ mod tests {
             height: 48,
             bgra: noise(64, 48, 99),
         };
-        let mut composer = Composer::new(w, h).unwrap();
+        let mut composer = Composer::new(w, h, video).unwrap();
         let mut picture = noise(w, h, 1);
         let mut last: Option<Vec<u8>> = None;
         let mut partial = 0;
@@ -189,7 +219,7 @@ mod tests {
             };
 
             composer.draw(&picture, stride, &areas, draw);
-            let mut got = vec![0u8; w * h * 3 / 2];
+            let mut got = vec![0u8; size];
             let prev = last.as_deref().filter(|_| !fresh);
             partial += prev.is_some() as u32;
             composer.write(&picture, stride, prev, &mut got);
@@ -199,6 +229,10 @@ mod tests {
             draw(&mut full);
             let mut want = vec![0u8; w * h * 3 / 2];
             bgra_to_nv12(full.data(), stride, w, h, &mut want);
+            if video != (w, h) {
+                let whole = std::mem::replace(&mut want, vec![0u8; size]);
+                Nv12Shrink::new((w, h), video).run(&whole, &mut want);
+            }
             let wrong = got.iter().zip(&want).position(|(a, b)| a != b);
             assert_eq!(wrong, None, "frame {i}");
             last = Some(got);
@@ -223,7 +257,7 @@ mod tests {
         let mut last = vec![0u8; w * h * 3 / 2];
         let mut dst = last.clone();
         let mut full = Pixmap::new(w as u32, h as u32).unwrap();
-        let mut composer = Composer::new(w, h).unwrap();
+        let mut composer = Composer::new(w, h, (w, h)).unwrap();
         let time = |f: &mut dyn FnMut()| {
             let mut ms: Vec<f64> = (0..40)
                 .map(|_| {

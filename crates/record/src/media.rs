@@ -1,5 +1,6 @@
 //! Reading and editing finished recordings: probe, thumbnails, frame_at, trim.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -11,6 +12,7 @@ use crate::encoder::{Encoder, VideoParams};
 use crate::frames::{FrameReader, RawFrame};
 use crate::mf::{MfSession, duration_to_hns, hns_to_duration};
 use crate::mfread::{AudioChunk, Reader, VideoOut};
+use crate::parts::Parts;
 use crate::{MediaInfo, timeline::pts_hns};
 
 pub fn probe(input: &Path) -> Result<MediaInfo> {
@@ -117,17 +119,14 @@ fn temp_for(output: &Path) -> PathBuf {
     output.with_file_name(format!(".{stem}.trim.tmp.mp4"))
 }
 
-/// Cut [start, end) into `output`, re-encoding video (frame accurate) and audio.
+/// Write the `keep` parts one after the other to `output`, re-encoding video (frame accurate)
+/// and audio.
 pub fn trim(
     input: &Path,
     output: &Path,
-    start: Duration,
-    end: Duration,
+    keep: &[Range<Duration>],
     progress: &dyn Fn(f32),
 ) -> Result<()> {
-    if end <= start {
-        bail!("trim range is empty");
-    }
     if let (Ok(a), Ok(b)) = (std::fs::canonicalize(input), std::fs::canonicalize(output))
         && a == b
     {
@@ -150,6 +149,7 @@ pub fn trim(
         30
     }
     .clamp(1, 120);
+    let parts = Parts::new(keep, rd.duration_hns)?;
     let size = std::fs::metadata(input).map(|m| m.len()).unwrap_or(0);
     let bitrate_kbps = trim_bitrate_kbps(size, rd.duration_hns, (w, h, fps));
 
@@ -171,14 +171,9 @@ pub fn trim(
             },
             rd.has_audio,
         )?;
-        let start_h = duration_to_hns(start);
-        let end_h = duration_to_hns(end);
-        rd.seek(start_h)?;
-        let mut pending_audio: Option<AudioChunk> = None;
-        let mut audio_done = !rd.has_audio;
         let one_frame = pts_hns(1, fps);
+        let total = parts.total();
         let mut written_video = 0u64;
-        let span = (end_h - start_h) as f32;
 
         enum Step {
             Skip,
@@ -186,55 +181,56 @@ pub fn trim(
             /// Written; the frame's pts and end.
             Wrote(i64, i64),
         }
-        loop {
-            let step = rd.read_video_nv12(|frame| {
-                let dur = if frame.dur_hns > 0 {
-                    frame.dur_hns
-                } else {
-                    one_frame
-                };
-                if frame.pts_hns + dur <= start_h {
-                    return Ok(Step::Skip);
-                }
-                if frame.pts_hns >= end_h {
-                    return Ok(Step::End);
-                }
-                let t = (frame.pts_hns - start_h).max(0);
-                let d = dur.min(end_h - frame.pts_hns.max(start_h));
-                enc.write_video_with(t, d.max(1), |dst, _| {
-                    frame.copy_to(dst, w as usize, h as usize)
-                })?;
-                Ok(Step::Wrote(frame.pts_hns, frame.pts_hns + dur))
-            })?;
-            let (pts, until) = match step {
-                None | Some(Step::End) => break,
-                Some(Step::Skip) => continue,
-                Some(Step::Wrote(pts, until)) => (pts, until),
+        // Where the part begins in the output.
+        let mut base = 0;
+        for (i, part) in parts.iter().enumerate() {
+            rd.seek(part.start)?;
+            let mut sound = PartSound {
+                base,
+                part: part.clone(),
+                joined: (i > 0, i + 1 < parts.len()),
+                pending: None,
+                done: !rd.has_audio,
             };
-            written_video += 1;
-            pump_audio(
-                &mut rd,
-                &enc,
-                &mut pending_audio,
-                &mut audio_done,
-                start_h,
-                end_h,
-                Some(until),
-            )?;
-            progress(((pts - start_h) as f32 / span).clamp(0.0, 1.0) * 0.98);
+            loop {
+                let step = rd.read_video_nv12(|frame| {
+                    let dur = if frame.dur_hns > 0 {
+                        frame.dur_hns
+                    } else {
+                        one_frame
+                    };
+                    let (from, until) = (frame.pts_hns, frame.pts_hns + dur);
+                    if until <= part.start {
+                        return Ok(Step::Skip);
+                    }
+                    if from >= part.end {
+                        return Ok(Step::End);
+                    }
+                    let shown = from.max(part.start);
+                    let d = (until.min(part.end) - shown).max(1);
+                    enc.write_video_with(base + shown - part.start, d, |dst, _| {
+                        frame.copy_to(dst, w as usize, h as usize)
+                    })?;
+                    Ok(Step::Wrote(from, until))
+                })?;
+                let (pts, until) = match step {
+                    None | Some(Step::End) => break,
+                    Some(Step::Skip) => continue,
+                    Some(Step::Wrote(pts, until)) => (pts, until),
+                };
+                written_video += 1;
+                sound.pump(&mut rd, &enc, Some(until))?;
+                if let Some(total) = total {
+                    let at = base + pts - part.start;
+                    progress((at as f32 / total as f32).clamp(0.0, 1.0) * 0.98);
+                }
+            }
+            sound.pump(&mut rd, &enc, None)?;
+            base = base.saturating_add(part.end - part.start);
         }
         if written_video == 0 {
             bail!("the selected range contains no video frames");
         }
-        pump_audio(
-            &mut rd,
-            &enc,
-            &mut pending_audio,
-            &mut audio_done,
-            start_h,
-            end_h,
-            None,
-        )?;
         enc.finalize()?;
         Ok(())
     })();
@@ -255,63 +251,134 @@ pub fn trim(
     }
 }
 
-/// Write audio chunks whose start is before `until_abs` (None = to the end of the range).
-fn pump_audio(
-    rd: &mut Reader,
-    enc: &Encoder,
-    pending: &mut Option<AudioChunk>,
-    done: &mut bool,
-    start_h: i64,
-    end_h: i64,
-    until_abs: Option<i64>,
-) -> Result<()> {
-    while !*done {
-        let chunk = match pending.take() {
-            Some(c) => c,
-            None => match rd.read_audio()? {
+/// The sound of one kept part on its way to the output.
+struct PartSound {
+    /// Where the part begins in the output, 100 ns.
+    base: i64,
+    part: Range<i64>,
+    /// Another part comes right before and right after it.
+    joined: (bool, bool),
+    pending: Option<AudioChunk>,
+    done: bool,
+}
+
+/// Sample frames in `hns`.
+fn samples(hns: i64) -> usize {
+    (hns.max(0) as u128 * 48_000 / 10_000_000) as usize
+}
+
+impl PartSound {
+    /// Write the sound that starts before `until` (None = to the end of the part).
+    fn pump(&mut self, rd: &mut Reader, enc: &Encoder, until: Option<i64>) -> Result<()> {
+        let Range { start, end } = self.part;
+        while !self.done {
+            let mut chunk = match self.pending.take() {
                 Some(c) => c,
-                None => {
-                    *done = true;
-                    break;
-                }
-            },
-        };
-        if let Some(limit) = until_abs
-            && chunk.pts_hns >= limit
-        {
-            *pending = Some(chunk);
-            break;
+                None => match rd.read_audio()? {
+                    Some(c) => c,
+                    None => {
+                        self.done = true;
+                        break;
+                    }
+                },
+            };
+            if until.is_some_and(|limit| chunk.pts_hns >= limit) {
+                self.pending = Some(chunk);
+                break;
+            }
+            if chunk.pts_hns >= end {
+                self.done = true;
+                break;
+            }
+            let chunk_end = chunk.pts_hns + chunk.dur_hns;
+            if chunk_end <= start {
+                continue;
+            }
+            // Trim head and tail to the part, on whole 4-byte frames.
+            let all = chunk.pcm.len() / 4;
+            let skip = samples(start - chunk.pts_hns).min(all);
+            let keep_end = all.saturating_sub(samples(chunk_end - end));
+            if keep_end <= skip {
+                continue;
+            }
+            let pcm = &mut chunk.pcm[skip * 4..keep_end * 4];
+            let at = chunk.pts_hns.max(start) - start;
+            fade(pcm, samples(at), samples(end - start), self.joined);
+            let dur = ((keep_end - skip) as u128 * 10_000_000 / 48_000) as i64;
+            enc.write_audio(pcm, self.base + at, dur)?;
         }
-        if chunk.pts_hns >= end_h {
-            *done = true;
-            break;
-        }
-        let chunk_end = chunk.pts_hns + chunk.dur_hns;
-        if chunk_end <= start_h {
-            continue;
-        }
-        // Trim head/tail to the range, on whole 4-byte frames.
-        let frames_total = chunk.pcm.len() / 4;
-        let to_frames = |hns: i64| (hns.max(0) as u128 * 48_000 / 10_000_000) as usize;
-        let skip = if chunk.pts_hns < start_h {
-            to_frames(start_h - chunk.pts_hns).min(frames_total)
-        } else {
-            0
-        };
-        let keep_end = if chunk_end > end_h {
-            frames_total.saturating_sub(to_frames(chunk_end - end_h))
-        } else {
-            frames_total
-        };
-        if keep_end <= skip {
-            continue;
-        }
-        let pcm = &chunk.pcm[skip * 4..keep_end * 4];
-        let pts = chunk.pts_hns.max(start_h) - start_h;
-        let dur = ((keep_end - skip) as u128 * 10_000_000 / 48_000) as i64;
-        enc.write_audio(pcm, pts, dur)?;
+        Ok(())
     }
-    Ok(())
+}
+
+/// Soften the ends of a part of `len` sample frames where another part joins it (before,
+/// after), over 5 ms: a cut in the middle of a sound clicks. `pcm` (16-bit stereo) starts
+/// `at` frames into the part.
+fn fade(pcm: &mut [u8], at: usize, len: usize, (before, after): (bool, bool)) {
+    const RAMP: usize = 240;
+    let inside = |n: usize| (!before || n >= RAMP) && (!after || n + RAMP < len);
+    let frames = pcm.len() / 4;
+    if inside(at) && inside(at + frames.saturating_sub(1)) {
+        return;
+    }
+    for (n, frame) in (at..).zip(pcm.as_chunks_mut::<4>().0) {
+        let up = if before { n } else { RAMP };
+        let down = if after {
+            len.saturating_sub(n + 1)
+        } else {
+            RAMP
+        };
+        let gain = up.min(down).min(RAMP) as i32;
+        let [a, b, c, d] = *frame;
+        let [l, r] = [[a, b], [c, d]]
+            .map(|s| (i32::from(i16::from_le_bytes(s)) * gain / RAMP as i32) as i16);
+        let ([a, b], [c, d]) = (l.to_le_bytes(), r.to_le_bytes());
+        *frame = [a, b, c, d];
+    }
+}
+
+#[cfg(test)]
+mod fade_tests {
+    use super::fade;
+
+    fn loud(frames: usize) -> Vec<u8> {
+        1000i16.to_le_bytes().repeat(frames * 2)
+    }
+
+    fn left(pcm: &[u8]) -> Vec<i16> {
+        let frames = pcm.as_chunks::<4>().0;
+        assert!(frames.iter().all(|f| f[..2] == f[2..]));
+        frames
+            .iter()
+            .map(|f| i16::from_le_bytes([f[0], f[1]]))
+            .collect()
+    }
+
+    #[test]
+    fn only_joined_ends_are_softened() {
+        let mut pcm = loud(2000);
+        fade(&mut pcm, 0, 2000, (false, false));
+        assert_eq!(pcm, loud(2000));
+        fade(&mut pcm, 0, 2000, (true, false));
+        let l = left(&pcm);
+        assert_eq!((l[0], l[120], l[240], l[1999]), (0, 500, 1000, 1000));
+        let mut pcm = loud(2000);
+        fade(&mut pcm, 0, 2000, (false, true));
+        let l = left(&pcm);
+        assert_eq!((l[0], l[1759], l[1879], l[1999]), (1000, 1000, 500, 0));
+    }
+
+    /// The sound comes in chunks: together they are faded like one.
+    #[test]
+    fn chunks_fade_like_the_whole() {
+        let mut whole = loud(700);
+        fade(&mut whole, 0, 700, (true, true));
+        let mut parts = loud(700);
+        for (k, c) in parts.chunks_mut(170 * 4).enumerate() {
+            fade(c, k * 170, 700, (true, true));
+        }
+        assert_eq!(parts, whole);
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -431,8 +498,7 @@ mod tests {
             trim(
                 &src,
                 &out,
-                Duration::from_millis(1000),
-                Duration::from_millis(2000),
+                &[Duration::from_secs(1)..Duration::from_secs(2)],
                 &|_| {},
             )
             .unwrap();
@@ -516,7 +582,7 @@ mod tests {
                 old.push(t.elapsed().as_secs_f64());
                 let n = dir.join(format!("new{i}.mp4"));
                 let t = std::time::Instant::now();
-                trim(&src, &n, s, e, &|_| {}).unwrap();
+                trim(&src, &n, &[s..e], &|_| {}).unwrap();
                 new.push(t.elapsed().as_secs_f64());
             }
             old.sort_by(f64::total_cmp);

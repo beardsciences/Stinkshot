@@ -1081,6 +1081,8 @@ fn capture_title(s: &workers::CaptureSaved) -> Option<String> {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default()
         )
+    } else if s.printed {
+        tr!("shell.saved.printed").to_string()
     } else if s.action == FinishAction::SaveCopy && s.item.is_some() {
         tr!("shell.saved.copy").to_string()
     } else if s.updated {
@@ -1531,6 +1533,29 @@ impl Shell {
         self.touch();
     }
 
+    /// A picture file: onto the editor it was dropped on, else in an Editor Window of its own.
+    fn picture_loaded(&mut self, img: Rgba, file: &std::path::Path, editor: Option<String>) {
+        if let Some(e) = editor.and_then(|t| self.editors.iter_mut().find(|e| e.s.title() == t)) {
+            e.s.add_picture(img);
+            self.touch();
+            return;
+        }
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
+        self.open_editor(crate::state::EditorRequest {
+            doc: Doc::new(img.width, img.height),
+            base: img,
+            mode: crate::state::OPENED_MODE,
+            editing: None,
+            source: SourceInfo {
+                window_title: name.clone().unwrap_or_default(),
+                ..SourceInfo::default()
+            },
+            name,
+            rect: None,
+            undo: Default::default(),
+        });
+    }
+
     /// Add to Canvas: onto the newest open canvas, else a new white canvas with room
     /// around the picture (an Editor Window; finishing saves it as a new capture).
     fn add_to_canvas(&mut self, img: Rgba) {
@@ -1640,6 +1665,11 @@ impl Shell {
                 self.hotkeys.retry_now();
                 self.tick_hotkeys(true);
             }
+            Command::PickPicture => workers::pick_picture(&self.env()),
+            Command::OpenPicture(file) => workers::load_picture(&self.env(), file, None),
+            Command::AddPictureFile { editor, file } => {
+                workers::load_picture(&self.env(), file, Some(editor))
+            }
             Command::EditItem(id) => {
                 // Already open: bring that window up instead of loading it again.
                 if let Some(t) = self.editor_title(id) {
@@ -1651,6 +1681,17 @@ impl Shell {
             Command::OpenEditor(req) => self.open_editor(*req),
             Command::AddToCanvas(id) => workers::add_to_canvas(&self.env(), id),
             Command::PinItem(id) => workers::pin_item(&self.env(), id),
+            Command::PrintItem(id) => workers::print_item(&self.env(), id),
+            Command::PinClipboard => {
+                let fonts = Arc::clone(&self.shared.fonts);
+                workers::pin_clipboard(&self.env(), fonts, self.shared.dark);
+            }
+            Command::PinsClickable => {
+                for p in &mut self.pins {
+                    p.s.set_click_through(false);
+                }
+                self.touch();
+            }
             Command::CaptureDone(out) => self.capture_done(*out),
             Command::RegionChosen {
                 purpose,
@@ -1673,11 +1714,10 @@ impl Shell {
             Command::RecordStop => self.record_stop(),
             Command::RecordCancel => self.record_cancel(),
             Command::TrimDone {
-                start,
-                end,
+                keep,
                 as_gif,
                 as_mp4,
-            } => self.trim_done(start, end, as_gif, as_mp4),
+            } => self.trim_done(keep, as_gif, as_mp4),
             Command::ScrollStop => {
                 if let Some(s) = &self.scroll {
                     s.control.store(SCROLL_STOP, Ordering::Relaxed);
@@ -2501,6 +2541,11 @@ impl Shell {
                     undo: Default::default(),
                 });
             }
+            WorkerMsg::PictureLoaded {
+                image,
+                file,
+                editor,
+            } => self.picture_loaded(image, &file, editor),
             WorkerMsg::CanvasPicture(img) => self.add_to_canvas(img),
             WorkerMsg::PinReady {
                 image,
@@ -2511,6 +2556,7 @@ impl Shell {
                 let item = self.in_history(&path).then_some(item);
                 self.add_pin(image, title, item, None)
             }
+            WorkerMsg::ClipboardPin { image, title } => self.add_pin(image, title, None, None),
             WorkerMsg::ScrollProgress {
                 frames,
                 width,
@@ -2715,6 +2761,7 @@ impl Shell {
         WORK_AT_RISK.store(live || self.unsaved_edits(), Ordering::SeqCst);
         if let Some(t) = &mut self.tray {
             t.set_recording(recording);
+            t.set_click_through_pins(self.pins.iter().any(|p| p.s.click_through()));
             self.pending.extend(t.poll());
         }
         self.pending.extend(self.hotkeys.poll());
@@ -3103,6 +3150,7 @@ mod tests {
             item,
             path: path.map(PathBuf::from),
             saved_as: None,
+            printed: false,
             width: 10,
             height: 10,
             thumb: Rgba::new(1, 1),

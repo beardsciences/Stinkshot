@@ -52,3 +52,6 @@ pub fn force_foreground(_hwnd: Hwnd) {}
 
 /// Does nothing on this OS yet.
 pub fn set_tool_window(_hwnd: Hwnd, _tool: bool) {}
+
+/// Let the mouse reach whatever is under the window, or take it again.
+pub fn set_click_through(_hwnd: Hwnd, _on: bool) {}

@@ -24,6 +24,7 @@ pub(super) struct Asked {
     pub date: Option<DateFilter>,
     pub clear_filters: bool,
     pub search_changed: bool,
+    pub open_picture: bool,
     pub open_folder: bool,
     pub open_settings: bool,
     /// The retention summary was clicked: Settings > History.
@@ -98,7 +99,7 @@ pub(super) struct GridOut {
     pub to_request: Vec<ThumbKey>,
 }
 
-/// The row above the grid: the search box, the date picker and Open Folder.
+/// The row above the grid: the search box, the date picker, Open Picture and Open Folder.
 pub(super) fn draw_header(
     ui: &mut egui::Ui,
     header: Rect,
@@ -116,7 +117,9 @@ pub(super) fn draw_header(
             .size()
             .x
     };
-    let folder_w = (text_w(tr!("history.open_folder"), uc::font(13.0)) + 28.0).max(108.0);
+    let button_w = |s: &str| (text_w(s, uc::font(13.0)) + 28.0).max(108.0);
+    let folder_w = button_w(tr!("history.open_folder"));
+    let picture_w = button_w(tr!("shell.open_picture"));
     let combo_font = egui::TextStyle::Button.resolve(ui.style());
     // The combo is as wide as its selected text plus padding and the chevron.
     let combo_w = (text_w(date.label(), combo_font) + 32.0).max(130.0);
@@ -128,7 +131,7 @@ pub(super) fn draw_header(
     let search_rect = Rect::from_min_max(
         header.min,
         pos2(
-            (header.right() - folder_w - date_w - 20.0).max(header.left() + 80.0),
+            (header.right() - folder_w - picture_w - date_w - 30.0).max(header.left() + 80.0),
             header.bottom(),
         ),
     );
@@ -138,8 +141,24 @@ pub(super) fn draw_header(
         vec2(date_w, 36.0),
     );
     date_picker(ui, date_rect, combo_w, date, asked);
-    let folder_rect = Rect::from_min_size(
+    let picture_rect = Rect::from_min_size(
         pos2(date_rect.right() + 10.0, header.top()),
+        vec2(picture_w, 36.0),
+    );
+    asked.open_picture |= uc::rect_button(
+        ui,
+        "open_picture",
+        picture_rect,
+        tr!("shell.open_picture"),
+        uc::BtnKind::Neutral,
+        true,
+        p,
+        look.accent,
+    )
+    .on_hover_text(tr!("history.open_picture.tip", key = "Ctrl+O")) // l10n-ok
+    .clicked();
+    let folder_rect = Rect::from_min_size(
+        pos2(picture_rect.right() + 10.0, header.top()),
         vec2(folder_w, 36.0),
     );
     asked.open_folder |= uc::rect_button(

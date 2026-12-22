@@ -20,13 +20,14 @@ pub enum Action {
     SelectedText,
     SelectedParagraph,
     PickColor,
+    PinClipboard,
     Record,
     OpenHistory,
 }
 
 impl Action {
     /// Menu / Settings order.
-    pub const ALL: [Action; 12] = [
+    pub const ALL: [Action; 13] = [
         Action::Region,
         Action::Window,
         Action::Fullscreen,
@@ -37,6 +38,7 @@ impl Action {
         Action::SelectedText,
         Action::SelectedParagraph,
         Action::PickColor,
+        Action::PinClipboard,
         Action::Record,
         Action::OpenHistory,
     ];
@@ -54,6 +56,7 @@ impl Action {
             Action::SelectedText => tr!("shell.action.selected_text"),
             Action::SelectedParagraph => tr!("shell.action.selected_paragraph"),
             Action::PickColor => tr!("shell.action.pick_color"),
+            Action::PinClipboard => tr!("shell.action.pin_clipboard"),
             Action::Record => tr!("shell.action.record"),
             Action::OpenHistory => tr!("shell.action.open_history"),
         }
@@ -72,6 +75,7 @@ impl Action {
             Action::SelectedText => tr!("shell.action.selected_text.desc"),
             Action::SelectedParagraph => tr!("shell.action.selected_paragraph.desc"),
             Action::PickColor => tr!("shell.action.pick_color.desc"),
+            Action::PinClipboard => tr!("shell.action.pin_clipboard.desc"),
             Action::Record => tr!("shell.action.record.desc"),
             // The label says it all.
             Action::OpenHistory => "",
@@ -91,6 +95,7 @@ impl Action {
             Action::SelectedText => "selected_text",
             Action::SelectedParagraph => "selected_paragraph",
             Action::PickColor => "pick_color",
+            Action::PinClipboard => "pin_clipboard",
             Action::Record => "record",
             Action::OpenHistory => "open_history",
         }
@@ -109,6 +114,7 @@ impl Action {
                 | Action::SelectedText
                 | Action::SelectedParagraph
                 | Action::PickColor
+                | Action::PinClipboard
         )
     }
 
@@ -134,6 +140,7 @@ impl Action {
             Action::SelectedText => Command::CaptureSelectedText { paragraph: false },
             Action::SelectedParagraph => Command::CaptureSelectedText { paragraph: true },
             Action::PickColor => Command::PickColor,
+            Action::PinClipboard => Command::PinClipboard,
             Action::Record => Command::Record,
             Action::OpenHistory => Command::OpenHistory,
         }
@@ -151,6 +158,7 @@ impl Action {
             Action::SelectedText => &h.selected_text,
             Action::SelectedParagraph => &h.selected_paragraph,
             Action::PickColor => &h.pick_color,
+            Action::PinClipboard => &h.pin_clipboard,
             Action::Record => &h.record,
             Action::OpenHistory => &h.open_history,
         }
@@ -168,6 +176,7 @@ impl Action {
             Action::SelectedText => &mut h.selected_text,
             Action::SelectedParagraph => &mut h.selected_paragraph,
             Action::PickColor => &mut h.pick_color,
+            Action::PinClipboard => &mut h.pin_clipboard,
             Action::Record => &mut h.record,
             Action::OpenHistory => &mut h.open_history,
         }

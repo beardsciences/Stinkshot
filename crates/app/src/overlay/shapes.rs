@@ -41,9 +41,13 @@ pub enum Tool {
     Highlighter,
     Text,
     Step,
+    /// Puts an emoji on the picture (`stamps.rs`).
+    Stamp,
     Blur,
     Pixelate,
     Redact,
+    /// Takes something away: fills a box from its surroundings.
+    Erase,
     Magnifier,
     Callout,
     Spotlight,
@@ -66,9 +70,11 @@ impl Tool {
             Tool::Highlighter => tr!("overlay.tool.highlighter"),
             Tool::Text => tr!("overlay.tool.text"),
             Tool::Step => tr!("overlay.tool.step"),
+            Tool::Stamp => tr!("overlay.tool.stamp"),
             Tool::Blur => tr!("overlay.tool.blur"),
             Tool::Pixelate => tr!("overlay.tool.pixelate"),
             Tool::Redact => tr!("overlay.tool.redact"),
+            Tool::Erase => tr!("overlay.tool.erase"),
             Tool::Magnifier => tr!("overlay.tool.magnifier"),
             Tool::Callout => tr!("overlay.tool.callout"),
             Tool::Spotlight => tr!("overlay.tool.spotlight"),
@@ -97,9 +103,11 @@ impl Tool {
             Tool::Highlighter => "highlighter",
             Tool::Text => "text",
             Tool::Step => "step",
+            Tool::Stamp => "stamp",
             Tool::Blur => "blur",
             Tool::Pixelate => "pixelate",
             Tool::Redact => "redact",
+            Tool::Erase => "erase",
             Tool::Magnifier => "magnifier",
             Tool::Callout => "callout",
             Tool::Spotlight => "spotlight",
@@ -108,7 +116,7 @@ impl Tool {
         }
     }
 
-    pub const ALL: [Tool; 17] = [
+    pub const ALL: [Tool; 19] = [
         Tool::Select,
         Tool::Arrow,
         Tool::Line,
@@ -118,9 +126,11 @@ impl Tool {
         Tool::Highlighter,
         Tool::Text,
         Tool::Step,
+        Tool::Stamp,
         Tool::Blur,
         Tool::Pixelate,
         Tool::Redact,
+        Tool::Erase,
         Tool::Magnifier,
         Tool::Callout,
         Tool::Spotlight,
@@ -137,8 +147,10 @@ impl Tool {
         !matches!(
             self,
             Tool::Select
+                | Tool::Stamp
                 | Tool::Blur
                 | Tool::Pixelate
+                | Tool::Erase
                 | Tool::Spotlight
                 | Tool::Magnifier
                 | Tool::Measure
@@ -334,6 +346,7 @@ pub fn bounds(shape: &Shape, measure: Measure) -> RectF {
         ShapeKind::Blur { rect, .. }
         | ShapeKind::Pixelate { rect, .. }
         | ShapeKind::Redact { rect }
+        | ShapeKind::Erase { rect }
         | ShapeKind::HighlightBox { rect } => *rect,
         ShapeKind::Magnifier { source, dest, .. } => union(*source, *dest),
         ShapeKind::Callout { rect, tail, .. } => union(*rect, RectF::new(tail.x, tail.y, 0.0, 0.0)),
@@ -409,6 +422,7 @@ pub fn hit(shape: &Shape, p: PtF, tol: f32, measure: Measure) -> bool {
         ShapeKind::Blur { rect, .. }
         | ShapeKind::Pixelate { rect, .. }
         | ShapeKind::Redact { rect }
+        | ShapeKind::Erase { rect }
         | ShapeKind::HighlightBox { rect } => rect.expand(tol).contains(p),
         ShapeKind::Magnifier {
             source,
@@ -466,6 +480,7 @@ fn main_rect(shape: &Shape) -> Option<RectF> {
         | ShapeKind::Blur { rect, .. }
         | ShapeKind::Pixelate { rect, .. }
         | ShapeKind::Redact { rect }
+        | ShapeKind::Erase { rect }
         | ShapeKind::HighlightBox { rect }
         | ShapeKind::Spotlight { rect, .. }
         | ShapeKind::Callout { rect, .. } => Some(*rect),
@@ -775,6 +790,7 @@ fn drag_handle_on(
             | ShapeKind::Blur { rect, .. }
             | ShapeKind::Pixelate { rect, .. }
             | ShapeKind::Redact { rect }
+            | ShapeKind::Erase { rect }
             | ShapeKind::HighlightBox { rect }
             | ShapeKind::Spotlight { rect, .. }
             | ShapeKind::Callout { rect, .. }
@@ -945,7 +961,12 @@ pub fn style_for_tool(tool: Tool, base: &Style) -> Style {
             s.fill = Some([s.color[0], s.color[1], s.color[2], 255]);
             s.color[3] = 255;
         }
-        Tool::Blur | Tool::Pixelate | Tool::Redact | Tool::Spotlight | Tool::Magnifier => {
+        Tool::Blur
+        | Tool::Pixelate
+        | Tool::Redact
+        | Tool::Erase
+        | Tool::Spotlight
+        | Tool::Magnifier => {
             s.shadow = false;
         }
         _ => {}
@@ -1040,6 +1061,9 @@ pub fn shape_from_drag(
         Tool::Redact => ShapeKind::Redact {
             rect: sized(rect, small)?,
         },
+        Tool::Erase => ShapeKind::Erase {
+            rect: sized(rect, small)?,
+        },
         Tool::Spotlight => ShapeKind::Spotlight {
             rect: sized(rect, small)?,
             dim: 0.6,
@@ -1064,6 +1088,7 @@ pub fn shape_from_drag(
         | Tool::Highlighter
         | Tool::Text
         | Tool::Step
+        | Tool::Stamp
         | Tool::Magnifier
         | Tool::Measure
         | Tool::SelectText => return None,
@@ -1122,6 +1147,7 @@ pub fn recolor(shape: &mut Shape, color: [u8; 4]) {
             | ShapeKind::Image { .. }
             | ShapeKind::Blur { .. }
             | ShapeKind::Pixelate { .. }
+            | ShapeKind::Erase { .. }
             | ShapeKind::Spotlight { .. }
             | ShapeKind::Magnifier { .. }
     ) {

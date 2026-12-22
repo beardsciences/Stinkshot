@@ -26,11 +26,14 @@ pub(crate) fn magnifier_ring_width(style: &Style) -> f32 {
 pub(crate) fn is_destructive(k: &ShapeKind) -> bool {
     matches!(
         k,
-        ShapeKind::Blur { .. } | ShapeKind::Pixelate { .. } | ShapeKind::Redact { .. }
+        ShapeKind::Blur { .. }
+            | ShapeKind::Pixelate { .. }
+            | ShapeKind::Redact { .. }
+            | ShapeKind::Erase { .. }
     )
 }
 
-/// Apply the destructive shapes (Blur, Pixelate, Redact) to `work` in z-order. A shape listed
+/// Apply the destructive shapes (Blur, Pixelate, Redact, Erase) to `work` in z-order. A shape listed
 /// unchanged in `baked` is already in the pixels (the base came from an edit sidecar) and is
 /// skipped: blurring a blur again would smear it wider on every save.
 pub(crate) fn apply_destructive(work: &mut Rgba, shapes: &[&Shape], baked: &[Shape]) {
@@ -50,18 +53,30 @@ fn destroy(work: &mut Rgba, s: &Shape) {
             let c = [s.style.color[0], s.style.color[1], s.style.color[2], 255];
             redact::fill(work, norm(*rect).to_px(), c);
         }
+        ShapeKind::Erase { rect } => redact::erase(work, norm(*rect).to_px()),
         _ => {}
     }
 }
 
-/// The rectangle of a Blur, Pixelate or Redact.
+/// The rectangle of a Blur, Pixelate, Redact or Erase.
 fn destructive_rect(k: &ShapeKind) -> Option<PxRect> {
     match k {
         ShapeKind::Blur { rect, .. }
         | ShapeKind::Pixelate { rect, .. }
-        | ShapeKind::Redact { rect } => Some(norm(*rect).to_px()),
+        | ShapeKind::Redact { rect }
+        | ShapeKind::Erase { rect } => Some(norm(*rect).to_px()),
         _ => None,
     }
+}
+
+/// The pixels a destructive shape needs to work: Erase fills its rectangle from the ones
+/// right around it.
+fn destructive_reads(k: &ShapeKind) -> Option<PxRect> {
+    let r = destructive_rect(k)?;
+    Some(match k {
+        ShapeKind::Erase { .. } => PxRect::new(r.x - 1, r.y - 1, r.w + 2, r.h + 2),
+        _ => r,
+    })
 }
 
 /// All a shape can paint: its bounds with room for the drop shadow, anti-aliasing and glyph
@@ -76,7 +91,7 @@ pub(crate) fn reach(s: &Shape, fonts: &Fonts) -> PxRect {
         .to_px()
 }
 
-/// True when `shapes[i]` is a Blur, Pixelate or Redact with a vector shape (text, a pasted
+/// True when `shapes[i]` is a Blur, Pixelate, Redact or Erase with a vector shape (text, a pasted
 /// picture, the pointer, a pen stroke, ...) drawn before it inside its rectangle: the
 /// output hides part of that shape.
 pub(crate) fn covers_a_shape(shapes: &[&Shape], i: usize, fonts: &Fonts) -> bool {
@@ -164,13 +179,16 @@ fn draw_onto(img: &mut Rgba, s: &Shape, fonts: &Fonts) {
     img.blit(&done, r.x, r.y);
 }
 
-/// Run a Blur or Pixelate shape on the canvas pixels inside its rectangle.
+/// Run a Blur, Pixelate or Erase shape on the canvas pixels inside its rectangle.
 fn destroy_on_canvas(pm: &mut Pixmap, s: &Shape) {
     let Some(rect) = destructive_rect(&s.kind) else {
         return;
     };
     let bounds = PxRect::new(0, 0, pm.width() as i32, pm.height() as i32);
-    let Some(r) = rect.intersect(&bounds) else {
+    let Some(inside) = rect.intersect(&bounds) else {
+        return;
+    };
+    let Some(r) = destructive_reads(&s.kind).and_then(|r| r.intersect(&bounds)) else {
         return;
     };
     let stride = pm.width() as usize * 4;
@@ -190,8 +208,12 @@ fn destroy_on_canvas(pm: &mut Pixmap, s: &Shape) {
         }
     }
     let mut local = s.clone();
-    if let ShapeKind::Blur { rect, .. } | ShapeKind::Pixelate { rect, .. } = &mut local.kind {
-        *rect = RectF::new(0.0, 0.0, r.w as f32, r.h as f32);
+    if let ShapeKind::Blur { rect, .. }
+    | ShapeKind::Pixelate { rect, .. }
+    | ShapeKind::Erase { rect } = &mut local.kind
+    {
+        let at = ((inside.x - r.x) as f32, (inside.y - r.y) as f32);
+        *rect = RectF::new(at.0, at.1, inside.w as f32, inside.h as f32);
     }
     destroy(&mut img, &local);
     for y in 0..r.h as usize {
@@ -249,7 +271,7 @@ pub(crate) fn render_over_region(
             }
         }
     }
-    // A Blur or Pixelate with a vector shape under it also runs on the canvas, so what was
+    // A Blur, Pixelate or Erase with a vector shape under it also runs on the canvas, so what was
     // drawn under it is hidden like the image is. It needs its whole rectangle in the crop
     // (and so does any other one it overlaps), or the result would differ from a full render.
     let over: Vec<(usize, PxRect)> = (0..shapes.len())
@@ -258,7 +280,7 @@ pub(crate) fn render_over_region(
         .filter_map(|i| {
             Some((
                 i,
-                destructive_rect(&shapes[i].kind)?.intersect(&ground.bounds())?,
+                destructive_reads(&shapes[i].kind)?.intersect(&ground.bounds())?,
             ))
         })
         .collect();
@@ -767,6 +789,7 @@ fn draw_shape(pm: &mut Pixmap, shape: &Shape, fonts: &Fonts, magnifier_src: Opti
         ShapeKind::Blur { .. }
         | ShapeKind::Pixelate { .. }
         | ShapeKind::Redact { .. }
+        | ShapeKind::Erase { .. }
         | ShapeKind::Spotlight { .. } => {}
     }
 }

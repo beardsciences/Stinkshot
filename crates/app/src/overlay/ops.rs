@@ -24,7 +24,7 @@ pub enum ShapeOpt {
 
 /// Does a new region open the Editor Window at once? Only with Open Editor Window Right
 /// Away, and not for the starting box of a keyboard selection, which waits for Enter.
-fn opens_right_away(after: stinkshot_core::config::AfterRegion, keyboard: bool) -> bool {
+pub(super) fn opens_right_away(after: stinkshot_core::config::AfterRegion, keyboard: bool) -> bool {
     after == stinkshot_core::config::AfterRegion::Instant && !keyboard
 }
 
@@ -61,6 +61,7 @@ impl Overlay {
         self.magnifier_source = None;
         self.magnifier_cursor = None;
         self.picking = false;
+        self.cutting = false;
         if self.tool != Tool::Select {
             self.selected.clear();
         }
@@ -82,6 +83,10 @@ impl Overlay {
         self.set_tool(t);
         if self.tool.remembered() {
             self.last_tool = self.tool;
+        }
+        // The choice comes first.
+        if self.tool == Tool::Stamp {
+            self.popup = Some(Popup::Stamp);
         }
     }
 
@@ -206,9 +211,8 @@ impl Overlay {
         if self.edit.is_some() || !self.extra_regions.is_empty() {
             return;
         }
-        if let Some(d) = self.undo.undo(&self.doc) {
-            self.doc = d;
-            self.after_history_change();
+        if let Some((doc, picture)) = self.undo.undo(&self.doc, self.picture()) {
+            self.go_to(doc, picture);
         }
     }
 
@@ -216,10 +220,17 @@ impl Overlay {
         if self.edit.is_some() || !self.extra_regions.is_empty() {
             return;
         }
-        if let Some(d) = self.undo.redo(&self.doc) {
-            self.doc = d;
-            self.after_history_change();
+        if let Some((doc, picture)) = self.undo.redo(&self.doc, self.picture()) {
+            self.go_to(doc, picture);
         }
+    }
+
+    fn go_to(&mut self, doc: Doc, picture: Option<stinkshot_core::picture::Picture>) {
+        self.doc = doc;
+        if let Some(p) = picture {
+            self.show_picture(p);
+        }
+        self.after_history_change();
     }
 
     pub(super) fn delete_selected(&mut self) {
@@ -473,6 +484,7 @@ impl Overlay {
     pub(super) fn toggle_eyedropper(&mut self) {
         self.commit_text();
         self.picking = !self.picking;
+        self.cutting = false;
         self.popup = None;
     }
 
@@ -666,6 +678,7 @@ impl Overlay {
             Kind::Select(RegionPurpose::Ocr) => M::CopyText,
             _ if self.ocr_mode => M::CopyText,
             _ if self.window_only => M::Window,
+            _ if self.freehand => M::Freehand,
             _ => M::Region,
         }
     }
@@ -681,6 +694,7 @@ impl Overlay {
             return;
         }
         self.window_only = m == M::Window;
+        self.freehand = m == M::Freehand;
         self.ocr_mode = m == M::CopyText;
         self.hover = None;
         self.snap_sig = None;
@@ -689,7 +703,7 @@ impl Overlay {
         self.kind = match m {
             M::Scrolling => Kind::Select(RegionPurpose::Scrolling),
             M::Record => Kind::Select(RegionPurpose::Record),
-            M::Region | M::Window | M::FullScreen | M::CopyText => Kind::Capture,
+            M::Region | M::Freehand | M::Window | M::FullScreen | M::CopyText => Kind::Capture,
         };
         if m == M::FullScreen {
             // The whole monitor under the pointer (where it was before it went to the strip).
@@ -792,6 +806,10 @@ impl Overlay {
                 ed.font_size = self.font_size;
                 dirty = true;
             }
+            if ed.stamp != self.stamp {
+                ed.stamp = self.stamp.clone();
+                dirty = true;
+            }
             if ed.highlighter_box != self.options.highlight_box {
                 ed.highlighter_box = self.options.highlight_box;
                 dirty = true;
@@ -832,7 +850,7 @@ impl Overlay {
 
     /// Everything drawn so far, ready to leave this editor: the selected area, its picture
     /// and the annotations on it.
-    fn take_output(&mut self) -> Option<(PxRect, Arc<Rgba>, Doc)> {
+    pub(super) fn take_output(&mut self) -> Option<(PxRect, Arc<Rgba>, Doc)> {
         self.commit_text();
         self.place_pending_cursor();
         self.combine_regions();
@@ -854,8 +872,7 @@ impl Overlay {
         if self.closed || !self.has_unsaved_edits() {
             return None;
         }
-        let same = |(doc, crop): &(Doc, PxRect)| *doc == self.doc && *crop == self.crop;
-        if self.kept.as_ref().is_some_and(same) {
+        if self.kept.as_ref().is_some_and(|k| self.shows(k)) {
             return None;
         }
         let (sel, base, doc) = self.take_output()?;
@@ -863,7 +880,7 @@ impl Overlay {
             Some((mode, _, source)) => (*mode, source.clone()),
             None => ("region", self.source_info(sel)),
         };
-        self.kept = Some((self.doc.clone(), self.crop));
+        self.kept = Some(self.shown());
         Some(Unsaved {
             base,
             doc,
@@ -888,7 +905,10 @@ impl Overlay {
         let ready: Option<Rgba> = if doc.shapes.is_empty() {
             Some((*base).clone())
         } else if self.render_ok
-            && let Some(flat) = self.renderer.as_ref().and_then(|r| r.image_for(&doc))
+            && let Some(flat) = self
+                .renderer
+                .as_ref()
+                .and_then(|r| r.image_for(&base, &doc))
             && flat.width == base.width
             && flat.height == base.height
         {
@@ -1171,6 +1191,7 @@ impl Overlay {
                 UiAction::RegionTo(p) => self.region_to(p, shared),
                 UiAction::TogglePopup(p) => {
                     self.picking = false;
+                    self.cutting = false;
                     self.popup = if self.popup == Some(p) { None } else { Some(p) };
                 }
                 UiAction::Grip(ev) => self.grip(ctx, ev),
@@ -1187,6 +1208,15 @@ impl Overlay {
                 UiAction::ToggleBeautify => self.toggle_beautify(shared),
                 UiAction::Beautify(a) => self.apply_beautify_action(shared, a),
                 UiAction::Picker(a) => self.apply_picker_action(shared, a),
+                UiAction::Stamp(s) => {
+                    self.stamp = s;
+                    self.prefs_dirty = true;
+                    ctx.request_repaint();
+                }
+                UiAction::Picture(a) => {
+                    self.apply_picture_action(a);
+                    ctx.request_repaint();
+                }
             }
         }
     }

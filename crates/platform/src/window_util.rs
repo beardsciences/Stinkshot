@@ -2,7 +2,7 @@
 //! viewports don't expose HWNDs).
 
 use stinkshot_core::PxRect;
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
@@ -16,11 +16,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GWL_EXSTYLE,
     GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-    HWND_NOTOPMOST, HWND_TOPMOST, IsHungAppWindow, IsIconic, IsWindowVisible, SMTO_ABORTIFHUNG,
-    SMTO_BLOCK, SW_HIDE, SW_RESTORE, SW_SHOWNA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetWindowDisplayAffinity,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_GETTEXT,
-    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    HWND_NOTOPMOST, HWND_TOPMOST, IsHungAppWindow, IsIconic, IsWindowVisible, LWA_ALPHA,
+    SMTO_ABORTIFHUNG, SMTO_BLOCK, SW_HIDE, SW_RESTORE, SW_SHOWNA, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_GETTEXT, WS_EX_APPWINDOW, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 use windows::core::BOOL;
 
@@ -401,6 +402,33 @@ pub fn force_foreground(hwnd: Hwnd) {
     }
 }
 
+/// Let the mouse reach whatever is under the window, or take it again.
+pub fn set_click_through(hwnd: Hwnd, on: bool) {
+    let w = h(hwnd);
+    let bits = WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0;
+    // SAFETY: style read-modify-write on a window handle.
+    unsafe {
+        let ex = GetWindowLongPtrW(w, GWL_EXSTYLE) as u32;
+        let new = if on { ex | bits } else { ex & !bits };
+        if new == ex {
+            return;
+        }
+        SetWindowLongPtrW(w, GWL_EXSTYLE, new as isize);
+        if on && let Err(e) = SetLayeredWindowAttributes(w, COLORREF(0), 255, LWA_ALPHA) {
+            log::warn!("click-through window: {e}");
+        }
+        let _ = SetWindowPos(
+            w,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
 /// Remove from taskbar / Alt+Tab (WS_EX_TOOLWINDOW).
 pub fn set_tool_window(hwnd: Hwnd, tool: bool) {
     let w = h(hwnd);
@@ -432,6 +460,60 @@ pub fn set_tool_window(hwnd: Hwnd, tool: bool) {
         );
         if visible {
             let _ = ShowWindow(w, SW_SHOWNA);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two windows on top of each other: a click lands on the upper one unless it lets clicks
+    /// through. On a desktop of its own (stinkshot-bench `events/hidden.ps1`).
+    #[test]
+    #[ignore = "shows windows: needs a desktop of its own"]
+    fn clicks_go_through_and_come_back() {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WindowFromPoint,
+        };
+        use windows::core::{PCWSTR, w};
+        assert!(
+            crate::util::on_test_desktop(),
+            "not on the desktop people use"
+        );
+        // SAFETY: two plain windows of this thread, destroyed at the end.
+        unsafe {
+            let make = || {
+                CreateWindowExW(
+                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                    w!("Button"),
+                    PCWSTR::null(),
+                    WS_POPUP | WS_VISIBLE,
+                    50,
+                    50,
+                    100,
+                    100,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap()
+            };
+            let (under, over) = (make(), make());
+            let hit = || WindowFromPoint(POINT { x: 90, y: 90 });
+            let ex = || GetWindowLongPtrW(over, GWL_EXSTYLE);
+            let before = ex();
+            assert_eq!(hit(), over);
+            set_click_through(over.0 as Hwnd, true);
+            assert_eq!(hit(), under);
+            assert_ne!(ex() as u32 & WS_EX_TOOLWINDOW.0, 0, "stays a tool window");
+            set_click_through(over.0 as Hwnd, false);
+            assert_eq!(hit(), over);
+            assert_eq!(ex(), before);
+            let _ = DestroyWindow(over);
+            let _ = DestroyWindow(under);
         }
     }
 }

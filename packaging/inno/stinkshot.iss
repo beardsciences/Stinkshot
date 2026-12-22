@@ -322,6 +322,18 @@ begin
       RegDeleteValue(HKCU, RunKey, Name);
 end;
 
+{ Edit with Stinkshot in Explorer (platform::system::set_edit_verb). A portable copy may have
+  its own there. }
+procedure RemoveExplorerMenuIfOurs();
+var
+  Key, Value: String;
+begin
+  Key := 'Software\Classes\SystemFileAssociations\image\shell\Stinkshot' + ProfileSuffix();
+  if RegQueryStringValue(HKCU, Key + '\command', '', Value) then
+    if Pos(Lowercase(ExpandConstant('{app}\stinkshot.exe')), Lowercase(Value)) > 0 then
+      RegDeleteKeyIncludingSubkeys(HKCU, Key);
+end;
+
 { Mirrors platform::system::may_restore_global: the Windows value is shared by every profile.
   The release install always restores it; a dev profile only when the release instance holds
   no takeover and the value is still the 0 a takeover set. }
@@ -371,6 +383,7 @@ begin
   if CurUninstallStep = usPostUninstall then
   begin
     RemoveAutostartIfOurs();
+    RemoveExplorerMenuIfOurs();
     RestorePrintScreen();
     RemoveCache();
   end;

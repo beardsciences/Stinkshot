@@ -26,6 +26,8 @@ pub struct Config {
 #[serde(default)]
 pub struct General {
     pub start_with_windows: bool,
+    /// Edit with Stinkshot in Explorer's right-click menu for pictures.
+    pub explorer_menu: bool,
     /// "system" | "dark" | "light"
     pub theme: String,
     /// UI language: "system" (Windows locale), a code like "en", or "pseudo".
@@ -82,6 +84,8 @@ pub struct Hotkeys {
     pub selected_text: String,
     /// Same, grown to whole paragraphs. Empty = no hotkey.
     pub selected_paragraph: String,
+    /// Pin the picture or text on the clipboard. Empty = no hotkey.
+    pub pin_clipboard: String,
     /// Open the History window. Empty = no hotkey (the default).
     pub open_history: String,
 }
@@ -175,6 +179,8 @@ pub struct Editor {
     /// The editor tool picked last (a tool key like "arrow"; empty = Select). The editor
     /// opens with it, and the region overlay switches to it once a region is selected.
     pub last_tool: String,
+    /// The emoji the Stamp tool placed last (empty = the first one).
+    pub stamp: String,
 }
 
 /// A tool's remembered color (hex) and stroke width.
@@ -278,6 +284,7 @@ impl Default for General {
     fn default() -> Self {
         Self {
             start_with_windows: false,
+            explorer_menu: false,
             theme: "system".into(),
             language: "system".into(),
             accent: "#7fd36a".into(),
@@ -312,6 +319,7 @@ impl Default for Hotkeys {
             delayed_region: String::new(),
             selected_text: String::new(),
             selected_paragraph: String::new(),
+            pin_clipboard: String::new(),
             open_history: String::new(),
         }
     }
@@ -368,6 +376,7 @@ impl Default for Editor {
             picker_recent: Vec::new(),
             beautify: Default::default(),
             last_tool: String::new(),
+            stamp: String::new(),
         }
     }
 }
@@ -1025,6 +1034,7 @@ record_gif = \"Control+Alt+KeyG\"
         cfg.hotkeys.pick_color = "Control+Alt+KeyC".into();
         cfg.hotkeys.selected_text = "Control+Alt+KeyP".into();
         cfg.hotkeys.selected_paragraph = "Control+Alt+Shift+KeyP".into();
+        cfg.hotkeys.pin_clipboard = "Control+Alt+KeyV".into();
         cfg.hotkeys.open_history = "Control+Alt+KeyH".into();
         cfg.history.max_gb = 2.5;
         cfg.privacy.check_for_updates = true;
@@ -1066,7 +1076,7 @@ record_gif = \"Control+Alt+KeyG\"
         // Pin options added later: both on for old files.
         assert!(cfg.pins.show_in_task_view && cfg.pins.always_show_toolbar);
         assert!(cfg.hotkeys.selected_text.is_empty() && cfg.hotkeys.selected_paragraph.is_empty());
-        assert!(cfg.hotkeys.open_history.is_empty());
+        assert!(cfg.hotkeys.pin_clipboard.is_empty() && cfg.hotkeys.open_history.is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 

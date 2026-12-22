@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use ::image::ImageDecoder;
 use anyhow::Context;
 
 use crate::geom::PxRect;
@@ -179,13 +180,7 @@ impl Rgba {
             }
             ImageFormat::Jpeg => {
                 // JPEG has no alpha: composite over white.
-                let mut rgb = Vec::with_capacity(self.width as usize * self.height as usize * 3);
-                for px in self.data.as_chunks::<4>().0 {
-                    let a = px[3] as u32;
-                    for &c in &px[..3] {
-                        rgb.push(((c as u32 * a + 255 * (255 - a) + 127) / 255) as u8);
-                    }
-                }
+                let rgb = self.over_white();
                 let q = jpeg_quality.clamp(1, 100);
                 let enc = ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, q);
                 enc.write_image(&rgb, self.width, self.height, ExtendedColorType::Rgb8)
@@ -205,6 +200,19 @@ impl Rgba {
         }
         Ok(buf)
     }
+    /// A pixel as it looks on white.
+    pub fn on_white([r, g, b, a]: [u8; 4]) -> [u8; 3] {
+        let a = a as u32;
+        [r, g, b].map(|c| ((c as u32 * a + 255 * (255 - a) + 127) / 255) as u8)
+    }
+    /// The picture on white, as RGB rows.
+    pub fn over_white(&self) -> Vec<u8> {
+        let mut rgb = Vec::with_capacity(self.width as usize * self.height as usize * 3);
+        for px in self.data.as_chunks::<4>().0 {
+            rgb.extend_from_slice(&Self::on_white(*px));
+        }
+        rgb
+    }
     pub fn to_png(&self) -> anyhow::Result<Vec<u8>> {
         self.encode(ImageFormat::Png, 90)
     }
@@ -222,7 +230,15 @@ impl Rgba {
             .with_guessed_format()
             .context("image decode failed")?;
         reader.limits(decode_limits());
-        let img = reader.decode().context("image decode failed")?.to_rgba8();
+        let mut decoder = reader.into_decoder().context("image decode failed")?;
+        // Phones store a photo as the sensor saw it and note which way up it goes.
+        let way_up = decoder.orientation().ok();
+        let mut img =
+            ::image::DynamicImage::from_decoder(decoder).context("image decode failed")?;
+        if let Some(way_up) = way_up {
+            img.apply_orientation(way_up);
+        }
+        let img = img.into_rgba8();
         let (w, h) = img.dimensions();
         Ok(Rgba {
             width: w,
@@ -269,12 +285,7 @@ impl Rgba {
         } else {
             let mut data = self.data.clone();
             if has_alpha {
-                for p in data.as_chunks_mut::<4>().0 {
-                    let a = p[3] as u32;
-                    for c in &mut p[..3] {
-                        *c = ((*c as u32 * a + 127) / 255) as u8;
-                    }
-                }
+                premultiply(&mut data);
             }
             (data, self.width, self.height)
         };
@@ -284,22 +295,36 @@ impl Rgba {
         let out = ::image::imageops::resize(&buf, nw, nh, ::image::imageops::FilterType::Lanczos3);
         let mut data = out.into_raw();
         if has_alpha {
-            for p in data.as_chunks_mut::<4>().0 {
-                let a = p[3] as u32;
-                match a {
-                    0 => p[..3].fill(0),
-                    a => {
-                        for c in &mut p[..3] {
-                            *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
-                        }
-                    }
-                }
-            }
+            unpremultiply(&mut data);
         }
         Rgba {
             width: nw,
             height: nh,
             data,
+        }
+    }
+}
+
+/// RGBA8 colors weighted by their alpha.
+pub(crate) fn premultiply(data: &mut [u8]) {
+    for p in data.as_chunks_mut::<4>().0 {
+        let a = p[3] as u32;
+        for c in &mut p[..3] {
+            *c = ((*c as u32 * a + 127) / 255) as u8;
+        }
+    }
+}
+
+/// `premultiply` taken back.
+pub(crate) fn unpremultiply(data: &mut [u8]) {
+    for p in data.as_chunks_mut::<4>().0 {
+        match p[3] as u32 {
+            0 => p[..3].fill(0),
+            a => {
+                for c in &mut p[..3] {
+                    *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+                }
+            }
         }
     }
 }

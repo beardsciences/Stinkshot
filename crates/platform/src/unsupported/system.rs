@@ -57,6 +57,16 @@ pub fn autostart_blocked() -> bool {
     false
 }
 
+/// No file manager entry on this OS yet.
+pub fn edit_verb_supported() -> bool {
+    false
+}
+
+/// Not supported on this OS yet; always an error.
+pub fn set_edit_verb(_label: Option<&str>, _exe: &Path) -> anyhow::Result<()> {
+    Err(unsupported("a file manager entry"))
+}
+
 /// Not supported on this OS yet; always an error (there is no PrintScreen setting to take).
 pub fn take_over_printscreen(_take: bool) -> anyhow::Result<bool> {
     Err(unsupported("taking over PrintScreen"))

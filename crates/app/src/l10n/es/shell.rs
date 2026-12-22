@@ -7,6 +7,14 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.tray.settings" => "Configuración",
         "shell.tray.quit" => "Salir",
         "shell.tray.more" => "Más",
+        "shell.open_picture" => "Abrir imagen",
+        "shell.open_picture.menu" => "Abrir imagen...",
+        "shell.open_picture.pictures" => "Imágenes",
+        "shell.open_picture.all_files" => "Todos los archivos",
+        "shell.picture.failed" => "No se pudo abrir la imagen",
+        "shell.picture.failed.body" => "Windows no puede leer {file} como imagen.",
+        "shell.picture.dialog_failed" => "No se pudo mostrar el cuadro Abrir.",
+        "shell.explorer.edit" => "Editar con Stinkshot",
         "shell.action.region" => "Región",
         "shell.action.window" => "Ventana",
         "shell.action.fullscreen" => "Pantalla completa",
@@ -17,6 +25,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.action.selected_text" => "Capturar el texto seleccionado",
         "shell.action.selected_paragraph" => "Capturar el párrafo seleccionado",
         "shell.action.pick_color" => "Tomar color",
+        "shell.action.pin_clipboard" => "Fijar el portapapeles",
         "shell.action.record" => "Grabar",
         "shell.action.open_history" => "Abrir historial",
         "shell.action.region.desc" => "Congela la pantalla y arrastra una región.",
@@ -38,6 +47,9 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.selected_text.none.body" => "Primero selecciona texto en la aplicación.",
         "shell.action.pick_color.desc" => {
             "Haz clic en cualquier píxel para copiar su color en hex, RGB o HSL."
+        }
+        "shell.action.pin_clipboard.desc" => {
+            "Mantiene una imagen o un texto copiado encima de las demás ventanas."
         }
         "shell.action.record.desc" => {
             "Selecciona una región y graba. Después guárdala como MP4 o GIF."
@@ -90,6 +102,15 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.pin.open_editor" => "Abrir en el editor",
         "shell.pin.reset_zoom" => "Restablecer el zoom al 100%",
         "shell.pin.close" => "Cerrar la captura fijada",
+        "shell.pin.clipboard_empty" => "No hay nada que fijar",
+        "shell.pin.clipboard_empty.body" => "Primero copia una imagen o un texto.",
+        "shell.pin.clipboard_title" => "Portapapeles",
+        "shell.pin.click_through" => "Dejar pasar los clics",
+        "shell.pin.click_through.on" => "Los clics atraviesan esta imagen",
+        "shell.pin.click_through.on.body" => {
+            "Para deshacerlo, elige Volver a activar las imágenes fijadas en el menú de la bandeja."
+        }
+        "shell.tray.pins_clickable" => "Volver a activar las imágenes fijadas",
         "shell.pin.opacity.tip" => "Opacidad (Ctrl+rueda)",
         "shell.pin.copy.tip" => "Copiar (Ctrl+C)",
         "shell.pin.close.tip" => "Cerrar la captura fijada (Esc)",
@@ -209,6 +230,11 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.saved.updated" => "Captura actualizada",
         "shell.saved.copy" => "Guardada como copia",
         "shell.saved.pinned" => "Fijada en pantalla",
+        "shell.saved.printed" => "Enviado a la impresora",
+        "shell.print.failed" => "No se pudo imprimir",
+        "shell.print.failed.body" => {
+            "Comprueba que haya una impresora configurada en Configuración de Windows y vuelve a intentarlo."
+        }
         "shell.saved.copied" => "Copiada al portapapeles",
         "shell.saved.history" => "Guardada en el historial",
         "shell.update.store" => "Las actualizaciones llegan desde Microsoft Store",
@@ -311,6 +337,12 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.trim.playhead" => "Cabezal de reproducción",
         "shell.trim.start" => "Inicio del recorte",
         "shell.trim.end" => "Fin del recorte",
+        "shell.trim.cut" => "Quitar",
+        "shell.trim.cut.tip" => "Quitar una parte",
+        "shell.trim.cut_start" => "Inicio del corte",
+        "shell.trim.cut_end" => "Fin del corte",
+        "shell.trim.put_back" => "Recuperar",
+        "shell.trim.key.delete" => "Supr",
         "shell.trim.gif_warning" => "Los clips largos generan GIF muy grandes. MP4 ocupa menos.",
         "shell.trim.discard" => "Descartar",
         "shell.trim.keep_editing" => "Seguir editando",
@@ -474,6 +506,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.save_as.png" => "Imagen PNG",
         "shell.save_as.jpeg" => "Imagen JPEG",
         "shell.save_as.webp" => "Imagen WebP",
+        "shell.save_as.pdf" => "Documento PDF",
         "shell.save_as.title" => "Guardar captura como",
         "shell.trim.save_gif" => "Guardar GIF",
         "shell.trim.save_mp4" => "Guardar MP4",

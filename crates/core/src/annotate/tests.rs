@@ -154,6 +154,7 @@ fn doc_json_round_trip_all_kinds() {
         },
         ShapeKind::Pixelate { rect: r, block: 10 },
         ShapeKind::Redact { rect: r },
+        ShapeKind::Erase { rect: r },
         ShapeKind::Magnifier {
             source: r,
             dest: r,
@@ -1648,6 +1649,7 @@ fn render_redact_blur_pixelate_change_pixels_in_rect_only() {
     let rect = RectF::new(10.0, 10.0, 50.0, 40.0);
     for kind in [
         ShapeKind::Redact { rect },
+        ShapeKind::Erase { rect },
         ShapeKind::Blur { rect, radius: 8.0 },
         ShapeKind::Pixelate { rect, block: 10 },
     ] {
@@ -3059,4 +3061,43 @@ fn shrunken_pictures_are_averaged_not_sampled() {
     assert_eq!(out.pixel(122, 50), [0, 200, 0, 255]);
     assert_eq!(out.pixel(19, 50), [0, 200, 0, 255]);
     assert_eq!(out.pixel(60, 81), [0, 200, 0, 255]);
+}
+
+#[test]
+fn erase_takes_annotations_under_it_away_too() {
+    let fonts = test_fonts();
+    let base = Rgba::filled(200, 120, [240, 240, 240, 255]);
+    let mut d = Doc::new(200, 120);
+    d.add(
+        ShapeKind::Rect {
+            rect: RectF::new(80.0, 40.0, 30.0, 30.0),
+            corner_radius: 0.0,
+        },
+        Style {
+            shadow: false,
+            ..style([200, 0, 0, 255], 4.0)
+        },
+    );
+    d.add(
+        ShapeKind::Erase {
+            rect: RectF::new(60.0, 20.0, 80.0, 80.0),
+        },
+        Style::default(),
+    );
+    let out = render(&base, &d, &fonts);
+    assert!(out.data == base.data, "something of the box is left");
+    // Drawn after it: stays.
+    let mut later = d.clone();
+    later.add(
+        ShapeKind::Redact {
+            rect: RectF::new(90.0, 50.0, 10.0, 10.0),
+        },
+        style([0, 0, 0, 255], 4.0),
+    );
+    assert_eq!(render(&base, &later, &fonts).pixel(95, 55), [0, 0, 0, 255]);
+    // A part of the picture renders the same as all of it.
+    let ground = render_ground(&base, &later, &fonts);
+    let whole = render(&base, &later, &fonts);
+    let part = PxRect::new(50, 45, 60, 20);
+    assert!(render_region(&ground, &later, &fonts, part).data == whole.crop(part).data);
 }

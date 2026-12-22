@@ -400,6 +400,36 @@ pub fn get_text() -> Option<String> {
     Some(crate::util::from_wide(&w))
 }
 
+/// The files copied to the clipboard (in Explorer, for one).
+pub fn get_files() -> Vec<std::path::PathBuf> {
+    ClipboardGuard::open()
+        .ok()
+        .and_then(|_g| read_global(CF_HDROP.0 as u32))
+        .map(|b| parse_hdrop(&b))
+        .unwrap_or_default()
+}
+
+/// The paths in a DROPFILES block, UTF-16 as every current program writes it.
+fn parse_hdrop(block: &[u8]) -> Vec<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let u32_at = |o: usize| Some(u32::from_le_bytes(block.get(o..o + 4)?.try_into().ok()?));
+    let (Some(list), Some(1..)) = (u32_at(0), u32_at(16)) else {
+        return Vec::new();
+    };
+    let wide: Vec<u16> = block
+        .get(list as usize..)
+        .unwrap_or_default()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| u16::from_le_bytes(*b))
+        .collect();
+    wide.split(|c| *c == 0)
+        .take_while(|p| !p.is_empty())
+        .map(|p| std::ffi::OsString::from_wide(p).into())
+        .collect()
+}
+
 /// Changes whenever any app puts something on the clipboard.
 pub fn sequence() -> u32 {
     // SAFETY: trivial query.
@@ -597,6 +627,16 @@ mod tests {
         assert_eq!(&d[16..20], &1u32.to_le_bytes());
         assert_eq!(d.len(), 20 + ("C:\\a.png".len() + 2) * 2);
         assert_eq!(&d[d.len() - 4..], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn hdrop_reads_back() {
+        let paths = ["C:\\a b.png", "D:\\\u{e9}\u{1f600}\\c.jpg"].map(std::path::PathBuf::from);
+        assert_eq!(parse_hdrop(&build_hdrop(&paths)), paths);
+        assert!(parse_hdrop(&build_hdrop::<&str>(&[])).is_empty());
+        for junk in [&[][..], &[0; 19], &[255; 40]] {
+            assert!(parse_hdrop(junk).is_empty());
+        }
     }
 
     #[test]

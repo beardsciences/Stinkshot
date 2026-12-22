@@ -44,6 +44,11 @@ pub fn get_text() -> Option<String> {
     None
 }
 
+/// The files copied to the clipboard.
+pub fn get_files() -> Vec<std::path::PathBuf> {
+    Vec::new()
+}
+
 /// Always 0 on this OS yet (the clipboard never seems to change).
 pub fn sequence() -> u32 {
     0

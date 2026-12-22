@@ -1,5 +1,7 @@
 //! Recording: from the picked region to the saved file.
 
+use std::ops::Range;
+
 use super::*;
 use stinkshot_record::{MediaInfo, RecordingResult};
 
@@ -214,7 +216,7 @@ impl Shell {
         }
     }
 
-    pub(super) fn trim_done(&mut self, start: Duration, end: Duration, as_gif: bool, as_mp4: bool) {
+    pub(super) fn trim_done(&mut self, keep: Vec<Range<Duration>>, as_gif: bool, as_mp4: bool) {
         let Rec::Trim {
             source,
             done_issued,
@@ -241,7 +243,7 @@ impl Shell {
         if let Some(t) = &mut self.trim {
             t.s.set_progress(Some(0.0));
         }
-        workers::export_recording(&self.env(), source, start, end, as_gif, as_mp4);
+        workers::export_recording(&self.env(), source, keep, as_gif, as_mp4);
     }
 
     /// After an export that wrote nothing: put the trim window back in its idle state (reopening
@@ -399,14 +401,7 @@ impl Shell {
                 // The format saved last (MP4 until a GIF is saved).
                 let gif = self.shared.config.recording.last_format == VideoFormat::Gif;
                 self.exporting = true;
-                workers::export_recording(
-                    &self.env(),
-                    source,
-                    Duration::ZERO,
-                    Duration::ZERO,
-                    gif,
-                    !gif,
-                );
+                workers::export_recording(&self.env(), source, Vec::new(), gif, !gif);
             }
         }
     }

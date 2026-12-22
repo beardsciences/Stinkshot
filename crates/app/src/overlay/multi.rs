@@ -12,11 +12,13 @@
 use std::sync::Arc;
 
 use egui::{Pos2, Rect};
-use stinkshot_core::annotate::Doc;
+use stinkshot_core::annotate::{CursorImage, Doc};
+use stinkshot_core::geom::RectF;
 use stinkshot_core::{PxPoint, PxRect, Rgba};
 
 use super::{Drag, Kind, Overlay, hover};
 use crate::l10n::tr;
+use crate::state::SourceInfo;
 
 /// Empty space kept between regions in the combined picture, physical px.
 pub const GAP_PX: i32 = 16;
@@ -291,6 +293,18 @@ impl Overlay {
             hover::local_to_virtual(union, self.bounds)
         );
         let cursors = self.cursors_for_combine();
+        self.edit_composed(img, source, cursors, &placements);
+    }
+
+    /// Switches from the frozen screen to the editor on `img`, a picture made of parts of
+    /// the screen (`placements`) that can have empty areas.
+    pub(super) fn edit_composed(
+        &mut self,
+        img: Rgba,
+        source: SourceInfo,
+        cursors: Vec<(PxRect, RectF, CursorImage)>,
+        placements: &[Placement],
+    ) {
         let mut doc = Doc::new(img.width, img.height);
         doc.base_width = img.width;
         doc.base_height = img.height;
@@ -304,13 +318,14 @@ impl Overlay {
         self.doc = doc;
         self.undo = super::undo::UndoStack::new();
         self.selected.clear();
-        self.add_combined_cursors(cursors, &placements);
+        self.add_combined_cursors(cursors, placements);
         self.hover = None;
         self.view = super::view::View::IDENTITY;
         self.bar_origin = None;
         self.layout_annotate(&img);
         let img = Arc::new(img);
         self.orig = Some(img.clone());
+        self.opened = Some(img.clone());
         self.base = Some(img);
         // Uploaded on the next frame (`ensure_base_texture`).
         self.base_tex = None;

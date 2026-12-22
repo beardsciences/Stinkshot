@@ -147,7 +147,9 @@ impl Overlay {
             let annotated = if self.doc.shapes.is_empty() {
                 None
             } else {
-                self.renderer.as_ref().and_then(|r| r.image_for(&self.doc))
+                self.renderer
+                    .as_ref()
+                    .and_then(|r| r.image_for(&base, &self.doc))
             };
             // Keep the old thumbnail until the render of the new doc is ready.
             if stale_base || annotated.is_some() || self.doc.shapes.is_empty() {

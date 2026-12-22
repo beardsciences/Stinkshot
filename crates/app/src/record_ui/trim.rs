@@ -1,5 +1,6 @@
 //! The Trim window, open after a recording: the picture, the filmstrip with its In and Out
-//! handles and the playhead, and Discard / Save GIF / Save MP4 (`Command::TrimDone`).
+//! handles, the parts cut out between them (`keep`) and the playhead, and Discard / Save GIF /
+//! Save MP4 (`Command::TrimDone`).
 //!
 //! Recordings are format-neutral until here: the format saved last (`recording.last_format`,
 //! MP4 at first) is the primary button and what Enter saves. Discard asks first, then pushes
@@ -11,6 +12,7 @@
 //! handle being moved, or the kept part playing with its sound. The player has the file open,
 //! so it is closed before the shell saves or deletes the recording (`submit`).
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
@@ -22,6 +24,7 @@ use stinkshot_core::Rgba;
 use stinkshot_platform::Hwnd;
 use stinkshot_record::{MediaInfo, PlayOptions, Player};
 
+use super::keep::{Handle, Keep};
 use crate::history_player::{tip_key, upload, waker};
 use crate::l10n::tr;
 use crate::state::{Command, Shared, Surface, SurfaceStatus};
@@ -54,59 +57,34 @@ fn secs_to_x(t: f64, left: f32, width: f32, dur: f64) -> f32 {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Handle {
-    In,
-    Playhead,
-    Out,
-}
-
-/// In Tab order.
-const HANDLES: [Handle; 3] = [Handle::In, Handle::Playhead, Handle::Out];
-
-/// Smallest kept span.
-fn min_keep(dur: f64) -> f64 {
-    (dur / 2.0).min(0.2)
-}
-
-/// Move a handle to `t` seconds, keeping `0 <= start <= end <= dur` and the minimum span.
-/// Returns the new (start, end).
-fn drag_handle(handle: Handle, t: f64, start: f64, end: f64, dur: f64) -> (f64, f64) {
-    let gap = min_keep(dur);
-    match handle {
-        Handle::In => ((t.clamp(0.0, (end - gap).max(0.0))), end),
-        Handle::Out => (start, t.clamp((start + gap).min(dur), dur)),
-        Handle::Playhead => (start, end),
-    }
-}
-
 /// Time of the still picture for the handle moved last.
-fn preview_time(active: Handle, start: f64, end: f64, playhead: f64, dur: f64) -> f64 {
-    match active {
-        Handle::In => start,
-        // The last decodable frame is slightly before the end timestamp.
-        Handle::Out => (end - 0.05).clamp(0.0, dur),
-        Handle::Playhead => playhead.clamp(start, end),
+fn preview_time(active: Handle, keep: &Keep, playhead: f64) -> f64 {
+    let at = keep.place(active);
+    match (active, at) {
+        // The last frame that stays is slightly before the end of its part.
+        (Handle::Out | Handle::CutFrom(_), Some(t)) => (t - 0.05).clamp(0.0, keep.dur),
+        (_, Some(t)) => t,
+        (_, None) => playhead.clamp(keep.start, keep.end),
     }
 }
 
-/// Where Play starts: at the playhead, or at the start of the kept part when the playhead sits
-/// at its end.
-fn play_start(playhead: f64, start: f64, end: f64) -> f64 {
-    if playhead >= end - 0.05 {
-        start
+/// Where Play starts: at the playhead or after the cut it is in, or at the start of what stays
+/// when the playhead sits at the end.
+fn play_start(playhead: f64, keep: &Keep) -> f64 {
+    if playhead >= keep.last() - 0.05 {
+        keep.first()
     } else {
-        playhead.max(start)
+        keep.after_cut(playhead.max(keep.first()))
     }
 }
 
-/// Where Tab moves focus among In (0), Playhead (1) and Out (2). `at` is the focused one,
+/// Where Tab moves focus among the `n` handles (`Keep::handles`). `at` is the focused one,
 /// `any_focus` whether anything else has focus. None leaves it to egui: Tab past Out goes on
 /// to the buttons. (The play button's two edges are handled by the caller.)
-fn trim_tab_target(at: Option<usize>, any_focus: bool, back: bool) -> Option<usize> {
+fn trim_tab_target(at: Option<usize>, n: usize, any_focus: bool, back: bool) -> Option<usize> {
     match (at, back) {
         (None, false) if !any_focus => Some(0),
-        (Some(i), false) if i < 2 => Some(i + 1),
+        (Some(i), false) if i + 1 < n => Some(i + 1),
         (Some(i), true) if i > 0 => Some(i - 1),
         _ => None,
     }
@@ -117,10 +95,11 @@ fn secs(d: f64) -> Duration {
 }
 
 /// The key hint under the filmstrip: (key, what it does).
-fn trim_hint() -> [(&'static str, &'static str); 5] {
+fn trim_hint() -> [(&'static str, &'static str); 6] {
     [
         ("I", tr!("shell.trim.hint.in")),
         ("O", tr!("shell.trim.hint.out")),
+        ("X", tr!("shell.trim.cut")),
         (tr!("shell.trim.hint.arrows"), tr!("shell.trim.hint.move")),
         (
             tr!("shell.trim.hint.shift_arrows"),
@@ -174,11 +153,10 @@ fn prompt_text(p: TrimPrompt, gif: bool) -> (&'static str, String) {
     }
 }
 
-/// The `TrimDone` that saves `start..end` (seconds) as a GIF (`gif`) or MP4.
-fn trim_done(start: f64, end: f64, gif: bool) -> Command {
+/// The `TrimDone` that saves the `keep` parts (none = everything) as a GIF (`gif`) or MP4.
+fn trim_done(keep: Vec<Range<Duration>>, gif: bool) -> Command {
     Command::TrimDone {
-        start: secs(start),
-        end: secs(end),
+        keep,
         as_gif: gif,
         as_mp4: !gif,
     }
@@ -338,10 +316,8 @@ pub struct TrimWindow {
     pub(crate) steal_focus: bool,
     source: PathBuf,
     info: MediaInfo,
-    /// Length, kept part and playhead in seconds.
-    dur: f64,
-    start: f64,
-    end: f64,
+    keep: Keep,
+    /// In seconds.
     playhead: f64,
     /// Moved last: the still picture is its, and so are the arrows with nothing focused.
     active: Handle,
@@ -354,8 +330,8 @@ pub struct TrimWindow {
     submitted: bool,
     prompt: Option<TrimPrompt>,
     place: uc::Placement,
-    /// Focus ids of `HANDLES` from the last frame, for Tab.
-    focus_ids: Option<[Id; 3]>,
+    /// Focus ids of the handles from the last frame, in Tab order.
+    focus_ids: Vec<(Handle, Id)>,
     /// Focus id of the play button, which sits before In in Tab order.
     play_id: Option<Id>,
 }
@@ -442,9 +418,7 @@ impl TrimWindow {
             steal_focus: true,
             source,
             info,
-            dur,
-            start: 0.0,
-            end: dur,
+            keep: Keep::all(dur),
             playhead: 0.0,
             active: Handle::Playhead,
             dragging: None,
@@ -455,7 +429,7 @@ impl TrimWindow {
             submitted: false,
             prompt: None,
             place: uc::Placement::under_cursor(),
-            focus_ids: None,
+            focus_ids: Vec::new(),
             play_id: None,
         }
     }
@@ -489,7 +463,7 @@ impl TrimWindow {
             return self.pause();
         }
         self.active = Handle::Playhead;
-        self.playhead = play_start(self.playhead, self.start, self.end);
+        self.playhead = play_start(self.playhead, &self.keep);
         self.preview.show_frame(secs(self.playhead));
         if let Some(player) = &mut self.preview.player
             && player.error().is_none()
@@ -509,15 +483,29 @@ impl TrimWindow {
         }
     }
 
-    /// Move `handle` to `t` seconds, as far as it can go. The playhead stays in the kept part.
+    /// Move `handle` to `t` seconds, as far as it can go. The playhead stays between In and Out.
     fn move_to(&mut self, handle: Handle, t: f64) {
         self.pause();
         self.active = handle;
-        (self.start, self.end) = drag_handle(handle, t, self.start, self.end, self.dur);
+        self.keep.move_to(handle, t);
         if handle == Handle::Playhead {
             self.playhead = t;
         }
-        self.playhead = self.playhead.clamp(self.start, self.end);
+        self.playhead = self.playhead.clamp(self.keep.start, self.keep.end);
+    }
+
+    /// Cut a piece out at the playhead, to adjust with its two handles.
+    fn cut_out(&mut self) {
+        self.pause();
+        if let Some(i) = self.keep.cut(self.playhead) {
+            self.active = Handle::CutTo(i);
+        }
+    }
+
+    fn put_back(&mut self, cut: usize) {
+        self.pause();
+        self.keep.restore(cut);
+        self.active = Handle::Playhead;
     }
 
     /// Ask before the recording is closed or thrown away.
@@ -527,7 +515,7 @@ impl TrimWindow {
     }
 
     fn save(&mut self, shared: &mut Shared, gif: bool) {
-        self.submit(shared, trim_done(self.start, self.end, gif));
+        self.submit(shared, trim_done(self.keep.ranges(), gif));
     }
 
     /// Hand the recording over to be saved. The shell moves the file, so nothing in here may
@@ -539,7 +527,7 @@ impl TrimWindow {
         shared.outbox.push(done);
     }
 
-    /// Take the picture that is due. Playing goes around the kept part, the playhead with it.
+    /// Take the picture that is due. Playing goes around the kept parts, the playhead with it.
     fn run_preview(&mut self, ctx: &egui::Context, picture: Rect) {
         let ppp = ctx.pixels_per_point();
         let px = |len: f32| (len * ppp).max(1.0) as u32;
@@ -554,18 +542,27 @@ impl TrimWindow {
         }
         self.active = Handle::Playhead;
         let at = player.position().as_secs_f64();
-        if player.ended() || at >= self.end || at < self.start - 0.05 {
-            player.seek(secs(self.start));
-            player.play();
-            self.playhead = self.start;
+        let (first, last) = (self.keep.first(), self.keep.last());
+        // A seek can show the frame that begins a little before its time.
+        let slack = 0.05;
+        let next = if player.ended() || at >= last || at < first - slack {
+            first
         } else {
-            self.playhead = at.max(self.start);
+            self.keep.after_cut(at)
+        };
+        if (next - at).abs() > slack {
+            player.seek(secs(next));
+            player.play();
         }
+        self.playhead = next;
     }
 
     /// Tab walks In, Playhead and Out (Shift+Tab back) with a focus ring on each.
     fn move_focus(&mut self, ctx: &egui::Context) {
-        let Some(ids) = self.focus_ids else { return };
+        let ids = &self.focus_ids;
+        if ids.is_empty() {
+            return;
+        }
         let (tab, back, arrows) = ctx.input(|i| {
             (
                 i.key_pressed(Key::Tab),
@@ -574,16 +571,16 @@ impl TrimWindow {
             )
         });
         let focused = ctx.memory(|m| m.focused());
-        let at = focused.and_then(|f| ids.iter().position(|i| *i == f));
+        let at = focused.and_then(|f| ids.iter().position(|(_, id)| *id == f));
         // The play button is drawn before the strip, so egui alone would go from it to the
         // playhead and skip In, and Shift+Tab from In would never reach it.
         let on_play = focused.is_some() && focused == self.play_id;
         let to = if tab && on_play && !back {
-            Some(ids[0])
+            Some(ids[0].1)
         } else if tab && at == Some(0) && back {
             self.play_id
         } else if tab {
-            trim_tab_target(at, focused.is_some(), back).map(|t| ids[t])
+            trim_tab_target(at, ids.len(), focused.is_some(), back).map(|t| ids[t].1)
         } else {
             None
         };
@@ -603,7 +600,22 @@ impl TrimWindow {
         if self.busy() || ctx.text_edit_focused() {
             return;
         }
-        let (shift, [esc, enter, space, left, right, key_in, key_out, mute]) = ctx.input(|i| {
+        let (
+            shift,
+            [
+                esc,
+                enter,
+                space,
+                left,
+                right,
+                key_in,
+                key_out,
+                mute,
+                cut,
+                del,
+                back,
+            ],
+        ) = ctx.input(|i| {
             let keys = [
                 Key::Escape,
                 Key::Enter,
@@ -613,14 +625,19 @@ impl TrimWindow {
                 Key::I,
                 Key::O,
                 Key::M,
+                Key::X,
+                Key::Delete,
+                Key::Backspace,
             ];
             (i.modifiers.shift, keys.map(|k| i.key_pressed(k)))
         });
         // A focused button takes Space and Enter as its own click (egui), and the arrows walk
         // between buttons: those keys are the window's with nothing or a handle focused.
         let focused = ctx.memory(|m| m.focused());
-        let ids = self.focus_ids.unwrap_or([Id::NULL; 3]);
-        let on = focused.and_then(|f| ids.iter().position(|i| *i == f));
+        let on = focused.and_then(|f| {
+            let on = self.focus_ids.iter().find(|(_, id)| *id == f);
+            on.map(|(handle, _)| *handle)
+        });
         let free = focused.is_none() || on.is_some();
         if space && free {
             self.toggle_play();
@@ -635,13 +652,18 @@ impl TrimWindow {
                 self.active = active;
             }
         }
+        if cut {
+            self.cut_out();
+        }
+        if (del || back)
+            && free
+            && let Some(i) = on.unwrap_or(self.active).cut()
+        {
+            self.put_back(i);
+        }
         if left != right && free {
-            let handle = on.map_or(self.active, |i| HANDLES[i]);
-            let from = match handle {
-                Handle::In => self.start,
-                Handle::Out => self.end,
-                Handle::Playhead => self.playhead,
-            };
+            let handle = on.unwrap_or(self.active);
+            let from = self.keep.place(handle).unwrap_or(self.playhead);
             let step = if shift { 1.0 } else { 0.1 };
             self.move_to(handle, if left { from - step } else { from + step });
         }
@@ -682,7 +704,7 @@ impl TrimWindow {
             format!(
                 "{} \u{b7} {}",
                 name.to_string_lossy(),
-                uc::fmt_clock(secs(self.dur))
+                uc::fmt_clock(secs(self.keep.dur))
             ),
             uc::font(12.0),
             look.p.text_tertiary,
@@ -726,7 +748,7 @@ impl TrimWindow {
         );
 
         // The time of the picture.
-        let shown = preview_time(self.active, self.start, self.end, self.playhead, self.dur);
+        let shown = preview_time(self.active, &self.keep, self.playhead);
         let text = uc::fmt_tenths(secs(shown));
         let text = painter.layout_no_wrap(text, uc::font(12.0), Color32::WHITE);
         let tag = Rect::from_min_size(
@@ -736,8 +758,14 @@ impl TrimWindow {
         painter.rect_filled(tag, CornerRadius::same(4), Color32::from_black_alpha(170));
         painter.galley(tag.min + vec2(6.0, 3.0), text, Color32::WHITE);
 
-        // Mute, then play: Tab goes from play to the handles.
+        // Cut out, mute, then play: Tab goes from play to the handles.
         let play_at = area.right_bottom() - vec2(8.0 + 18.0, 8.0 + 18.0);
+        let cut_at = play_at - vec2(if self.has_sound() { 88.0 } else { 44.0 }, 0.0);
+        let name = tr!("shell.trim.cut");
+        let tip = tip_key(tr!("shell.trim.cut.tip"), "X");
+        if disc_button(ui, "trim_cut", cut_at, Icon::Scissors, name, &tip).clicked() && !look.busy {
+            self.cut_out();
+        }
         if self.has_sound() {
             let (icon, name) = if self.preview.muted {
                 (Icon::SpeakerOff, tr!("history.player.unmute"))
@@ -790,9 +818,10 @@ impl TrimWindow {
             wait_label(&painter, strip.center(), tr!("shell.trim.reading"), grey);
         }
 
-        // What is cut off is dimmed, the kept part has rails.
-        let x_of = |t: f64| secs_to_x(t, strip.left(), strip.width(), self.dur);
-        let (xs, xe) = (x_of(self.start), x_of(self.end));
+        // What goes is dimmed, what stays has rails.
+        let dur = self.keep.dur;
+        let x_of = |t: f64| secs_to_x(t, strip.left(), strip.width(), dur);
+        let (xs, xe) = (x_of(self.keep.start), x_of(self.keep.end));
         let fill = |x0: f32, x1: f32, y0: f32, y1: f32, colour: Color32| {
             let r = Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
             painter.rect_filled(r, CornerRadius::ZERO, colour);
@@ -801,12 +830,19 @@ impl TrimWindow {
         let dim = Color32::from_black_alpha(153);
         fill(strip.left(), xs, top, bottom, dim);
         fill(xe, strip.right(), top, bottom, dim);
-        fill(xs, xe, top, top + 2.0, look.accent);
-        fill(xs, xe, bottom - 2.0, bottom, look.accent);
+        for (_, (from, to)) in self.keep.cuts() {
+            let (from, to) = (x_of(from).max(xs), x_of(to).min(xe));
+            fill(from, to, top, bottom, Color32::from_black_alpha(200));
+        }
+        for (from, to) in self.keep.parts() {
+            let (from, to) = (x_of(from), x_of(to));
+            fill(from, to, top, top + 2.0, look.accent);
+            fill(from, to, bottom - 2.0, bottom, look.accent);
+        }
 
         // The playhead. Its ends stick out past the pictures: in the text colour, so they show
         // on a light window too.
-        let x = x_of(self.playhead.clamp(self.start, self.end));
+        let x = x_of(self.playhead.clamp(self.keep.start, self.keep.end));
         let line = |y0: f32, y1: f32, colour: Color32| {
             painter.line_segment([pos2(x, y0), pos2(x, y1)], Stroke::new(2.0, colour));
         };
@@ -815,9 +851,67 @@ impl TrimWindow {
         line(bottom, bottom + 3.0, look.p.text);
 
         let scrub = self.scrub(ui, strip, x, look);
-        let ends = [(Handle::In, xs), (Handle::Out, xe)];
-        let [from, to] = ends.map(|(handle, x)| self.end_handle(ui, strip, handle, x, look));
-        self.focus_ids = Some([from, scrub, to]);
+        let mut ids = vec![(Handle::Playhead, scrub)];
+        // The two ends of a cut stand beside it, so both can be taken however short it is.
+        let bar = |x: f32| Rect::from_x_y_ranges(x..=x + HANDLE_W, strip.y_range());
+        let cuts: Vec<_> = self.keep.cuts().collect();
+        for (i, (from, to)) in cuts {
+            for (handle, x) in [
+                (Handle::CutFrom(i), x_of(from) - HANDLE_W),
+                (Handle::CutTo(i), x_of(to)),
+            ] {
+                ids.push((handle, self.handle(ui, strip, handle, bar(x), look)));
+            }
+            let (from, to) = (x_of(from).max(xs), x_of(to).min(xe));
+            if self.put_back_button(ui, strip, i, from..to, look) {
+                self.put_back(i);
+                break;
+            }
+        }
+        for (handle, x) in [(Handle::In, xs), (Handle::Out, xe)] {
+            let bar = bar(x - HANDLE_W / 2.0);
+            ids.push((handle, self.handle(ui, strip, handle, bar, look)));
+        }
+        let order = self.keep.handles();
+        ids.sort_by_key(|(h, _)| order.iter().position(|o| o == h));
+        self.focus_ids = ids;
+    }
+
+    /// The round button that puts a cut (`span` on the strip) back in. True when clicked. It
+    /// sits in the cut, or over it when that is too narrow.
+    fn put_back_button(
+        &self,
+        ui: &mut Ui,
+        strip: Rect,
+        cut: usize,
+        span: Range<f32>,
+        look: &Look,
+    ) -> bool {
+        let x = (span.start + span.end) / 2.0;
+        let y = if span.end - span.start >= 20.0 {
+            strip.center().y
+        } else {
+            strip.top() - 8.0
+        };
+        let r = Rect::from_center_size(pos2(x, y), vec2(18.0, 18.0));
+        let resp = ui.interact(
+            r,
+            ui.scope_id().with(("trim_put_back", cut)),
+            Sense::click(),
+        );
+        let name = tr!("shell.trim.put_back");
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !look.busy, name));
+        crate::a11y::focus_ring(&resp);
+        let (back, front) = if resp.hovered() && !look.busy {
+            (Color32::WHITE, Color32::from_gray(20))
+        } else {
+            (Color32::from_gray(70), Color32::WHITE)
+        };
+        ui.painter().circle_filled(r.center(), 9.0, back);
+        let icon = Rect::from_center_size(r.center(), vec2(11.0, 11.0));
+        theme::widgets::paint_icon(ui.painter(), icon, Icon::Close, front);
+        let tip = tip_key(name, tr!("shell.trim.key.delete"));
+        resp.on_hover_text(tip).clicked() && !look.busy
     }
 
     /// The strip itself moves the playhead (a click, a drag, or the arrows while focused).
@@ -833,7 +927,7 @@ impl TrimWindow {
             && self.dragging.is_none()
             && let Some(pos) = resp.interact_pointer_pos()
         {
-            let t = x_to_secs(pos.x, strip.left(), strip.width(), self.dur);
+            let t = x_to_secs(pos.x, strip.left(), strip.width(), self.keep.dur);
             self.move_to(Handle::Playhead, t);
         }
         let at = self.playhead;
@@ -855,40 +949,51 @@ impl TrimWindow {
         resp.id
     }
 
-    /// The In or Out handle, at `x`.
-    fn end_handle(&mut self, ui: &mut Ui, strip: Rect, handle: Handle, x: f32, look: &Look) -> Id {
-        let center = pos2(x, strip.center().y);
-        let bar = Rect::from_center_size(center, vec2(HANDLE_W, strip.height()));
+    /// A handle to drag, drawn as `bar`: In and Out in the accent colour, those of a cut white.
+    fn handle(&mut self, ui: &mut Ui, strip: Rect, handle: Handle, bar: Rect, look: &Look) -> Id {
+        let center = bar.center();
         let sense = if look.busy {
             Sense::hover()
         } else {
             Sense::drag()
         };
         let resp = ui.interact(
-            bar.expand2(vec2(6.0, 0.0)),
-            ui.scope_id().with(("trim_handle", handle == Handle::Out)),
+            match handle {
+                // Not over its cut: the button is there.
+                Handle::CutFrom(_) => bar.with_min_x(bar.left() - 6.0),
+                Handle::CutTo(_) => bar.with_max_x(bar.right() + 6.0),
+                _ => bar.expand2(vec2(6.0, 0.0)),
+            },
+            ui.scope_id().with(("trim_handle", handle)),
             sense,
         );
-        let (at, name) = if handle == Handle::In {
-            (self.start, tr!("shell.trim.start"))
-        } else {
-            (self.end, tr!("shell.trim.end"))
+        let name = match handle {
+            Handle::In => tr!("shell.trim.start"),
+            Handle::Out => tr!("shell.trim.end"),
+            Handle::CutFrom(_) => tr!("shell.trim.cut_start"),
+            Handle::CutTo(_) => tr!("shell.trim.cut_end"),
+            Handle::Playhead => tr!("shell.trim.playhead"),
         };
+        let at = self.keep.place(handle).unwrap_or(self.playhead);
         resp.widget_info(|| egui::WidgetInfo::slider(!look.busy, at, name));
         self.take_arrows(ui, &resp, handle);
         crate::a11y::focus_ring(&resp);
         let lit = !look.busy && (resp.hovered() || resp.dragged());
-        let fill = if lit {
-            look.accent.lerp_to_gamma(Color32::WHITE, 0.25)
-        } else {
-            look.accent
+        let (fill, notch) = match (handle.cut(), lit) {
+            (Some(_), true) => (Color32::WHITE, Color32::BLACK),
+            (Some(_), false) => (Color32::from_gray(215), Color32::from_gray(50)),
+            (None, true) => (
+                look.accent.lerp_to_gamma(Color32::WHITE, 0.25),
+                look.p.on_accent,
+            ),
+            (None, false) => (look.accent, look.p.on_accent),
         };
         let painter = ui.painter();
         painter.rect_filled(bar, CornerRadius::same(3), fill);
         // Grip notch.
         painter.line_segment(
             [center - vec2(0.0, 7.0), center + vec2(0.0, 7.0)],
-            Stroke::new(1.5, look.p.on_accent),
+            Stroke::new(1.5, notch),
         );
         if lit {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -899,7 +1004,13 @@ impl TrimWindow {
         if resp.dragged()
             && let Some(pos) = resp.interact_pointer_pos()
         {
-            let t = x_to_secs(pos.x, strip.left(), strip.width(), self.dur);
+            // A cut's handles stand beside the time they are for.
+            let beside = match handle {
+                Handle::CutFrom(_) => HANDLE_W / 2.0,
+                Handle::CutTo(_) => -HANDLE_W / 2.0,
+                _ => 0.0,
+            };
+            let t = x_to_secs(pos.x + beside, strip.left(), strip.width(), self.keep.dur);
             self.move_to(handle, t);
         }
         if resp.drag_stopped() {
@@ -929,21 +1040,31 @@ impl TrimWindow {
         };
         let of = |t: f64| uc::fmt_tenths(secs(t));
         let (grey, p) = (look.p.text_tertiary, look.p);
-        text(row.left_center(), Align2::LEFT_CENTER, of(self.start), grey);
+        text(
+            row.left_center(),
+            Align2::LEFT_CENTER,
+            of(self.keep.start),
+            grey,
+        );
         text(
             row.center(),
             Align2::CENTER_CENTER,
-            tr!("shell.trim.keep", t = of(self.end - self.start)),
+            tr!("shell.trim.keep", t = of(self.keep.total())),
             p.text_secondary,
         );
-        text(row.right_center(), Align2::RIGHT_CENTER, of(self.end), grey);
+        text(
+            row.right_center(),
+            Align2::RIGHT_CENTER,
+            of(self.keep.end),
+            grey,
+        );
     }
 
     /// Progress while saving, with the logo spinner in front. Otherwise a word about large GIFs.
     fn draw_status(&self, ui: &Ui, mut row: Rect, look: &Look) {
         let painter = ui.painter();
         if !look.busy {
-            if self.end - self.start > 30.0 {
+            if self.keep.total() > 30.0 {
                 let grey = look.p.text_tertiary;
                 let text = tr!("shell.trim.gif_warning");
                 let g = uc::one_line(painter, text, uc::font(12.0), grey, row.width());
@@ -1055,7 +1176,7 @@ impl TrimWindow {
             Some(PromptChoice::SaveUntrimmed) => {
                 self.prompt = None;
                 if self.progress.is_none() {
-                    self.submit(shared, trim_done(0.0, self.dur, look.gif));
+                    self.submit(shared, trim_done(Vec::new(), look.gif));
                 }
             }
             Some(PromptChoice::KeepEditing) => self.prompt = None,
@@ -1223,7 +1344,7 @@ impl Surface for TrimWindow {
             None => {}
         }
         if !self.playing {
-            let at = preview_time(self.active, self.start, self.end, self.playhead, self.dur);
+            let at = preview_time(self.active, &self.keep, self.playhead);
             self.preview.show_frame(secs(at));
         }
         self.show_prompt(ctx, shared, &look)
@@ -1237,23 +1358,23 @@ mod tests {
     #[test]
     fn tab_walks_in_playhead_out() {
         // Nothing focused: Tab starts at In.
-        assert_eq!(trim_tab_target(None, false, false), Some(0));
-        assert_eq!(trim_tab_target(Some(0), true, false), Some(1));
-        assert_eq!(trim_tab_target(Some(1), true, false), Some(2));
+        assert_eq!(trim_tab_target(None, 3, false, false), Some(0));
+        assert_eq!(trim_tab_target(Some(0), 3, true, false), Some(1));
+        assert_eq!(trim_tab_target(Some(1), 3, true, false), Some(2));
         // Past Out, egui moves on to the buttons.
-        assert_eq!(trim_tab_target(Some(2), true, false), None);
-        assert_eq!(trim_tab_target(Some(2), true, true), Some(1));
-        assert_eq!(trim_tab_target(Some(1), true, true), Some(0));
-        assert_eq!(trim_tab_target(Some(0), true, true), None);
+        assert_eq!(trim_tab_target(Some(2), 3, true, false), None);
+        assert_eq!(trim_tab_target(Some(2), 3, true, true), Some(1));
+        assert_eq!(trim_tab_target(Some(1), 3, true, true), Some(0));
+        assert_eq!(trim_tab_target(Some(0), 3, true, true), None);
         // A button has focus: plain egui order.
-        assert_eq!(trim_tab_target(None, true, false), None);
+        assert_eq!(trim_tab_target(None, 3, true, false), None);
     }
 
     #[test]
     fn hint_names_every_key() {
         let keys: Vec<&str> = trim_hint().iter().map(|(k, _)| *k).collect();
-        assert_eq!(keys, ["I", "O", "Arrows", "Shift+Arrows", "Space"]);
-        assert_eq!(trim_hint()[3].1, "1 s");
+        assert_eq!(keys, ["I", "O", "X", "Arrows", "Shift+Arrows", "Space"]);
+        assert_eq!(trim_hint()[4].1, "1 s");
     }
 
     #[test]
@@ -1277,33 +1398,6 @@ mod tests {
     }
 
     #[test]
-    fn handles_cannot_cross_or_leave_the_clip() {
-        let dur = 10.0;
-        // In handle stops short of the out handle by the minimum span.
-        let (s, e) = drag_handle(Handle::In, 9.9, 1.0, 5.0, dur);
-        assert!((s - 4.8).abs() < 1e-9 && e == 5.0);
-        // Out handle stops past the in handle.
-        let (s, e) = drag_handle(Handle::Out, 0.0, 2.0, 5.0, dur);
-        assert_eq!(s, 2.0);
-        assert!((e - 2.2).abs() < 1e-9);
-        // Clamped to the clip bounds.
-        assert_eq!(drag_handle(Handle::In, -3.0, 1.0, 5.0, dur), (0.0, 5.0));
-        assert_eq!(drag_handle(Handle::Out, 99.0, 1.0, 5.0, dur), (1.0, 10.0));
-        // Playhead drag leaves the range alone.
-        assert_eq!(
-            drag_handle(Handle::Playhead, 3.0, 1.0, 5.0, dur),
-            (1.0, 5.0)
-        );
-    }
-
-    #[test]
-    fn tiny_clips_still_have_a_valid_span() {
-        assert!((min_keep(0.3) - 0.15).abs() < 1e-9);
-        let (s, e) = drag_handle(Handle::In, 0.3, 0.0, 0.3, 0.3);
-        assert!(s <= e - 0.15 + 1e-9);
-    }
-
-    #[test]
     fn the_playhead_stays_in_the_kept_part() {
         let info = MediaInfo {
             duration: Duration::from_secs(10),
@@ -1315,29 +1409,72 @@ mod tests {
         let mut w = TrimWindow::new("x.mp4".into(), info);
         w.move_to(Handle::Playhead, 4.0);
         w.move_to(Handle::In, 6.0);
-        assert_eq!((w.start, w.playhead, w.end), (6.0, 6.0, 10.0));
+        assert_eq!((w.keep.start, w.playhead, w.keep.end), (6.0, 6.0, 10.0));
         w.move_to(Handle::Playhead, 9.0);
         w.move_to(Handle::Out, 8.0);
-        assert_eq!((w.start, w.playhead, w.end), (6.0, 8.0, 8.0));
+        assert_eq!((w.keep.start, w.playhead, w.keep.end), (6.0, 8.0, 8.0));
         w.move_to(Handle::Playhead, 1.0);
         assert_eq!(w.playhead, 6.0);
     }
 
     #[test]
-    fn preview_follows_the_active_handle() {
-        assert_eq!(preview_time(Handle::In, 3.2, 38.3, 10.0, 40.0), 3.2);
-        assert!((preview_time(Handle::Out, 3.2, 38.3, 10.0, 40.0) - 38.25).abs() < 1e-9);
-        assert_eq!(preview_time(Handle::Playhead, 3.2, 38.3, 1.0, 40.0), 3.2);
-        assert_eq!(preview_time(Handle::Playhead, 3.2, 38.3, 20.0, 40.0), 20.0);
+    fn a_part_is_cut_out_and_put_back() {
+        let info = MediaInfo {
+            duration: Duration::from_secs(10),
+            width: 640,
+            height: 360,
+            fps: 30.0,
+            has_audio: false,
+        };
+        let mut w = TrimWindow::new("x.mp4".into(), info);
+        w.move_to(Handle::Playhead, 4.0);
+        w.cut_out();
+        assert_eq!(w.keep.parts(), [(0.0, 4.0), (5.5, 10.0)]);
+        // Its end is what the arrows move now.
+        assert_eq!(w.active, Handle::CutTo(0));
+        w.move_to(Handle::CutTo(0), 6.0);
+        assert_eq!(w.keep.total(), 8.0);
+        // There is one here already.
+        w.cut_out();
+        assert_eq!(w.keep.cuts().count(), 1);
+        w.put_back(0);
+        assert_eq!(w.keep, Keep::all(10.0));
+        assert_eq!(w.active, Handle::Playhead);
+    }
+
+    /// 40 s, of which 3 to 38 stay, without 10 to 12.
+    fn keep() -> Keep {
+        let mut k = Keep::all(40.0);
+        k.move_to(Handle::In, 3.0);
+        k.move_to(Handle::Out, 38.0);
+        assert_eq!(k.cut(10.0), Some(0));
+        k.move_to(Handle::CutTo(0), 12.0);
+        k
     }
 
     #[test]
-    fn play_starts_in_the_kept_part() {
-        assert_eq!(play_start(3.0, 2.0, 5.0), 3.0);
-        assert_eq!(play_start(0.0, 2.0, 5.0), 2.0);
-        // At the end of it: over again.
-        assert_eq!(play_start(5.0, 2.0, 5.0), 2.0);
-        assert_eq!(play_start(4.97, 2.0, 5.0), 2.0);
+    fn preview_follows_the_active_handle() {
+        let at = |h: Handle, playhead: f64| preview_time(h, &keep(), playhead);
+        assert_eq!(at(Handle::In, 10.0), 3.0);
+        assert!((at(Handle::Out, 10.0) - 37.95).abs() < 1e-9);
+        assert_eq!(at(Handle::Playhead, 1.0), 3.0);
+        assert_eq!(at(Handle::Playhead, 20.0), 20.0);
+        // Beside a cut: the last picture before it and the first after it.
+        assert!((at(Handle::CutFrom(0), 20.0) - 9.95).abs() < 1e-9);
+        assert_eq!(at(Handle::CutTo(0), 20.0), 12.0);
+        // Its handle was the last one moved, and it is gone.
+        assert_eq!(at(Handle::CutTo(5), 20.0), 20.0);
+    }
+
+    #[test]
+    fn play_starts_in_what_stays() {
+        let at = |playhead: f64| play_start(playhead, &keep());
+        assert_eq!(at(5.0), 5.0);
+        assert_eq!(at(0.0), 3.0);
+        assert_eq!(at(11.0), 12.0, "not in the cut");
+        // At the end: over again.
+        assert_eq!(at(38.0), 3.0);
+        assert_eq!(at(37.97), 3.0);
     }
 
     #[test]
@@ -1353,21 +1490,20 @@ mod tests {
         assert!(!prompt_choices(TrimPrompt::Discard).contains(&PromptChoice::SaveUntrimmed));
         assert!(prompt_text(TrimPrompt::Close, true).1.contains("GIF"));
         assert!(prompt_text(TrimPrompt::Close, false).1.contains("MP4"));
-        match trim_done(0.0, 12.5, true) {
+        match trim_done(keep().ranges(), true) {
             Command::TrimDone {
-                start,
-                end,
+                keep,
                 as_gif,
                 as_mp4,
             } => {
-                assert_eq!(start, Duration::ZERO);
-                assert_eq!(end, Duration::from_secs_f64(12.5));
+                let s = Duration::from_secs;
+                assert_eq!(keep, [s(3)..s(10), s(12)..s(38)]);
                 assert!(as_gif && !as_mp4);
             }
             other => panic!("unexpected {other:?}"),
         }
         assert!(matches!(
-            trim_done(0.0, 3.0, false),
+            trim_done(Vec::new(), false),
             Command::TrimDone {
                 as_gif: false,
                 as_mp4: true,

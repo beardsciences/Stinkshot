@@ -178,8 +178,7 @@ impl Shell {
                     return false;
                 }
                 self.trim_done(
-                    Duration::from_millis(a),
-                    Duration::from_millis(b),
+                    vec![Duration::from_millis(a)..Duration::from_millis(b)],
                     true,
                     true,
                 );

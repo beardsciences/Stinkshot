@@ -7,7 +7,7 @@ use super::shapes::Tool;
 use crate::l10n::tr;
 
 /// Plain-letter tool shortcuts (no Ctrl / Alt), in toolbar order.
-pub const TOOL_KEYS: [(Tool, Key); 17] = [
+pub const TOOL_KEYS: [(Tool, Key); 19] = [
     (Tool::Select, Key::V),
     (Tool::Arrow, Key::A),
     (Tool::Line, Key::L),
@@ -17,9 +17,11 @@ pub const TOOL_KEYS: [(Tool, Key); 17] = [
     (Tool::Highlighter, Key::H),
     (Tool::Text, Key::T),
     (Tool::Step, Key::N),
+    (Tool::Stamp, Key::J),
     (Tool::Blur, Key::B),
     (Tool::Pixelate, Key::X),
     (Tool::Redact, Key::K),
+    (Tool::Erase, Key::D),
     (Tool::Magnifier, Key::M),
     (Tool::Callout, Key::O),
     (Tool::Spotlight, Key::S),
@@ -74,6 +76,8 @@ pub const SAVE: Chord = Chord::ctrl(Key::S, "Ctrl+S");
 /// Save As while re-editing a history item (Ctrl+S saves back to the item there).
 pub const SAVE_AS_EDITING: &str = "Ctrl+Shift+S";
 pub const PIN: Chord = Chord::ctrl(Key::P, "Ctrl+P");
+/// Print: Ctrl+P was taken by Pin to Screen.
+pub const PRINT: &str = "Ctrl+Shift+P";
 pub const COPY_TEXT: Chord = Chord::ctrl(Key::T, "Ctrl+T");
 /// Find Sensitive Info (Smart Redact): R for redact.
 pub const FIND_SENSITIVE: Chord = Chord::ctrl(Key::R, "Ctrl+R");
@@ -328,6 +332,7 @@ pub fn sheet(mode: SheetFor) -> Sheet {
             tr!("overlay.keys.save_as_editing"),
         ),
         (PIN.label.to_string(), tr!("overlay.keys.pin")),
+        (PRINT.to_string(), tr!("overlay.keys.print")),
         (COPY_TEXT.label.to_string(), tr!("overlay.keys.copy_text")),
         ("Esc".to_string(), tr!("overlay.keys.cancel")),
         help,
@@ -526,6 +531,7 @@ mod tests {
             "[  ]",
             SAVE.label,
             PIN.label,
+            PRINT,
             COPY_TEXT.label,
             FIND_SENSITIVE.label,
             COPY_COLOR.label,

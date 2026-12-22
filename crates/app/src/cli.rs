@@ -6,6 +6,7 @@
 //!   stinkshot region --delay N              wait N seconds (1-30), then select a region
 //!   stinkshot text --paragraph              capture the selected text's paragraphs
 //!                                           trigger in the running instance (starts it if needed)
+//!   stinkshot edit <picture>                open a picture file in the editor
 //!   stinkshot history|settings              open windows
 //!   stinkshot settings --page help          open Settings on a page (help, about, ...)
 //!   stinkshot full --out <file> [--monitor N] [--cursor]
@@ -19,7 +20,6 @@ use std::path::PathBuf;
 use anyhow::{Context, anyhow};
 use clap::{Parser, Subcommand};
 use stinkshot_core::Rgba;
-use stinkshot_core::image::ImageFormat;
 
 use crate::state::Command;
 
@@ -79,7 +79,7 @@ enum Sub {
     },
     /// Capture the foreground window. With --out, runs headless.
     Window {
-        /// Write the capture to this file (png, jpg or webp by extension) and exit.
+        /// Write the capture to this file (png, jpg, webp or pdf by extension) and exit.
         #[arg(short, long)]
         out: Option<PathBuf>,
         /// Include the mouse cursor (with --out).
@@ -88,7 +88,7 @@ enum Sub {
     },
     /// Capture a full monitor. With --out, runs headless.
     Full {
-        /// Write the capture to this file (png, jpg or webp by extension) and exit.
+        /// Write the capture to this file (png, jpg, webp or pdf by extension) and exit.
         #[arg(short, long)]
         out: Option<PathBuf>,
         /// Monitor number, 1-based, in system order (with --out). Default: the monitor
@@ -116,9 +116,16 @@ enum Sub {
     },
     /// Pick a color anywhere on screen and copy it (hex, RGB or HSL).
     PickColor,
+    /// Pin the picture, picture file or text on the clipboard to the screen.
+    Pin,
     /// Record the screen; save as MP4 or GIF after. Run again to stop.
     #[command(alias = "gif")]
     Record,
+    /// Open a picture file in the editor. The file itself is never changed.
+    Edit {
+        /// Any picture Windows can read.
+        file: PathBuf,
+    },
     /// Open the history window.
     History,
     /// Open the settings window.
@@ -157,7 +164,9 @@ fn command_of(sub: &Sub) -> Command {
             paragraph: *paragraph,
         },
         Sub::PickColor => Command::PickColor,
+        Sub::Pin => Command::PinClipboard,
         Sub::Record => Command::Record,
+        Sub::Edit { file } => Command::OpenPicture(file.clone()),
         Sub::History => Command::OpenHistory,
         Sub::Settings { page } => match page
             .as_deref()
@@ -206,7 +215,15 @@ fn headless_of(sub: &Sub) -> Option<HeadlessJob> {
     }
 }
 
-fn into_action(cli: Cli, raw_args: Vec<String>) -> CliAction {
+fn into_action(mut cli: Cli, mut raw_args: Vec<String>) -> CliAction {
+    if let Some(Sub::Edit { file }) = &mut cli.cmd {
+        // The running instance has another current folder.
+        if let Ok(full) = std::path::absolute(&*file) {
+            *file = full;
+        }
+        raw_args = ["edit", "--"].map(String::from).to_vec();
+        raw_args.push(file.to_string_lossy().into_owned());
+    }
     if let Some(sub) = &cli.cmd {
         if matches!(sub, Sub::Quit) {
             return CliAction::QuitRunning;
@@ -272,26 +289,14 @@ pub fn command_from_args(args: &[String]) -> Option<Command> {
     cli.cmd.as_ref().map(command_of)
 }
 
-fn format_for(path: &std::path::Path) -> ImageFormat {
-    match path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("jpg") | Some("jpeg") => ImageFormat::Jpeg,
-        Some("webp") => ImageFormat::Webp,
-        _ => ImageFormat::Png,
-    }
-}
-
 fn save_to(img: &Rgba, out: &std::path::Path) -> anyhow::Result<()> {
     if let Some(parent) = out.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
-    img.save(out, format_for(out), 90)
+    crate::filedialog::encode_for_path(img, out, 90)
+        .and_then(|bytes| stinkshot_core::image::write_atomic(out, &bytes))
         .with_context(|| format!("write {}", out.display()))
 }
 
@@ -425,6 +430,10 @@ mod tests {
             Some(Command::PickColor)
         ));
         assert!(matches!(
+            command_from_args(&args(&["pin"])),
+            Some(Command::PinClipboard)
+        ));
+        assert!(matches!(
             command_from_args(&args(&["record"])),
             Some(Command::Record)
         ));
@@ -460,6 +469,34 @@ mod tests {
             command_from_args(&args(&["window"])),
             Some(Command::CaptureWindow)
         ));
+    }
+
+    #[test]
+    fn edit_hands_over_a_full_path() {
+        let file = std::path::absolute("some picture.png").unwrap();
+        let CliAction::RunApp {
+            initial,
+            forward_args,
+        } = into_action(
+            cli(&["edit", "some picture.png"]),
+            args(&["edit", "some picture.png"]),
+        )
+        else {
+            panic!("edit is a command");
+        };
+        assert!(matches!(initial, Some(Command::OpenPicture(f)) if f == file));
+        // What the running instance gets means the same file from any folder.
+        assert!(matches!(
+            command_from_args(&forward_args),
+            Some(Command::OpenPicture(f)) if f == file
+        ));
+        // A name that looks like an option is still a file.
+        let odd = args(&["edit", "--", "--odd.png"]);
+        assert!(matches!(
+            command_from_args(&odd),
+            Some(Command::OpenPicture(f)) if f.ends_with("--odd.png")
+        ));
+        assert!(Cli::try_parse_from(["stinkshot", "edit"]).is_err());
     }
 
     #[test]
@@ -550,15 +587,5 @@ mod tests {
             command_from_args(&args(&["quit"])),
             Some(Command::Quit)
         ));
-    }
-
-    #[test]
-    fn extension_picks_format() {
-        assert_eq!(format_for(std::path::Path::new("a.JPG")), ImageFormat::Jpeg);
-        assert_eq!(
-            format_for(std::path::Path::new("a.webp")),
-            ImageFormat::Webp
-        );
-        assert_eq!(format_for(std::path::Path::new("a")), ImageFormat::Png);
     }
 }

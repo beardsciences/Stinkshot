@@ -428,3 +428,31 @@ in such files; not corrected. To reproduce on a PC with a GPU, run the tests wit
 9. Trim then play: first frame is the requested start, audio aligned; GIF plays in a browser, loops.
 10. Change display resolution during a recording: recording continues (WGC resizes its pool; the
     output size stays at the original region size).
+
+## Areas too large for the encoder (Dec 22 2026)
+
+Recording two monitors in full failed at the start: a 4K screen beside a 1440p one is 6400 px
+wide, and hardware H.264 stops at 4096 px a side (the software encoder at about one 4K frame at
+60 FPS). `Encoder::create` is tried with the real size first. When it is refused, the recorder
+uses `fitting_size`: the largest even size of the same shape that every encoder tried took. The
+frames are scaled on their way in, overlays included. HEVC would keep the size, but many players
+and chats do not take it.
+
+## Cutting parts out (Dec 22 2026)
+
+`trim` and `GifOptions` take the parts to keep (`&[Range<Duration>]`, none = everything) in place
+of a start and an end. `parts.rs` checks them (in order, apart, not empty) and maps a time in the
+saved file to one in the recording.
+
+- Video: each part starts with a seek to the key frame before it; frames before the part are only
+  decoded. The parts' times in the output follow each other without a gap.
+- Sound: cut to the sample. Where two parts meet, both sides fade over 5 ms: a cut in the middle
+  of a sound clicks otherwise.
+- GIF: output frame k is looked up through `Parts::source_at`, so the frame rate runs on over a
+  cut.
+- `playback.rs` test `the_middle_can_be_cut_out` checks every frame of a cut MP4 and a cut GIF,
+  with the hardware and (`STINKSHOT_SOFTWARE_ENCODER=1`) the software encoder.
+
+The Trim window's side is `record_ui/keep.rs` (pure logic: which parts stay, how far each handle
+can go). A cut under a moved In or Out handle is hidden, not dropped: it comes back with the
+handle.

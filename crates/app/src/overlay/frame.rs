@@ -115,6 +115,9 @@ impl Overlay {
         } else {
             self.read_input(ctx, ppp)
         };
+        // Undo in this very frame may have brought back another picture.
+        self.ensure_base_texture(ctx);
+        self.poll_stamps(ctx);
         self.update_text_patch(ctx);
         self.update_beautify_preview(ctx);
         self.ime_output(ctx, ppp);
@@ -135,6 +138,10 @@ impl Overlay {
     fn poll_render(&mut self, ctx: &Context) {
         let results = self.renderer.as_ref().map(|r| r.poll()).unwrap_or_default();
         for r in results {
+            // Drawn on a picture that is gone: the worker's next one comes whole.
+            if !self.base.as_ref().is_some_and(|b| Arc::ptr_eq(b, &r.base)) {
+                continue;
+            }
             match r.out {
                 Some(render::RenderOut::Full(tiles)) => {
                     self.rendered_tex = Some(TiledTexture::from_tiles(ctx, "ov-rendered", tiles));
@@ -730,6 +737,8 @@ impl Overlay {
             paint_region_badge(&painter, self.canvas_rect_pt(sel, ppp), n, accent);
         }
 
+        self.paint_freehand(&painter, ppp, accent);
+
         // Selection contents.
         if let (Some(sel), true, Some(m)) = (self.sel, self.annotating(), self.img_to_pt(ppp)) {
             let sel_pt = self.canvas_rect_pt(sel, ppp);
@@ -769,6 +778,7 @@ impl Overlay {
             }
             self.paint_text_edit(&clip, ctx, m, accent);
             self.paint_drag_preview(&clip, m, inp);
+            self.paint_stamp_in_hand(&clip, m, ppp);
             self.paint_smart_findings(&clip, m, accent);
             self.paint_scan_codes(&clip, m, accent);
             self.paint_ruler(&painter.with_clip_rect(screen), m, accent);
@@ -800,6 +810,7 @@ impl Overlay {
             if let Some(r) = self.marquee_rect() {
                 paint_marquee(&painter, m.r(r), accent);
             }
+            self.paint_strip(&painter, m, sel_pt);
             paint_guides(&painter, m, &self.guides, accent);
         }
 
@@ -807,7 +818,10 @@ impl Overlay {
         if let Some(r) = preview {
             paint_selection_chrome(&painter, self.canvas_rect_pt(r, ppp), accent, false, None);
         } else if let Some(sel) = self.sel {
-            let handles = self.sel_editable() && self.tool == Tool::Select && self.edit.is_none();
+            let handles = self.sel_editable()
+                && self.tool == Tool::Select
+                && self.edit.is_none()
+                && !self.cutting;
             let hot = match (&self.drag, self.hover_handle) {
                 (Drag::ResizeSel { handle, .. }, _) => Some(*handle),
                 (_, Some(HoverHandle::Sel(h))) => Some(h),
@@ -943,6 +957,14 @@ impl Overlay {
             return vec![
                 (click, tr!("overlay.hint.pick_color")),
                 ("Esc", tr!("overlay.hint.cancel")),
+                help,
+            ];
+        }
+        if self.cutting {
+            return vec![
+                (drag, tr!("overlay.hint.cut_out")),
+                (keys::UNDO.label, tr!("overlay.hint.undo")),
+                ("Esc", tr!("overlay.hint.done")),
                 help,
             ];
         }
@@ -1195,6 +1217,8 @@ impl Overlay {
             Some(hover::purpose_label(RegionPurpose::Ocr).into())
         } else if self.window_only && self.sel.is_none() {
             Some(tr!("overlay.notice.pick_window").into())
+        } else if self.draws_freehand() {
+            Some(tr!("overlay.notice.draw_area").into())
         } else {
             None
         };
@@ -1418,13 +1442,16 @@ impl Overlay {
                 picking: self.picking,
                 highlight_box: (self.tool == Tool::Highlighter)
                     .then_some(self.options.highlight_box),
+                stamp: (self.tool == Tool::Stamp)
+                    .then(|| self.stamps.as_ref().and_then(|s| s.texture(&self.stamp))),
+                choosing_stamp: self.popup == Some(Popup::Stamp),
             };
             let lifted = self.grip_drag.is_some();
             let region_tips = self
                 .region_actions()
                 .then(|| ui::region_action_tips(&shared.config.hotkeys));
             let lay = ui::tool_bar(ctx, Pos2::new(tx * k, ty * k), &info, pal, lifted, actions);
-            let act_rect = ui::action_bar(
+            let act = ui::action_bar(
                 ctx,
                 Pos2::new(ax * k, ay * k),
                 pal,
@@ -1438,13 +1465,18 @@ impl Overlay {
                     edit_window: (!self.windowed).then(|| self.enter_opens_window()),
                     editing: self.editing_item(),
                     region_actions: region_tips.as_ref().map(|(r, s)| (r.as_str(), s.as_str())),
+                    picture: matches!(self.kind, Kind::Annotate)
+                        .then_some(self.cutting || self.popup == Some(Popup::Picture)),
                 },
                 lifted,
                 actions,
             );
+            let act_rect = act.rect;
             self.bar_sizes = (lay.rect.size(), act_rect.size());
             self.color_btn = lay.color_btn;
             self.width_btn = lay.width_btn;
+            self.picture_btn = act.picture_btn;
+            self.stamp_btn = lay.stamp_btn;
 
             // Popups open on the bar's monitor, wherever the bar is.
             let screen = Rect::from_min_size(
@@ -1545,7 +1577,29 @@ impl Overlay {
                 Some(Popup::Width) => {
                     ui::width_popup(ctx, self.width_btn, screen, width, pal, accent, actions)
                 }
+                Some(Popup::Stamp) if self.tool != Tool::Stamp => self.popup = None,
+                Some(Popup::Stamp) => {
+                    if let Some(s) = &self.stamps {
+                        let at = (self.stamp_btn, screen);
+                        let typed = &mut self.stamp_typed;
+                        stamps::popup(ctx, at, s, &self.stamp, typed, pal, actions);
+                    }
+                }
+                Some(Popup::Picture) if !self.picture_tools() => self.popup = None,
+                Some(Popup::Picture) => {
+                    let size = (self.crop.w, self.crop.h);
+                    let mut f = match self.size_fields.take() {
+                        Some(f) if f.of() == size => f,
+                        f => picture_tools::SizeFields::new(size, f.is_none_or(|f| f.keep())),
+                    };
+                    let btn = self.picture_btn;
+                    picture_tools::popup(ctx, btn, screen, &mut f, self.cutting, pal, actions);
+                    self.size_fields = Some(f);
+                }
                 None => {}
+            }
+            if self.popup != Some(Popup::Picture) {
+                self.size_fields = None;
             }
 
             // Options for the selected arrow or text (or the text being typed).

@@ -10,7 +10,7 @@
 //!   - `<folder>\.stinkshot\edit\Shot.png.base.png` the picture those shapes are drawn on
 //!
 //! The sidecar holds nothing that `Shot.png` hides. The stored base is the capture with
-//! every Blur, Pixelate and Redact applied. When one of those covers another shape (text,
+//! every Blur, Pixelate, Redact and Erase applied. When one of those covers another shape (text,
 //! a pasted picture, the pointer), that shape, the cover and everything below the cover
 //! are drawn into the stored base and leave the doc: they are no longer editable, and
 //! neither their pixels nor their text are stored anywhere else. Shapes above the topmost
@@ -160,6 +160,11 @@ pub enum ShapeKind {
     Redact {
         rect: RectF,
     },
+    /// Takes away what is inside rect: filled in from the pixels around it. Destructive in
+    /// output.
+    Erase {
+        rect: RectF,
+    },
     /// Zoomed copy of `source` region drawn into the circle/rounded box at `dest`.
     Magnifier {
         source: RectF,
@@ -207,7 +212,7 @@ pub struct Doc {
     /// Back to front.
     pub shapes: Vec<Shape>,
     pub next_id: ShapeId,
-    /// Blur, Pixelate and Redact shapes as they were when the base was stored in an edit
+    /// Blur, Pixelate, Redact and Erase shapes as they were when the base was stored in an edit
     /// sidecar: their effect is already in the base pixels. Empty for a fresh capture.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub baked: Vec<Shape>,
@@ -865,6 +870,7 @@ pub fn shape_bounds(shape: &Shape, fonts: &Fonts) -> RectF {
         ShapeKind::Blur { rect, .. }
         | ShapeKind::Pixelate { rect, .. }
         | ShapeKind::Redact { rect }
+        | ShapeKind::Erase { rect }
         | ShapeKind::HighlightBox { rect } => norm(*rect),
         ShapeKind::Magnifier { dest, .. } => {
             norm(*dest).expand(render::magnifier_ring_width(&shape.style))
@@ -910,6 +916,7 @@ pub fn translate_shape(kind: &mut ShapeKind, dx: f32, dy: f32) {
         ShapeKind::Blur { rect, .. }
         | ShapeKind::Pixelate { rect, .. }
         | ShapeKind::Redact { rect }
+        | ShapeKind::Erase { rect }
         | ShapeKind::HighlightBox { rect }
         | ShapeKind::Spotlight { rect, .. }
         | ShapeKind::Cursor { rect, .. }
@@ -926,7 +933,7 @@ pub fn translate_shape(kind: &mut ShapeKind, dx: f32, dy: f32) {
 /// Flatten: base + all shapes -> new image of the same size.
 /// Order of operations (so redaction is real and can't be undone from the output):
 ///   1. Copy base.
-///   2. Apply destructive shapes (Blur, Pixelate, Redact) in z-order directly to pixels. With a
+///   2. Apply destructive shapes (Blur, Pixelate, Redact, Erase) in z-order directly to pixels. With a
 ///      magnifier or spotlight, pasted pictures, the pointer and covering text that have
 ///      nothing under them are drawn here too (see [`render_ground`]).
 ///   3. Draw Spotlight dimming.
@@ -1056,7 +1063,7 @@ fn sidecar_is_stale(flat_path: &Path, json_path: &Path) -> bool {
         .is_ok_and(|d| d > std::time::Duration::from_secs(2))
 }
 
-/// The base with every destructive shape (Blur, Pixelate, Redact) already applied, so the
+/// The base with every destructive shape (Blur, Pixelate, Redact, Erase) already applied, so the
 /// capture pixels a redaction hides never reach the disk. The shapes stay in the doc as
 /// editable objects; moving or deleting one later leaves its old spot redacted. An edit
 /// sidecar stores this, or more when a redaction covers another shape (see `stored_form`).
@@ -1086,7 +1093,7 @@ fn sidecar_fonts() -> anyhow::Result<&'static Fonts> {
 /// Without a covered shape that is the base with the destructive shapes applied
 /// ([`bake_destructive`]) and the doc unchanged. With one, every shape up to the topmost
 /// destructive shape that covers another shape is rendered into the base and dropped from
-/// the doc, so a pasted picture, the pointer or text under a Blur, Pixelate or Redact is
+/// the doc, so a pasted picture, the pointer or text under a Blur, Pixelate, Redact or Erase is
 /// kept only as the pixels the output shows. Spotlights are rendered in with them
 /// (dimming goes under all shapes, so it cannot stay behind as an object once shapes are
 /// pixels). Rendering the stored pair gives the same picture as rendering `(base, doc)`,

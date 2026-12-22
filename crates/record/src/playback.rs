@@ -1853,6 +1853,71 @@ mod video_tests {
         std::fs::remove_dir_all(&d).ok();
     }
 
+    /// A saved recording without its middle: the kept parts follow each other, picture and
+    /// sound, as MP4 and as GIF.
+    #[test]
+    fn the_middle_can_be_cut_out() {
+        let d = dir("cut");
+        let p = d.join("a.mp4");
+        clip_with_sound(&p, 48_000);
+        let mut raw = crate::frames::RawFrame::default();
+        let mut rd = FrameReader::open(&p).unwrap();
+        rd.read(&mut raw, |_, _| false).unwrap();
+        // A software-encoded file starts a frame late.
+        let late = Duration::from_nanos(raw.start as u64 * 100);
+        let frame = |i: u64| late + Duration::from_nanos(i * 1_000_000_000 / 30);
+        let half = Duration::from_millis(5);
+        // Frames 0 to 8 and 20 to 28.
+        let keep = vec![
+            frame(0) + half..frame(9) - half,
+            frame(20) + half..frame(29) - half,
+        ];
+        let length: Duration = keep.iter().map(|r| r.end - r.start).sum();
+        let out = d.join("b.mp4");
+        let seen = std::cell::Cell::new(0.0);
+        crate::trim(&p, &out, &keep, &|p| {
+            assert!(p >= seen.get(), "progress went back");
+            seen.set(p);
+        })
+        .unwrap();
+        assert_eq!(seen.get(), 1.0);
+        let info = crate::probe(&out).unwrap();
+        let off = info.duration.as_secs_f64() - length.as_secs_f64();
+        assert!(off.abs() < 0.07, "{:?} for {length:?}", info.duration);
+        assert!(info.has_audio);
+        let mut rd = FrameReader::open(&out).unwrap();
+        let mut shown = Vec::new();
+        while rd.read(&mut raw, |_, _| true).unwrap().is_some() {
+            // Encoded twice, one colour alone can be off by half a frame's step.
+            let px = rd.rgba(&raw, 8, 8);
+            let i = (i32::from(px[0]) + 200 - i32::from(px[2])) as f32 / 12.0;
+            shown.push(i.round() as i32);
+        }
+        let want: Vec<i32> = (0..9).chain(20..29).collect();
+        assert_eq!(shown, want);
+        let g = d.join("b.gif");
+        let opts = crate::GifOptions {
+            fps: 30,
+            max_width: 0,
+            keep,
+            quality: 100,
+            loop_forever: true,
+        };
+        crate::to_gif(&p, &g, &opts, &|_| {}).unwrap();
+        let mut frames = GifFrames::open(&g).unwrap();
+        let mut reds = Vec::new();
+        while let Some((_, _, px)) = frames.next().unwrap() {
+            reds.push(px[0]);
+        }
+        assert!(
+            reds.iter().any(|r| *r < 12) && reds.iter().any(|r| *r > 215),
+            "{reds:?}"
+        );
+        // Nothing of frames 10 to 19.
+        assert!(!reds.iter().any(|r| (76..156).contains(r)), "{reds:?}");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
     /// Write a clip for a look with other tools:
     /// `STINKSHOT_CLIP=<file.mp4> cargo test -p stinkshot-record --lib keep_a_clip -- --ignored`
     #[test]
@@ -1887,8 +1952,7 @@ mod video_tests {
         let opts = crate::GifOptions {
             fps: 10,
             max_width: 0,
-            start: Duration::ZERO,
-            end: None,
+            keep: Vec::new(),
             quality: 90,
             loop_forever: true,
         };

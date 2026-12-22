@@ -26,10 +26,16 @@ Capture
 - Copy Text (OCR) with Windows.Media.Ocr: select a region, get the text on the clipboard.
 - Optional Snipping Tool replacement: Win+Shift+S, Win+Shift+R and Print Screen open Stinkshot.
 
+- Freehand capture: draw around an area. What is outside the line stays transparent.
+
 Editor
 
 - Annotation in place: arrow, line, rectangle, ellipse, pen, highlighter, text, step counters,
-  callout, magnifier inset, spotlight.
+  emoji stamps, callout, magnifier inset, spotlight.
+- Picture: rotate, flip, resize, and cut a strip out of the middle. An eraser fills a box from the
+  pixels around it.
+- Any picture file: open it from History, the tray, the command line or Explorer's right-click
+  menu. The file itself is never changed.
 - Redaction: Blur, Pixelate and Redact boxes destroy the pixels in the output. Find Sensitive
   Info spots emails, keys and numbers to redact.
 - Measure: a ruler for pixel distances and angles.
@@ -40,11 +46,13 @@ Editor
   editable. Several can be open at once.
 - Canvas: Add to Canvas in History arranges captures side by side. Ctrl+V pastes a picture from
   any app.
-- Pin any capture to the screen as an always-on-top reference.
+- Pin any capture, or the picture or text on the clipboard, to the screen as an always-on-top
+  reference. A pin can let clicks through.
+- Save as PNG, JPEG, WebP or PDF, or print.
 
 Recording
 
-- One Record command: trim, then save as MP4 (30, 60 or 120 FPS, hardware H.264 where
+- One Record command: trim, cut parts out, then save as MP4 (30, 60 or 120 FPS, hardware H.264 where
   available, AAC audio) or size-optimized GIF.
 - System audio and microphone, pause and resume, click and key visualizer, webcam bubble, 3-2-1
   countdown.
@@ -131,6 +139,8 @@ stinkshot ocr [--file IMAGE]
 stinkshot repeat
 stinkshot text [--paragraph]
 stinkshot pick-color
+stinkshot pin
+stinkshot edit PICTURE
 stinkshot record
 stinkshot history
 stinkshot settings [--page NAME]
@@ -141,12 +151,14 @@ stinkshot --version
 ```
 
 - `window --out`, `full --out` and `ocr --file` run headless and exit. The output format
-  follows the file extension: png, jpg or webp.
+  follows the file extension: png, jpg, webp or pdf.
 - `--monitor N` is 1-based, in system order. Without it, `full` takes the monitor under the
   cursor.
 - `text` captures the text selected in the focused app. `--paragraph` grows the selection to
   whole paragraphs first.
 - `pick-color` picks a color anywhere on screen and copies it.
+- `pin` pins the picture, picture file or text on the clipboard.
+- `edit` opens a picture file in the editor: anything Windows can read. The file is not changed.
 - `record` toggles: run again to stop. MP4 or GIF is picked in the Trim window. `gif` still
   works as another name for it.
 - `diagnostics` saves a text file for bug reports to the Desktop: version, Windows, GPUs,

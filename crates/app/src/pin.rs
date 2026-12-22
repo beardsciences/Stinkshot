@@ -2,7 +2,8 @@
 //! 1:1 at its physical size. Drag moves (our own drag loop in physical px, see `PinDrag`);
 //! wheel zooms (10%..800%); Ctrl+wheel opacity
 //! (20%..100%); double-click opens in the editor (if from history); Ctrl+C copies; Esc or
-//! the close button closes. The toolbar (opacity, edit, copy, close) sits in a strip above
+//! the close button closes. Click Through (context menu) lets the mouse reach what is under
+//! the pin, until Make Pins Clickable in the tray menu. The toolbar (opacity, edit, copy, close) sits in a strip above
 //! the image (Always Show Pin Toolbar, the window grows to fit it, `Chrome`), or with that
 //! setting off shows over the image on hover. Hover shows the accent outline. With Show Pins
 //! in Task View the pin is a normal app window (Alt+Tab, Task View, taskbar) titled
@@ -315,6 +316,8 @@ pub struct Pin {
     chip: Option<(String, Instant)>,
     sent_transparent: bool,
     copy_rx: Option<Receiver<Result<(), String>>>,
+    /// The mouse goes to the windows under the pin (Click Through). No toolbar then.
+    click_through: bool,
 }
 
 impl Pin {
@@ -368,6 +371,7 @@ impl Pin {
             chip: None,
             sent_transparent: false,
             copy_rx: None,
+            click_through: false,
         }
     }
 
@@ -438,6 +442,18 @@ impl Pin {
         self.item = None;
     }
 
+    pub fn click_through(&self) -> bool {
+        self.click_through
+    }
+
+    /// Let the mouse through to what is under the pin, or take it again.
+    pub fn set_click_through(&mut self, on: bool) {
+        if let Some(h) = self.hwnd {
+            self.click_through = on;
+            stinkshot_platform::window_util::set_click_through(h, on);
+        }
+    }
+
     pub fn item(&self) -> Option<ItemId> {
         self.item
     }
@@ -447,7 +463,8 @@ impl Pin {
     fn follow_settings(&mut self, ctx: &egui::Context, shared: &Shared, ppp: f32) {
         let pins = &shared.config.pins;
         self.always_toolbar = pins.always_show_toolbar;
-        let chrome = Chrome::new(self.always_toolbar, tools(self.item.is_some()).len(), ppp);
+        let toolbar = self.always_toolbar && !self.click_through;
+        let chrome = Chrome::new(toolbar, tools(self.item.is_some()).len(), ppp);
         if chrome != self.chrome && self.drag.is_none() {
             let dims = (self.image.width, self.image.height);
             let img = window_size_px(dims, self.zoom);
@@ -652,6 +669,8 @@ impl Surface for Pin {
         let mut want_copy = copy;
         let mut edit = false;
         let mut reset_zoom = false;
+        let mut let_through = false;
+        let click_through = self.click_through;
         let tex = self.texture_id(ctx);
         let p = uc::pal(shared);
         let accent = uc::accent(shared);
@@ -719,7 +738,7 @@ impl Surface for Pin {
                     vec2(w, BAR_H),
                 );
                 let fits = img_rect.width() >= w + 12.0 && img_rect.height() >= BAR_H + 12.0;
-                (tb, fits)
+                (tb, fits && !click_through)
             };
             let buttons = button_rects(bar, n, strip);
 
@@ -757,13 +776,19 @@ impl Surface for Pin {
                     reset_zoom = true;
                     ui.close();
                 }
+                if stinkshot_platform::window_util::SUPPORTED
+                    && ui.button(tr!("shell.pin.click_through")).clicked()
+                {
+                    let_through = true;
+                    ui.close();
+                }
                 if ui.button(tr!("shell.pin.close")).clicked() {
                     close = true;
                     ui.close();
                 }
             });
 
-            let hovered = bg.hovered() || ui.rect_contains_pointer(rect);
+            let hovered = !click_through && (bg.hovered() || ui.rect_contains_pointer(rect));
             if hovered {
                 ui.painter().rect_stroke(
                     img_rect,
@@ -895,6 +920,15 @@ impl Surface for Pin {
             self.zoom = reset_to;
             self.apply_rect(ctx, r);
             self.set_chip(format!("{}%", (reset_to * 100.0).round() as i32));
+        }
+        if let_through {
+            self.set_click_through(true);
+            shared.outbox.push(Command::Notify {
+                title: tr!("shell.pin.click_through.on").into(),
+                body: tr!("shell.pin.click_through.on.body").into(),
+                error: false,
+            });
+            ctx.request_repaint();
         }
         if want_copy {
             self.start_copy();

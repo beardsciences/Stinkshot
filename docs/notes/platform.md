@@ -488,3 +488,18 @@ Additive: new public module only. Core gained `Hotkeys::selected_text` and
   works, but every posted move is followed by a `WM_MOUSELEAVE`, so egui starts no drag).
 - Still to be tried with a real mouse: a card onto the desktop and into a chat, Esc mid-drag,
   and whether a playing card keeps playing.
+
+## Printing, pictures, emoji, click-through (Dec 22 2026)
+
+- `print.rs`: the Windows print dialog (`PrintDlgEx`), then GDI pages; the layout is
+  `stinkshot_core::paper` (a long capture goes over several pages, a small one is not blown up).
+  Tested by printing to a file with Microsoft Print to PDF (ignored test) and by cancelling the
+  dialog on a hidden desktop.
+- `picture.rs`: PNG, JPEG and WebP with the `image` crate, everything else through WIC, so HEIC,
+  AVIF and JPEG XL work when their Store extension is there. EXIF rotation is applied.
+- `emoji.rs`: DirectWrite draws the color glyphs. d2d1, dwrite and comdlg32 are loaded on first
+  use with `util::system_fn`; linked in, they would cost startup time.
+- `window_util::set_click_through`: WS_EX_TRANSPARENT with WS_EX_LAYERED at full opacity. Checked
+  on a hidden desktop that a click reaches the window below. That desktop is not composited, so a
+  look at a real pin is still on the checklist.
+- `clipboard::get_files`: the files on the clipboard (CF_HDROP), for Pin Clipboard.

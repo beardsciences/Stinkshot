@@ -65,6 +65,22 @@ impl Shell {
         }
     }
 
+    /// Edit with Stinkshot in Explorer, in the current language and for this exe.
+    fn apply_explorer_menu(&self) {
+        let label = self
+            .shared
+            .config
+            .general
+            .explorer_menu
+            .then(|| tr!("shell.explorer.edit"));
+        let set = std::env::current_exe()
+            .map_err(anyhow::Error::from)
+            .and_then(|exe| system::set_edit_verb(label, &exe));
+        if let Err(e) = set {
+            log::warn!("Explorer menu entry: {e:#}");
+        }
+    }
+
     /// Save changed settings and make them take effect.
     pub(super) fn apply_config(&mut self) {
         if !self.shared.config_dirty {
@@ -88,6 +104,11 @@ impl Shell {
         }
         if old.general.start_with_windows != new.general.start_with_windows {
             self.apply_autostart();
+        }
+        if old.general.explorer_menu != new.general.explorer_menu
+            || (new.general.explorer_menu && old.general.language != new.general.language)
+        {
+            self.apply_explorer_menu();
         }
         if old.general.detailed_logging_until != new.general.detailed_logging_until {
             apply_detailed_logging(new.general.detailed_logging_until);
@@ -196,6 +217,10 @@ impl Shell {
     /// What a start does once with the user's own settings.
     pub(super) fn start_with_settings(&mut self, problem: Option<LoadProblem>) {
         self.apply_autostart();
+        // The exe may have moved (a portable copy).
+        if self.shared.config.general.explorer_menu {
+            self.apply_explorer_menu();
+        }
         self.note_version();
         if let Some(LoadProblem::Reset { all, backup }) = problem {
             self.pending.push_back(Command::NotifyFile {

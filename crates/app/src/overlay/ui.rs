@@ -18,12 +18,17 @@ use crate::theme::{self, Icon, Palette};
 pub enum Popup {
     Color,
     Width,
+    /// Which emoji the Stamp tool places (`stamps.rs`).
+    Stamp,
+    /// Rotate, flip, resize and cut out (`picture_tools.rs`).
+    Picture,
 }
 
 /// The capture mode switcher at the top before a region is selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaptureMode {
     Region,
+    Freehand,
     Window,
     FullScreen,
     Scrolling,
@@ -32,8 +37,9 @@ pub enum CaptureMode {
 }
 
 impl CaptureMode {
-    pub const ALL: [CaptureMode; 6] = [
+    pub const ALL: [CaptureMode; 7] = [
         CaptureMode::Region,
+        CaptureMode::Freehand,
         CaptureMode::Window,
         CaptureMode::FullScreen,
         CaptureMode::Scrolling,
@@ -44,6 +50,7 @@ impl CaptureMode {
     pub fn label(self) -> &'static str {
         match self {
             CaptureMode::Region => tr!("overlay.mode.region"),
+            CaptureMode::Freehand => tr!("overlay.mode.freehand"),
             CaptureMode::Window => tr!("overlay.mode.window"),
             CaptureMode::FullScreen => tr!("overlay.mode.fullscreen"),
             CaptureMode::Scrolling => tr!("overlay.mode.scrolling"),
@@ -56,6 +63,7 @@ impl CaptureMode {
     pub fn name(self) -> &'static str {
         match self {
             CaptureMode::Region => tr!("overlay.mode.tip.region"),
+            CaptureMode::Freehand => tr!("overlay.mode.tip.freehand"),
             CaptureMode::Window => tr!("overlay.mode.tip.window"),
             CaptureMode::FullScreen => tr!("overlay.mode.tip.fullscreen"),
             CaptureMode::Scrolling => tr!("overlay.mode.tip.scrolling"),
@@ -68,6 +76,7 @@ impl CaptureMode {
     pub fn hotkey(self, h: &stinkshot_core::config::Hotkeys) -> &str {
         match self {
             CaptureMode::Region => &h.region,
+            CaptureMode::Freehand => "",
             CaptureMode::Window => &h.window,
             CaptureMode::FullScreen => &h.fullscreen,
             CaptureMode::Scrolling => &h.scrolling,
@@ -125,6 +134,10 @@ pub enum UiAction {
     Beautify(super::beautify_panel::BeautifyAction),
     /// Color picker panel (standalone Pick Color).
     Picker(super::picker::PickerAction),
+    /// The emoji the Stamp tool places from now on.
+    Stamp(String),
+    /// The Picture popup.
+    Picture(super::picture_tools::PictureAction),
     /// A context bar option on the selected arrow or text.
     Shape(super::ops::ShapeOpt),
     /// Highlighter mode buttons: true = Box, false = Freehand.
@@ -165,11 +178,13 @@ pub const TOOL_GROUPS: [&[(Tool, Icon)]; 2] = [
         (Tool::Highlighter, Icon::Highlighter),
         (Tool::Text, Icon::Text),
         (Tool::Step, Icon::Step),
+        (Tool::Stamp, Icon::Emoji),
     ],
     &[
         (Tool::Blur, Icon::Blur),
         (Tool::Pixelate, Icon::Pixelate),
         (Tool::Redact, Icon::Redact),
+        (Tool::Erase, Icon::Eraser),
         (Tool::Magnifier, Icon::Magnifier),
         (Tool::Callout, Icon::Callout),
         (Tool::Spotlight, Icon::Spotlight),
@@ -188,6 +203,9 @@ pub struct BarInfo {
     pub picking: bool,
     /// Highlighter tool active: its mode (true = Box). None hides the mode buttons.
     pub highlight_box: Option<bool>,
+    /// Stamp tool active: the picture of its emoji, once drawn. None hides the button.
+    pub stamp: Option<Option<egui::TextureId>>,
+    pub choosing_stamp: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -195,6 +213,7 @@ pub struct BarLayout {
     pub rect: Rect,
     pub color_btn: Rect,
     pub width_btn: Rect,
+    pub stamp_btn: Rect,
 }
 
 /// `lifted`: the toolbar is being dragged by its grip (deeper, softer shadow).
@@ -265,7 +284,7 @@ fn grip(ui: &mut egui::Ui, pal: &Palette, lifted: bool, out: &mut Vec<UiAction>)
     }
 }
 
-fn separator(ui: &mut egui::Ui, pal: &Palette) {
+pub(super) fn separator(ui: &mut egui::Ui, pal: &Palette) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(9.0, 34.0), Sense::hover());
     let x = r.center().x;
     ui.painter().line_segment(
@@ -289,6 +308,7 @@ pub fn tool_bar(
 ) -> BarLayout {
     let mut color_btn = Rect::NOTHING;
     let mut width_btn = Rect::NOTHING;
+    let mut stamp_btn = Rect::NOTHING;
     let (dark, _) = theme::current(ctx);
     let resp = Area::new(Id::unique("stinkshot-ov-tools"))
         .order(Order::Foreground)
@@ -394,6 +414,19 @@ pub fn tool_bar(
                             out.push(UiAction::HighlightBox(true));
                         }
                     }
+                    if let Some(tex) = info.stamp {
+                        separator(ui, pal);
+                        let tip = tr!("overlay.tip.stamp");
+                        let r = opt_button(ui, tip, info.choosing_stamp, |p, r, _| {
+                            if let Some(tex) = tex {
+                                super::stamps::paint_fitted(p, tex, r.expand(3.0), Color32::WHITE);
+                            }
+                        });
+                        stamp_btn = r.rect;
+                        if r.clicked() {
+                            out.push(UiAction::TogglePopup(Popup::Stamp));
+                        }
+                    }
                 });
             });
         });
@@ -401,6 +434,7 @@ pub fn tool_bar(
         rect: resp.response.rect,
         color_btn,
         width_btn,
+        stamp_btn,
     }
 }
 
@@ -428,6 +462,14 @@ pub struct ActionBarState<'a> {
     /// Record This Area and Scroll Capture This Area, as their tooltips (see
     /// `region_action_tips`): screen overlay with one region only.
     pub region_actions: Option<(&'a str, &'a str)>,
+    /// The Picture button (the editor only), and whether its popup or Cut Out is on.
+    pub picture: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ActionBarLayout {
+    pub rect: Rect,
+    pub picture_btn: Rect,
 }
 
 /// Tooltips for Record This Area and Scroll Capture This Area. Each names its global hotkey,
@@ -447,7 +489,7 @@ pub fn region_action_tips(h: &stinkshot_core::config::Hotkeys) -> (String, Strin
     )
 }
 
-/// Action bar: Add Regions (screen overlay), Find Sensitive Info, Codes and Text, Beautify,
+/// Action bar: Add Regions (screen overlay) or Picture (editor), Find Sensitive Info, Codes and Text, Beautify,
 /// OCR, Pin, Save, Edit in Window (overlay only), Record and Scroll Capture This Area
 /// (screen overlay), Cancel, then the accent Copy button.
 pub fn action_bar(
@@ -457,7 +499,8 @@ pub fn action_bar(
     st: ActionBarState<'_>,
     lifted: bool,
     out: &mut Vec<UiAction>,
-) -> Rect {
+) -> ActionBarLayout {
+    let mut picture_btn = Rect::NOTHING;
     let ActionBarState {
         ocr,
         smart_open,
@@ -483,6 +526,18 @@ pub fn action_bar(
                         .clicked()
                     {
                         out.push(UiAction::ToggleAddRegions);
+                    }
+                    if let Some(on) = st.picture {
+                        let r = theme::widgets::icon_button(
+                            ui,
+                            Icon::Crop,
+                            tr!("overlay.tip.picture"),
+                            on,
+                        );
+                        picture_btn = r.rect;
+                        if r.clicked() {
+                            out.push(UiAction::TogglePopup(Popup::Picture));
+                        }
                     }
                     // Enabled without OCR too: the panel then explains and offers Add Language.
                     let smart_tip = super::smart_redact::button_tip(ocr);
@@ -535,6 +590,12 @@ pub fn action_bar(
                         let save_tip = tr!("overlay.tip.save_as", key = super::keys::SAVE.label);
                         if theme::widgets::icon_button(ui, Icon::Save, &save_tip, false).clicked() {
                             out.push(UiAction::Finish(FinishAction::SaveAs));
+                        }
+                    }
+                    if stinkshot_platform::print::SUPPORTED {
+                        let tip = tr!("overlay.tip.print", key = super::keys::PRINT);
+                        if theme::widgets::icon_button(ui, Icon::Print, &tip, false).clicked() {
+                            out.push(UiAction::Finish(FinishAction::Print));
                         }
                     }
                     if let Some(on_enter) = edit_window {
@@ -594,7 +655,10 @@ pub fn action_bar(
                 });
             });
         });
-    resp.response.rect
+    ActionBarLayout {
+        rect: resp.response.rect,
+        picture_btn,
+    }
 }
 
 /// Re-editing a history item: Save (back to the item), Save as Copy, Save As.
@@ -624,7 +688,7 @@ fn save_buttons_editing(ui: &mut egui::Ui, out: &mut Vec<UiAction>) {
 }
 
 /// Popup anchored under (or above) a toolbar button.
-fn popup_area(
+pub(super) fn popup_area(
     ctx: &Context,
     id: &str,
     anchor: Rect,

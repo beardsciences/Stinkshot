@@ -79,6 +79,10 @@ pub fn get(key: &str) -> Option<&'static str> {
             "Turned off in the Startup Apps list of Windows."
         }
         "settings.general.start_with_windows.open" => "Open Startup Apps",
+        "settings.general.explorer" => "Explorer Right-Click Menu",
+        "settings.general.explorer.desc" => {
+            "Adds Edit with Stinkshot to picture files. Windows 11 lists it under Show More Options."
+        }
         "settings.theme.dark" => "Dark",
         "settings.theme.light" => "Light",
         "settings.theme.system" => "System Default",
@@ -374,6 +378,8 @@ pub const KEYS: &[&str] = &[
     "settings.general.start_with_windows.desc",
     "settings.general.start_with_windows.blocked",
     "settings.general.start_with_windows.open",
+    "settings.general.explorer",
+    "settings.general.explorer.desc",
     "settings.theme.dark",
     "settings.theme.light",
     "settings.theme.system",

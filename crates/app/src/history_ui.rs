@@ -260,6 +260,24 @@ pub fn item_meta_line(m: &ItemMeta, now: DateTime<Local>) -> String {
     parts.join(" \u{b7} ")
 }
 
+/// Picture files dragged in from another program open in the editor. A capture dragged out of
+/// the grid and back over this window does nothing.
+fn take_drops(ctx: &egui::Context, shared: &mut Shared) {
+    let folder = shared.history.folder().to_path_buf();
+    for file in uc::dropped_files(ctx) {
+        if !file.starts_with(&folder) {
+            shared.outbox.push(Command::OpenPicture(file));
+        }
+    }
+    let other = ctx.input(|i| {
+        let mut over = i.raw.hovered_files.iter().filter_map(|f| f.path.as_ref());
+        over.any(|f| !f.starts_with(&folder))
+    });
+    if other {
+        uc::drop_veil(ctx, tr!("history.drop"), shared);
+    }
+}
+
 /// Display name of a stored capture mode; unknown modes show as stored.
 fn mode_label(mode: &str) -> String {
     match mode {
@@ -268,6 +286,7 @@ fn mode_label(mode: &str) -> String {
         "scrolling" => tr!("history.mode.scrolling").into(),
         "recording" => tr!("history.mode.recording").into(),
         "text" => tr!("history.mode.text").into(),
+        crate::state::OPENED_MODE => tr!("history.mode.opened").into(),
         _ => mode.to_string(),
     }
 }
@@ -427,19 +446,21 @@ pub enum Act {
     CopyImage,
     CopyText,
     Open,
+    Print,
     Reveal,
     ToggleStar,
     Delete,
 }
 
 impl Act {
-    pub const MENU: [Act; 9] = [
+    pub const MENU: [Act; 10] = [
         Act::Edit,
         Act::Pin,
         Act::AddToCanvas,
         Act::CopyImage,
         Act::CopyText,
         Act::Open,
+        Act::Print,
         Act::Reveal,
         Act::ToggleStar,
         Act::Delete,
@@ -455,6 +476,7 @@ impl Act {
             Act::CopyText => tr!("history.act.copy_text"),
             Act::Open if m.kind == ItemKind::Image => tr!("history.act.open"),
             Act::Open => tr!("history.act.play"),
+            Act::Print => tr!("history.act.print"),
             Act::Reveal => tr!("history.act.reveal"),
             Act::ToggleStar => {
                 if m.starred {
@@ -472,6 +494,7 @@ impl Act {
         let image = m.kind == ItemKind::Image;
         match self {
             Act::Edit | Act::Pin | Act::AddToCanvas => image,
+            Act::Print => image && stinkshot_platform::print::SUPPORTED,
             Act::CopyText => {
                 // Not indexed yet (or indexing is off): Copy Text recognizes it on demand.
                 image && ocr_available && m.ocr_text.as_deref().is_none_or(|t| !t.trim().is_empty())
@@ -500,6 +523,7 @@ impl Act {
             Act::CopyImage => Command::CopyItemImage(m.id),
             Act::CopyText => Command::CopyItemText(m.id),
             Act::Open => Command::OpenItem(m.id),
+            Act::Print => Command::PrintItem(m.id),
             Act::Reveal => Command::RevealItem(m.id),
             Act::ToggleStar => Command::StarItems(vec![m.id], !m.starred),
             Act::Delete => return None,
@@ -1135,6 +1159,8 @@ impl HistoryWindow {
         // Ctrl+, opens Settings (the Windows convention), also while typing in the search box.
         let want_settings = !self.dialog_open()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Comma));
+        let want_picture = !self.dialog_open()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::O));
         if !self.dialog_open() {
             let (cmd_f, esc) = ctx.input(|i| {
                 (
@@ -1237,6 +1263,7 @@ impl HistoryWindow {
             act: want_act,
             copy_marked: want_copy_marked,
             open_settings: want_settings,
+            open_picture: want_picture,
             ..Default::default()
         }
     }
@@ -1740,6 +1767,9 @@ impl HistoryWindow {
         } else if asked.open_settings {
             shared.outbox.push(Command::OpenSettings);
         }
+        if asked.open_picture {
+            shared.outbox.push(Command::PickPicture);
+        }
         if asked.open_folder
             && let Err(e) = stinkshot_platform::system::open_path(shared.history.folder())
         {
@@ -1790,9 +1820,8 @@ impl Surface for HistoryWindow {
             .with_position(self.place.open_pos(size))
             .with_min_inner_size(HISTORY_MIN)
             .with_resizable(true)
-            // Not a drop target: a capture dragged out of the grid must not look
-            // droppable on the window it came from.
-            .with_drag_and_drop(false)
+            // Pictures dropped here open in the editor (`take_drops`).
+            .with_drag_and_drop(true)
     }
 
     fn on_created(&mut self, hwnd: Hwnd, shared: &Shared) {
@@ -1824,6 +1853,7 @@ impl Surface for HistoryWindow {
             self.focus_before_dialog = ctx.memory(|m| m.focused());
         }
         let grid = self.draw(ctx, shared, &mut asked);
+        take_drops(ctx, shared);
 
         self.settle_focus(ctx, &grid, wheel);
         self.apply_filters(ctx, &mut asked);
@@ -2096,6 +2126,11 @@ mod tests {
         let mut m = meta(9, ItemKind::Image);
         assert!(matches!(Act::Edit.command(&m), Some(Command::EditItem(9))));
         assert!(matches!(Act::Pin.command(&m), Some(Command::PinItem(9))));
+        assert!(matches!(
+            Act::Print.command(&m),
+            Some(Command::PrintItem(9))
+        ));
+        assert!(!Act::Print.enabled(&meta(2, ItemKind::Video), true));
         assert!(matches!(
             Act::CopyImage.command(&m),
             Some(Command::CopyItemImage(9))

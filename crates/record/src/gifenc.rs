@@ -12,7 +12,7 @@ use imagequant::RGBA;
 use crate::GifOptions;
 use crate::convert::{fit_within, scale_4ch};
 use crate::frames::{FrameReader, RawFrame};
-use crate::mf::duration_to_hns;
+use crate::parts::Parts;
 
 /// Per-channel difference above which a pixel counts as changed.
 pub fn change_tolerance(quality: u8) -> u8 {
@@ -78,25 +78,10 @@ pub fn to_gif(
         bail!("GIF dimensions too large");
     }
     let fps = opts.fps.clamp(1, 60);
-    let start_h = duration_to_hns(opts.start);
-    let dur_h = rd.duration_hns();
-    let end_h = match opts.end {
-        Some(e) => duration_to_hns(e).min(if dur_h > 0 { dur_h } else { i64::MAX }),
-        None => {
-            if dur_h > 0 {
-                dur_h
-            } else {
-                i64::MAX
-            }
-        }
-    };
-    if end_h <= start_h {
-        bail!("GIF range is empty");
-    }
-    let total_frames = if end_h == i64::MAX {
-        u64::MAX
-    } else {
-        (((end_h - start_h) as u128 * fps as u128) / 10_000_000) as u64
+    let parts = Parts::new(&opts.keep, rd.duration_hns())?;
+    let total_frames = match parts.total() {
+        Some(t) => (t as u128 * fps as u128 / 10_000_000) as u64,
+        None => u64::MAX,
     };
     let quality = opts.quality.min(100);
     let tol = change_tolerance(quality);
@@ -113,14 +98,13 @@ pub fn to_gif(
                 .context("GIF repeat")?;
         }
 
-        if start_h > 0 {
-            rd.seek(start_h)?;
-        }
         // The frame on screen and the one after it.
         let mut cur_src = RawFrame::default();
         let mut next_src = RawFrame::default();
-        let mut has_next = rd.read(&mut next_src, |_, _| true)?.is_some();
-        let mut cur_serial = 0u64; // identifies cur_src (0: none yet)
+        let mut has_next = false;
+        let mut part = None;
+        let mut has_cur = false; // cur_src is of this part
+        let mut cur_serial = 0u64; // identifies cur_src
         let mut last_used_serial = u64::MAX;
         let mut reference: Vec<u8> = Vec::new(); // RGBA: source value at each pixel's last update
         let mut pending: Option<Pending> = None;
@@ -129,17 +113,26 @@ pub fn to_gif(
 
         let mut k = 0u64;
         while k < total_frames {
-            let t = start_h + (k as u128 * 10_000_000 / fps as u128) as i64;
-            if t >= end_h {
+            let at = (k as u128 * 10_000_000 / fps as u128) as i64;
+            let Some((i, t)) = parts.source_at(at) else {
                 break;
+            };
+            if part != Some(i) {
+                if t > 0 {
+                    rd.seek(t)?;
+                }
+                has_next = rd.read(&mut next_src, |_, _| true)?.is_some();
+                has_cur = false;
+                part = Some(i);
             }
             // advance the decoder so cur_src is the latest frame that starts by t
-            while has_next && (next_src.start <= t || cur_serial == 0) {
+            while has_next && (next_src.start <= t || !has_cur) {
                 std::mem::swap(&mut cur_src, &mut next_src);
                 cur_serial += 1;
+                has_cur = true;
                 has_next = rd.read(&mut next_src, |_, _| true)?.is_some();
             }
-            if cur_serial == 0 {
+            if !has_cur {
                 break;
             }
             if k > 0 && !has_next && cur_src.end <= t && total_frames == u64::MAX {
@@ -204,7 +197,7 @@ pub fn to_gif(
             if produced.is_multiple_of(4) && total_frames != u64::MAX {
                 progress((produced as f32 / total_frames.max(1) as f32).clamp(0.0, 1.0) * 0.99);
             } else if total_frames == u64::MAX {
-                progress(((t - start_h) as f32 / 1e7 / 600.0).clamp(0.0, 0.99));
+                progress((at as f32 / 1e7 / 600.0).clamp(0.0, 0.99));
             }
         }
         if let Some(p) = pending.take() {

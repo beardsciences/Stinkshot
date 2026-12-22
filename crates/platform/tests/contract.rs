@@ -78,6 +78,7 @@ mod shape {
         let _: fn() -> Option<String> = get_text;
         let _: fn() -> u32 = sequence;
         let _: fn() -> Option<Rgba> = get_image;
+        let _: fn() -> Vec<std::path::PathBuf> = get_files;
         let _: fn() -> bool = has_dibv5;
         let _: [bool; 2] = [SUPPORTED, HISTORY_MARKERS_SUPPORTED];
     }
@@ -100,6 +101,28 @@ mod shape {
         use stinkshot_platform::drag::*;
         let _: fn(Hwnd, Vec<std::path::PathBuf>, Option<Rgba>) -> anyhow::Result<()> = start_drag;
         let _: [DragOutcome; 2] = [DragOutcome::Dropped, DragOutcome::Cancelled];
+        let _: bool = SUPPORTED;
+    }
+
+    #[test]
+    fn emoji() {
+        use stinkshot_platform::emoji::*;
+        let _: fn() -> anyhow::Result<EmojiPainter> = EmojiPainter::new;
+        let _: fn(&EmojiPainter, &str, u32) -> anyhow::Result<Rgba> = EmojiPainter::paint;
+        let _: bool = SUPPORTED;
+    }
+
+    #[test]
+    fn print() {
+        use stinkshot_platform::print::*;
+        let _: fn(&Rgba, &str) -> anyhow::Result<bool> = print;
+        let _: bool = SUPPORTED;
+    }
+
+    #[test]
+    fn picture() {
+        use stinkshot_platform::picture::*;
+        let _: fn(&Path) -> anyhow::Result<Rgba> = load;
         let _: bool = SUPPORTED;
     }
 
@@ -219,6 +242,7 @@ mod shape {
         let _: fn(Hwnd, bool) = apply_mica;
         let _: fn(Hwnd) = force_foreground;
         let _: fn(Hwnd, bool) = set_tool_window;
+        let _: fn(Hwnd, bool) = set_click_through;
         let _: fn() = keep_mta_alive;
         let _: bool = SUPPORTED;
     }
@@ -374,6 +398,7 @@ mod stand_ins {
         clipboard::set_allow_history(false);
         assert!(clipboard::get_text().is_none());
         assert!(clipboard::get_image().is_none());
+        assert!(clipboard::get_files().is_empty());
         assert_eq!(clipboard::sequence(), 0);
         assert!(!clipboard::has_dibv5());
     }
@@ -396,6 +421,21 @@ mod stand_ins {
             assert_eq!(d.device, "x");
             assert!(!d.advanced_color);
             assert!(!hdr::display_for_monitor(1).advanced_color);
+        }
+    }
+
+    #[test]
+    fn print() {
+        if !stinkshot_platform::print::SUPPORTED {
+            let img = Rgba::new(2, 2);
+            assert_unsupported("print", stinkshot_platform::print::print(&img, "x"));
+        }
+    }
+
+    #[test]
+    fn emoji() {
+        if !stinkshot_platform::emoji::SUPPORTED {
+            assert_unsupported("emoji", stinkshot_platform::emoji::EmojiPainter::new());
         }
     }
 
@@ -451,6 +491,7 @@ mod stand_ins {
             window_util::apply_mica(1, true);
             window_util::force_foreground(1);
             window_util::set_tool_window(1, true);
+            window_util::set_click_through(1, true);
         }
     }
 
@@ -488,6 +529,8 @@ mod stand_ins {
             assert!(!autostart_enabled());
             assert!(!autostart_blocked());
             assert!(!launched_at_startup());
+            assert!(!edit_verb_supported());
+            assert_unsupported("set_edit_verb", set_edit_verb(None, Path::new("x")));
         }
         if !PRINTSCREEN_SUPPORTED {
             assert_unsupported("take_over_printscreen", take_over_printscreen(true));

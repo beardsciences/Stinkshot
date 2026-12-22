@@ -1522,6 +1522,14 @@ impl SettingsWindow {
                 }
             });
         }
+        if system::edit_verb_supported() {
+            toggle_row(
+                ui,
+                tr!("settings.general.explorer"),
+                tr!("settings.general.explorer.desc"),
+                &mut g.explorer_menu,
+            );
+        }
         widgets::setting_row(ui, tr!("settings.theme"), "", |ui| {
             let label = THEMES
                 .iter()

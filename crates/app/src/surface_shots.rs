@@ -436,7 +436,7 @@ fn surface_shots() {
             let path = dir.join("take.mp4");
             take(&path);
             let info = stinkshot_record::probe(&path).expect("probe the take");
-            let mut trim = crate::record_ui::TrimWindow::new(path, info);
+            let mut trim = crate::record_ui::TrimWindow::new(path.clone(), info.clone());
             let size = trim.open_size();
             let keys = |i: usize| {
                 let second = (Key::ArrowRight, Modifiers::SHIFT);
@@ -460,6 +460,33 @@ fn surface_shots() {
                 &keys,
                 &mut trim,
                 &shot("trim-take"),
+            );
+
+            // Two parts cut out: from 2 s, and a short one from 6 s.
+            let mut trim = crate::record_ui::TrimWindow::new(path, info);
+            let keys = |i: usize| {
+                let key = match i {
+                    40 | 42 | 52 | 54 | 56 | 58 => (Key::ArrowRight, Modifiers::SHIFT),
+                    44 | 60 => (Key::X, Modifiers::NONE),
+                    // Its end, a second on; then Tab to the playhead.
+                    46 => (Key::ArrowRight, Modifiers::SHIFT),
+                    48 | 50 => (Key::Tab, Modifiers::NONE),
+                    62 => (Key::ArrowLeft, Modifiers::SHIFT),
+                    _ => return Frame::default(),
+                };
+                Frame {
+                    keys: vec![key],
+                    pointer: None,
+                }
+            };
+            shoot(
+                &gpu,
+                &mut sh,
+                size,
+                4.0,
+                &keys,
+                &mut trim,
+                &shot("trim-cut"),
             );
         }
 

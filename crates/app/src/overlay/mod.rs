@@ -40,6 +40,7 @@ mod beautify_panel;
 mod cursor;
 #[cfg(test)]
 mod demo_clips;
+mod freehand;
 mod hover;
 pub(crate) mod keys;
 mod measure;
@@ -47,6 +48,7 @@ mod multi;
 mod paint;
 mod panels;
 mod picker;
+mod picture_tools;
 #[cfg(test)]
 mod pseudo_shots;
 mod render;
@@ -56,6 +58,7 @@ mod selection;
 mod shapes;
 mod smart_redact;
 mod snap;
+mod stamps;
 mod textedit;
 mod toolbar;
 mod ui;
@@ -174,6 +177,10 @@ enum Drag {
         cur: (f32, f32),
         moved: bool,
     },
+    /// Drawing around an area to capture (canvas px; `freehand.rs`).
+    Freehand {
+        points: Vec<(f32, f32)>,
+    },
     MoveSel {
         start_sel: PxRect,
         start: (f32, f32),
@@ -238,6 +245,30 @@ enum Drag {
     },
     /// Selecting OCR words with the Select Text tool (`select_text.rs`).
     SelectWords,
+    /// Marking a strip to cut out of the picture (image px; `picture_tools.rs`).
+    CutOut {
+        start: PtF,
+        cur: PtF,
+        start_screen: (f32, f32),
+    },
+}
+
+/// What an editor shows at some point, to tell later whether that changed.
+#[derive(Clone)]
+struct Shown {
+    doc: Doc,
+    crop: PxRect,
+    /// The whole picture; another `Arc` is another picture.
+    picture: Option<Arc<Rgba>>,
+}
+
+impl Shown {
+    fn same_picture(&self, orig: Option<&Arc<Rgba>>) -> bool {
+        match (&self.picture, orig) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        }
+    }
 }
 
 /// Unsaved work taken out of an editor (`Overlay::keep_unsaved`).
@@ -296,6 +327,7 @@ struct Keys {
     /// Shift held with the save chord (Save As while re-editing).
     save_shift: bool,
     pin: bool,
+    print: bool,
     text: bool,
     smart: bool,
     undo: bool,
@@ -341,6 +373,7 @@ impl Keys {
             save: self.save,
             save_shift: self.save_shift,
             pin: self.pin,
+            print: self.print,
             text: self.text,
             smart: self.smart,
             shift: self.shift,
@@ -389,6 +422,10 @@ pub struct Overlay {
     /// Annotate mode: the whole pre-captured image, where its top-left sits on the canvas,
     /// and the crop (image px) the selection shows.
     orig: Option<Arc<Rgba>>,
+    /// The picture the editor opened with (`orig` changes when it is rotated and so on).
+    opened: Option<Arc<Rgba>>,
+    /// Editor Window: client size, scale and bar height the picture is fitted for.
+    fit_area: Option<((i32, i32), f32, f32)>,
     img_origin: (f32, f32),
     crop: PxRect,
     /// Zoom and pan (identity = unzoomed).
@@ -458,7 +495,17 @@ pub struct Overlay {
     hover_handle: Option<HoverHandle>,
     /// Eyedropper is picking (I or the toolbar button).
     picking: bool,
+    /// Cutting strips out of the picture (Picture popup).
+    cutting: bool,
     popup: Option<Popup>,
+    /// The emoji the Stamp tool places.
+    stamp: String,
+    /// What is typed in the stamp popup's field.
+    stamp_typed: String,
+    stamps: Option<stamps::Stamps>,
+    stamp_btn: Rect,
+    /// The Resize fields while the Picture popup is open.
+    size_fields: Option<picture_tools::SizeFields>,
     bar_sizes: (Vec2, Vec2),
     /// Undocked toolbar origin (top-left of the tool bar, screen px, unclamped); None =
     /// docked under the selection. See `toolbar.rs`.
@@ -472,6 +519,7 @@ pub struct Overlay {
     bar_drawn_at: Option<(f32, f32)>,
     color_btn: Rect,
     width_btn: Rect,
+    picture_btn: Rect,
     prefs_dirty: bool,
     /// The editor color from before the Redact tool took over `color` with its own (black):
     /// restored when another tool is picked, and what is saved as the editor color meanwhile.
@@ -481,6 +529,8 @@ pub struct Overlay {
     last_tool: Tool,
     /// Mode strip: Window picks whole windows only (no element snapping).
     window_only: bool,
+    /// Mode strip: Freehand draws around an area instead of a box (`freehand.rs`).
+    freehand: bool,
     /// Mode strip: Copy Text in the screen overlay; a selected region is read at once.
     ocr_mode: bool,
     /// A finish to run once input handling is done (Copy Text after a region in `ocr_mode`).
@@ -565,13 +615,13 @@ pub struct Overlay {
     /// Editor Window: this capture is not in History yet, so closing asks even before the
     /// first edit.
     unsaved_capture: bool,
-    /// The annotations and crop `keep_unsaved` handed out last.
-    kept: Option<(Doc, PxRect)>,
-    /// Editor Window: the document and crop as opened or last saved back to its history item
-    /// (the window stays open after Save); no prompt on close while both are unchanged.
-    pub(crate) clean: Option<(Doc, PxRect)>,
+    /// What `keep_unsaved` handed out last.
+    kept: Option<Shown>,
+    /// Editor Window: the document and picture as opened or last saved back to its history
+    /// item (the window stays open after Save); no prompt on close while both are unchanged.
+    clean: Option<Shown>,
     /// `clean` before the last save, for when that save fails.
-    clean_before: Option<(Doc, PxRect)>,
+    clean_before: Option<Shown>,
     /// Settings > Capture > After Selecting a Region.
     after_region: stinkshot_core::config::AfterRegion,
     /// Pictures added while a save was in progress; placed once it is done.
@@ -778,6 +828,7 @@ fn changes_words(s: &Shape) -> bool {
         ShapeKind::Blur { .. }
         | ShapeKind::Pixelate { .. }
         | ShapeKind::Redact { .. }
+        | ShapeKind::Erase { .. }
         | ShapeKind::Callout { .. } => true,
         ShapeKind::Text { background, .. } => background.is_some(),
         _ => is_picture(s),
@@ -923,6 +974,15 @@ impl Overlay {
             view: View::IDENTITY,
             aspect: None,
             exact_open: false,
+            opened: None,
+            fit_area: None,
+            cutting: false,
+            stamp: stamps::from_config(&cfg.stamp),
+            stamp_typed: String::new(),
+            stamps: None,
+            stamp_btn: Rect::NOTHING,
+            size_fields: None,
+            picture_btn: Rect::NOTHING,
             exact_just_opened: false,
             exact_text: String::new(),
             hover: None,
@@ -978,6 +1038,7 @@ impl Overlay {
             color_before_redact: None,
             last_tool: Tool::from_last(&cfg.last_tool),
             window_only: false,
+            freehand: false,
             ocr_mode: false,
             pending_finish: None,
             pending_region_to: None,
@@ -1081,6 +1142,7 @@ impl Overlay {
                 o.layout_annotate(&base);
                 let base = Arc::new(base);
                 o.orig = Some(base.clone());
+                o.opened = Some(base.clone());
                 o.base = Some(base);
                 // A fresh pointer starts selected so Del removes it; otherwise the tool used
                 // last is ready.
@@ -1094,8 +1156,15 @@ impl Overlay {
         o
     }
 
-    /// Center the pre-captured image on the monitor under the cursor (scaled down to fit).
+    /// Show all of the pre-captured image, centred on the monitor under the cursor.
     fn layout_annotate(&mut self, base: &Rgba) {
+        self.crop = PxRect::new(0, 0, base.width as i32, base.height as i32);
+        self.place_on_monitor(base);
+        self.sel = Some(self.sel_from_crop());
+    }
+
+    /// Center `base` on the monitor under the cursor (scaled down to fit).
+    fn place_on_monitor(&mut self, base: &Rgba) {
         let area = self
             .monitors
             .iter()
@@ -1122,8 +1191,6 @@ impl Overlay {
         let (x, y) = selection::center_in(w, h, usable);
         self.scale = s;
         self.img_origin = (x.round(), y.round());
-        self.crop = PxRect::new(0, 0, base.width as i32, base.height as i32);
-        self.sel = Some(self.sel_from_crop());
     }
 
     // ---------------------------------------------------------------- geometry helpers
@@ -1756,7 +1823,9 @@ impl Overlay {
             k.duplicate = keys::DUPLICATE.pressed(i);
             k.save = keys::SAVE.pressed(i);
             k.save_shift = i.modifiers.shift;
-            k.pin = keys::PIN.pressed(i);
+            k.pin = keys::PIN.pressed(i) && !i.modifiers.shift;
+            k.print = stinkshot_platform::print::SUPPORTED
+                && keys::PIN.pressed(i) && i.modifiers.shift;
             k.text = keys::COPY_TEXT.pressed(i);
             k.smart = keys::FIND_SENSITIVE.pressed(i);
             k.undo = keys::UNDO.pressed(i) && !i.modifiers.shift;
@@ -1940,6 +2009,10 @@ impl Overlay {
             }
             if k.pin {
                 self.finish(ctx, shared, FinishAction::Pin);
+                return;
+            }
+            if k.print {
+                self.finish(ctx, shared, FinishAction::Print);
                 return;
             }
             if k.text {
@@ -2175,6 +2248,9 @@ impl Overlay {
             self.popup = None;
             return;
         }
+        if std::mem::take(&mut self.cutting) {
+            return;
+        }
         if self.magnifier_source.take().is_some() {
             return;
         }
@@ -2242,22 +2318,46 @@ impl Overlay {
             return false;
         }
         match &self.clean {
-            Some((doc, crop)) => self.unsaved_capture || *doc != self.doc || *crop != self.crop,
-            None => !self.doc.shapes.is_empty() && self.undo.can_undo(),
+            Some(c) => self.unsaved_capture || !self.shows(c),
+            None => {
+                self.picture_replaced() || (!self.doc.shapes.is_empty() && self.undo.can_undo())
+            }
+        }
+    }
+
+    /// The editor shows exactly what it did at `then`.
+    fn shows(&self, then: &Shown) -> bool {
+        then.same_picture(self.orig.as_ref()) && then.crop == self.crop && then.doc == self.doc
+    }
+
+    fn shown(&self) -> Shown {
+        Shown {
+            doc: self.doc.clone(),
+            crop: self.crop,
+            picture: self.orig.clone(),
+        }
+    }
+
+    /// The picture is not the one the editor opened with (rotated, resized, ...).
+    fn picture_replaced(&self) -> bool {
+        match (&self.orig, &self.opened) {
+            (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+            _ => false,
         }
     }
 
     /// What differs from the history item being re-edited.
     fn changed(&self) -> Changed {
-        let cropped = match &self.clean {
-            Some((_, crop)) => *crop != self.crop,
-            None => self.image_bounds().is_some_and(|b| b != self.crop),
+        // Another crop or another picture: not the item's any more.
+        let other = match &self.clean {
+            Some(c) => c.crop != self.crop || !c.same_picture(self.orig.as_ref()),
+            None => self.picture_replaced() || self.image_bounds().is_some_and(|b| b != self.crop),
         };
         let edited = match &self.clean {
-            Some((doc, _)) => *doc != self.doc,
+            Some(c) => c.doc != self.doc,
             None => self.undo.can_undo(),
         };
-        if cropped {
+        if other {
             Changed::Crop
         } else if edited {
             Changed::Annotations
@@ -2269,7 +2369,8 @@ impl Overlay {
     /// The state an Editor Window compares against before asking to discard.
     pub(crate) fn mark_clean(&mut self) {
         self.sync_doc_size();
-        self.clean_before = self.clean.replace((self.doc.clone(), self.crop));
+        let now = self.shown();
+        self.clean_before = self.clean.replace(now);
     }
 
     /// The save that `mark_clean` counted on did not work: its changes are unsaved again.
@@ -2656,6 +2757,23 @@ mod editor_tests {
         };
         let mut o = Overlay::with_config(req, &config, fonts);
         o.set_sel(PxRect::new(0, 0, 200, 150));
+        o
+    }
+
+    /// The editor on `picture`, unscaled with its top-left at the canvas's.
+    pub(super) fn editor(picture: Rgba) -> Overlay {
+        let mut o = overlay(white());
+        let (w, h) = (picture.width, picture.height);
+        o.kind = Kind::Annotate;
+        o.annotate_meta = Some(("region", None, SourceInfo::default()));
+        o.doc = Doc::new(w, h);
+        o.monitors = vec![(PxRect::new(0, 0, 4 * w as i32, 4 * h as i32), 1.0)];
+        o.bounds = PxRect::new(0, 0, 4 * w as i32, 4 * h as i32);
+        o.layout_annotate(&picture);
+        let picture = Arc::new(picture);
+        o.orig = Some(picture.clone());
+        o.opened = Some(picture.clone());
+        o.base = Some(picture);
         o
     }
 

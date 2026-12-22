@@ -10,6 +10,7 @@
 // Signatures are spelled out on purpose: they are the contract.
 #![allow(clippy::type_complexity)]
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -59,8 +60,7 @@ fn gif_options() -> GifOptions {
     GifOptions {
         fps: 10,
         max_width: 0,
-        start: Duration::ZERO,
-        end: None,
+        keep: Vec::new(),
         quality: 80,
         loop_forever: true,
     }
@@ -98,7 +98,7 @@ mod shape {
         let _: fn(&Path) -> anyhow::Result<MediaInfo> = probe;
         let _: fn(&Path, usize, u32) -> anyhow::Result<Vec<Rgba>> = thumbnails;
         let _: fn(&Path, Duration, u32) -> anyhow::Result<Rgba> = frame_at;
-        let _: fn(&Path, &Path, Duration, Duration, &dyn Fn(f32)) -> anyhow::Result<()> = trim;
+        let _: fn(&Path, &Path, &[Range<Duration>], &dyn Fn(f32)) -> anyhow::Result<()> = trim;
         let _: fn(&Path, &Path, &GifOptions, &dyn Fn(f32)) -> anyhow::Result<()> = to_gif;
         let _: fn(
             &Path,
@@ -133,8 +133,7 @@ mod everywhere {
             trim(
                 &input,
                 &out,
-                Duration::ZERO,
-                Duration::from_secs(1),
+                &[Duration::ZERO..Duration::from_secs(1)],
                 &no_progress
             )
             .is_err()
@@ -143,8 +142,7 @@ mod everywhere {
             trim(
                 &input,
                 &out,
-                Duration::from_secs(1),
-                Duration::ZERO,
+                &[Duration::from_secs(1)..Duration::ZERO],
                 &no_progress
             )
             .is_err()
@@ -208,8 +206,7 @@ mod stand_ins {
         let t = trim(
             input,
             &out,
-            Duration::ZERO,
-            Duration::from_secs(1),
+            &[Duration::ZERO..Duration::from_secs(1)],
             &no_progress,
         );
         assert_unsupported("trim", t);

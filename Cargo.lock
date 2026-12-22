@@ -3846,6 +3846,7 @@ dependencies = [
  "stinkshot-record",
  "stinkshot-stitch",
  "tray-icon",
+ "unicode-segmentation",
  "ureq",
  "windows",
 ]

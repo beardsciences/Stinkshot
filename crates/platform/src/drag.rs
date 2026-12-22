@@ -599,9 +599,6 @@ mod tests {
     #[test]
     #[ignore = "drops two files: needs a desktop of its own"]
     fn a_real_drop() {
-        use windows::Win32::System::StationsAndDesktops::{
-            GetThreadDesktop, GetUserObjectInformationW, UOI_NAME,
-        };
         use windows::Win32::System::Threading::GetCurrentThreadId;
         use windows::Win32::UI::WindowsAndMessaging::{
             DispatchMessageW, GUITHREADINFO, GetGUIThreadInfo, MSG, PM_REMOVE, PeekMessageW,
@@ -619,19 +616,10 @@ mod tests {
             // SAFETY: names this thread's desktop, then runs a drag and a message loop for a
             // window made here.
             unsafe {
-                let mut name = [0u16; 64];
-                let desk = GetThreadDesktop(GetCurrentThreadId()).unwrap();
-                GetUserObjectInformationW(
-                    windows::Win32::Foundation::HANDLE(desk.0),
-                    UOI_NAME,
-                    Some(name.as_mut_ptr().cast()),
-                    std::mem::size_of_val(&name) as u32,
-                    None,
-                )
-                .unwrap();
-                let end = name.iter().position(|c| *c == 0).unwrap();
-                let name = String::from_utf16_lossy(&name[..end]);
-                assert_eq!(name, "stinkshot-test", "not on the desktop people use");
+                assert!(
+                    crate::util::on_test_desktop(),
+                    "not on the desktop people use"
+                );
 
                 let hwnd = CreateWindowExW(
                     WINDOW_EX_STYLE(0),

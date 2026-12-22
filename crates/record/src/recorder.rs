@@ -32,7 +32,17 @@ pub const SUPPORTED: bool = true;
 const MAX_AUDIO_LEAD_FRAMES: usize = (OUT_RATE as usize) / 10;
 /// What the video thread reports once capture and encoder are up: the shared encoder, its
 /// display name, the capture backend name and the frame rate in use (or an error message).
-type InitResult = Result<(Arc<Mutex<Encoder>>, String, &'static str, u32), String>;
+type InitResult = Result<Opened, String>;
+
+/// What the video thread opened.
+struct Opened {
+    enc: Arc<Mutex<Encoder>>,
+    encoder_name: String,
+    backend: &'static str,
+    /// Of the video. Smaller than the region when that is too large for every encoder.
+    size: (u32, u32),
+    fps: u32,
+}
 
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a recording waits for its display to come back after a display change.
@@ -308,13 +318,18 @@ impl Recorder {
             return Err(e);
         }
 
-        let (enc, encoder_name, capture_backend, fps) =
-            match init_rx.recv_timeout(Duration::from_secs(30)) {
-                Ok(Ok(v)) => v,
-                // The guard stops and joins every worker and removes the temp file.
-                Ok(Err(e)) => return Err(anyhow!(e)),
-                Err(_) => bail!("recording initialisation timed out"),
-            };
+        let Opened {
+            enc,
+            encoder_name,
+            backend: capture_backend,
+            size: (width, height),
+            fps,
+        } = match init_rx.recv_timeout(Duration::from_secs(30)) {
+            Ok(Ok(v)) => v,
+            // The guard stops and joins every worker and removes the temp file.
+            Ok(Err(e)) => return Err(anyhow!(e)),
+            Err(_) => bail!("recording initialisation timed out"),
+        };
 
         let mic_open = mic_q.is_some();
         let mixer = if want_audio {
@@ -674,7 +689,7 @@ fn video_thread(
             fps,
             bitrate_kbps: opts.bitrate_kbps,
         };
-        let enc = Encoder::create(&temp, &vp, want_audio)?;
+        let enc = Encoder::create_fitting(&temp, &vp, want_audio)?;
         let fps = enc.fps;
         let cap = match Capturer::new(region, opts.include_cursor, fps) {
             Ok(c) => c,
@@ -694,13 +709,19 @@ fn video_thread(
         }
     };
     log::info!("capture backend: {}", cap.backend_name);
-    let name = enc
+    let (encoder_name, size) = enc
         .lock()
-        .map(|e| e.encoder_name.clone())
+        .map(|e| (e.encoder_name.clone(), e.size))
         .unwrap_or_default();
     // The recording clock starts with `Recorder::begin`.
     if init_tx
-        .send(Ok((enc.clone(), name, cap.backend_name, fps)))
+        .send(Ok(Opened {
+            enc: enc.clone(),
+            encoder_name,
+            backend: cap.backend_name,
+            size,
+            fps,
+        }))
         .is_err()
     {
         // `Recorder::start` gave up (timed out) while we were still initialising: nobody
@@ -721,6 +742,7 @@ fn video_thread(
         &shared,
         &opts,
         region,
+        size,
         fps,
         &mut cap,
         &enc,
@@ -789,6 +811,7 @@ fn video_loop(
     shared: &Arc<Shared>,
     opts: &RecordOptions,
     region: stinkshot_core::PxRect,
+    video: (u32, u32),
     fps: u32,
     cap: &mut Capturer,
     enc: &Arc<Mutex<Encoder>>,
@@ -802,7 +825,7 @@ fn video_loop(
     if fonts.is_none() {
         log::warn!("no UI font found; key chips will not be drawn");
     }
-    let mut composer = Composer::new(w, h)?;
+    let mut composer = Composer::new(w, h, (video.0 as usize, video.1 as usize))?;
     let mut areas: Vec<Area> = Vec::new();
     // A frame was written (so `repeat_video` has something to repeat).
     let mut have_picture = false;
