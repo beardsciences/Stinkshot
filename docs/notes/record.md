@@ -39,9 +39,13 @@ Modules (all private except the re-exports in `lib.rs`):
   the last picture when WGC delivers nothing. Audio is produced by a mixer thread pulling from
   per-source queues at the same recording clock (silence fills gaps, so a quiet loopback device
   that delivers no packets stays in sync). A source that runs ahead by > 100 ms is trimmed.
-  `SourceQueue` keeps 7.5 ms at its emptiest moment (Dec 21 2026): blocks up to 10 % short are
+  `SourceQueue` keeps 15 ms at its emptiest moment (Dec 21 2026): blocks up to 10 % short are
   stretched, and a clock difference is evened out at 0.5 % at most. Before that the queue
   could run dry at every hand-over and put in small gaps (about 35 a minute, simulated).
+  The 15 ms also balance the picture, which arrives later than the sound (composed, then
+  copied). Measured with `av_harness` at 97-100 % CPU: 7.5 ms kept, sound 15 to 20 ms early;
+  25 ms kept, within -2..+10 ms. On the quiet PC of Nov 7 it was 6.5 ms early with nothing
+  kept, so 25 would make it 18 ms late there. Not measured again on a quiet PC yet.
 - **Audio device changes** (Dec 21 2026): a WASAPI stream stays on its device, and goes on
   silently when Windows switches to another. The capture threads and the player look once a
   second whether the default device changed and then open the new one; a microphone chosen by
@@ -363,7 +367,9 @@ in such files; not corrected. To reproduce on a PC with a GPU, run the tests wit
 - `primary_monitor_rect() -> Option<PxRect>` free function (used by tests / tools).
 - `decode_all(path, on_video, on_audio)`, `DecodedFrame`, `AudioSink` (doc hidden): decode a
   whole file for measurement tools.
-- Examples: `av_window`, `av_harness` (A/V sync shakedown; `FPS=` sets the rate), `swatch_window` (HDR check),
+- Examples: `av_window`, `av_harness` (A/V sync shakedown; `FPS=` sets the rate, `BEEP_AMP=0.001`
+  makes it inaudible, `KEEP=1` keeps the files; the app test `trim_plays_a_real_recording` runs
+  the Trim window on the one named by `STINKSHOT_CLIP`), `swatch_window` (HDR check),
   `rec_probe` (logged short recording; `MIC=1`, `CAM=1`), `dup_probe` (duplication errors per
   DPI context and frame delivery), `display_state`, `wake_display` (guarded: only when its own
   window is foreground under the pointer).

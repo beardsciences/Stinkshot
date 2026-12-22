@@ -209,11 +209,13 @@ pub fn to_pcm16(samples: &[f32], out: &mut Vec<u8>) {
 
 /// Largest correction of the speed (0.5 %, well under what is audible).
 const MAX_STRETCH: f64 = 0.005;
-/// What a queue should still hold at its emptiest (7.5 ms), and how far off that is fine.
-const CUSHION_FRAMES: usize = (OUT_RATE as usize) * 3 / 400;
-const CUSHION_SLACK: usize = CUSHION_FRAMES / 3;
-/// Sound starts with twice that queued: how the packets arrive is not known yet.
-const START_FRAMES: usize = 2 * CUSHION_FRAMES;
+/// What a queue should still hold at its emptiest (15 ms), and how far off that is fine. The
+/// picture is composed and copied before the recorder has it: 6 ms later than the sound on a
+/// quiet PC, 25 ms on a busy one. Holding the sound back by 15 keeps the two within 10 ms.
+const CUSHION_FRAMES: usize = (OUT_RATE as usize) * 3 / 200;
+const CUSHION_SLACK: usize = (OUT_RATE as usize) / 400;
+/// Sound starts with a packet (10 ms) more than that queued: the next one may be on its way.
+const START_FRAMES: usize = CUSHION_FRAMES + (OUT_RATE as usize) / 100;
 /// The emptiest moment is looked for over this much output (1 s).
 const WINDOW_FRAMES: usize = OUT_RATE as usize;
 
@@ -222,9 +224,9 @@ const WINDOW_FRAMES: usize = OUT_RATE as usize;
 /// A device hands over 10 ms packets, and both the thread that collects them and the one
 /// that pulls run a few ms late at random, so the queue's level swings by 20 ms while
 /// everything is in order. What counts is its emptiest moment: at zero there is a gap in
-/// the sound, well above zero the sound is later than it needs to be. The queue plays a
-/// touch slower or faster to keep that moment near `CUSHION_FRAMES`, which also takes up
-/// the difference between the device's clock and ours.
+/// the sound, and every millisecond above zero makes the sound that much later. The queue
+/// plays a touch slower or faster to keep that moment near `CUSHION_FRAMES`, which also takes
+/// up the difference between the device's clock and ours.
 #[derive(Default)]
 pub struct SourceQueue {
     q: std::collections::VecDeque<f32>,
@@ -497,12 +499,12 @@ mod tests {
         assert_eq!(out, vec![1.0, 1.0, 2.0, 2.0, 0.0, 0.0]);
         assert_eq!(q.len_frames(), 0);
         // Lead trimming keeps the newest frames.
-        q.push(&(0..2000).map(|i| i as f32).collect::<Vec<_>>()); // 1000 frames
+        q.push(&(0..6000).map(|i| i as f32).collect::<Vec<_>>()); // 3000 frames
         q.pull(1, 4, &mut out);
         assert_eq!(out, vec![0.0, 1.0]);
         assert_eq!(q.len_frames(), 4);
         q.pull(1, 4, &mut out);
-        assert_eq!(out, vec![1992.0, 1993.0]);
+        assert_eq!(out, vec![5992.0, 5993.0]);
     }
 
     #[test]
@@ -512,7 +514,7 @@ mod tests {
         q.push(&[0.5; 960]);
         q.pull(960, 4800, &mut out);
         assert!(out.iter().all(|s| *s == 0.0));
-        q.push(&[0.5; 1920]);
+        q.push(&[0.5; 2 * START_FRAMES]);
         q.pull(960, 4800, &mut out);
         // Silence, then sound to the end of the block and more of it queued.
         let first = out.iter().position(|s| *s != 0.0).unwrap();
@@ -528,7 +530,7 @@ mod tests {
         q.pull(1000, 4800, &mut out);
         assert_eq!(q.len_frames(), START_FRAMES);
         // 1 % short of a block: stretched, not padded.
-        q.push(&vec![0.5f32; (950 - START_FRAMES) * 2]);
+        q.pull(START_FRAMES - 950, 4800, &mut out);
         q.pull(960, 4800, &mut out);
         assert_eq!(out.len(), 960 * 2);
         assert!(out.iter().all(|s| (*s - 0.5).abs() < 1e-6));
@@ -615,7 +617,7 @@ mod tests {
             let (gaps, used_up, level) = simulate(120, ppm);
             println!("{ppm} ppm: {gaps} gaps, {used_up} frames used up, {level:.1} ms queued");
             assert_eq!(gaps, 0, "{ppm} ppm");
-            assert!(level < 25.0, "{level:.1} ms behind");
+            assert!((15.0..30.0).contains(&level), "{level:.1} ms behind");
             assert!(used_up < 2 * 48_000 / 10, "{used_up}");
         }
     }
