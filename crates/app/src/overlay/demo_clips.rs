@@ -1918,6 +1918,12 @@ fn demo_clips() {
                 &steps,
                 |ctx, sh| {
                     let _ = surface.show(ctx, sh);
+                    // The About page's logo is drawn on a thread, in real time: hold the
+                    // clip's clock (90 frames, so up to 45 s) until it is there.
+                    let logo = crate::logo_anim::stats(ctx);
+                    if logo.is_some_and(|s| s.all_full.is_none()) {
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
                 },
             );
         };
