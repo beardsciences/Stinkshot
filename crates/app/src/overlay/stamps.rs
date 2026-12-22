@@ -158,11 +158,14 @@ impl Stamps {
         }
     }
 
-    /// The stamp `text`, waited for a moment when it was picked just now.
+    /// The stamp `text`, waited for when it was picked just now. That is an instant, except for
+    /// the first one on a busy PC.
     fn get(&mut self, ctx: &Context, text: &str) -> Option<&InHand> {
         self.take_in_hand(text);
+        let until = Instant::now() + Duration::from_secs(2);
         while self.in_hand.as_ref().is_none_or(|h| h.text != text) {
-            let d = self.done.recv_timeout(Duration::from_millis(400)).ok()?;
+            let left = until.saturating_duration_since(Instant::now());
+            let d = self.done.recv_timeout(left).ok()?;
             let failed = d.img.is_none() && d.size == DRAWN_PX && d.text == text;
             self.arrived(ctx, d);
             if failed {
@@ -269,7 +272,9 @@ impl Overlay {
             return;
         }
         let s = self.stamps.get_or_insert_with(|| {
-            let s = Stamps::start(ctx);
+            let mut s = Stamps::start(ctx);
+            // The one in hand first: a click can need it before the popup's are drawn.
+            s.take_in_hand(&self.stamp);
             for text in GRID {
                 let _ = s.ask.send((text.to_string(), SHOWN_PX));
             }

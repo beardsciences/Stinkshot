@@ -15,6 +15,8 @@ use crate::theme::Palette;
 const PREVIEW_W: u32 = 296;
 const PREVIEW_H: u32 = 170;
 const PANEL_W: f32 = 320.0;
+/// Side of a background swatch.
+const SWATCH: f32 = 26.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum BeautifyAction {
@@ -220,7 +222,7 @@ pub fn panel_height(ctx: &Context) -> f32 {
 
 fn swatch(ui: &mut egui::Ui, a: [u8; 4], b: [u8; 4], selected: bool, tip: &str) -> bool {
     let (dark, accent) = theme::current(ui.ctx());
-    let (r, resp) = theme::widgets::swatch_button(ui, Vec2::splat(26.0), tip, Some(selected));
+    let (r, resp) = theme::widgets::swatch_button(ui, Vec2::splat(SWATCH), tip, Some(selected));
     let inner = r.shrink(3.0);
     if a == b {
         ui.painter().rect_filled(inner, 5.0, paint::color32(a));
@@ -370,7 +372,12 @@ pub fn panel(
                                         }
                                     });
                                 }
-                                BackgroundKind::Blurred => {}
+                                // Keeps the swatches' room, so the controls stay under the
+                                // pointer whatever is picked.
+                                BackgroundKind::Blurred => {
+                                    let h = ui.spacing().interact_size.y.max(SWATCH);
+                                    ui.allocate_space(Vec2::new(1.0, h));
+                                }
                             }
 
                             // A grid so both sliders and their value boxes line up whatever the
@@ -511,10 +518,12 @@ mod tests {
             }
             panel_height(&ctx)
         };
-        // Without a row of swatches first: the area must grow again for one.
-        let short = height(1000.0, BackgroundKind::Blurred);
         let full = height(1000.0, BackgroundKind::Gradient);
-        assert!(short > 450.0 && full > short + 20.0, "{short} {full}");
+        assert!(full > 450.0, "{full}");
+        // The controls do not move when another background is picked.
+        assert_eq!(height(1000.0, BackgroundKind::Solid), full);
+        assert_eq!(height(1000.0, BackgroundKind::Blurred), full);
+        // After a short screen it has to grow again.
         assert!(height(360.0, BackgroundKind::Gradient) <= 360.0);
         assert_eq!(height(1000.0, BackgroundKind::Gradient), full);
     }

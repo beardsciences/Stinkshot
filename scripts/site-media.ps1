@@ -233,7 +233,7 @@ try {
             magnify  = "crop=960:600:870:280,scale=800:-2:$lanczos"
             measure  = "crop=960:600:880:260,scale=800:-2:$lanczos"
             picker   = "crop=1200:750:720:330,scale=800:-2:$lanczos"
-            beautify = "crop=1200:750:720:40,scale=800:-2:$lanczos"
+            beautify = "crop=1320:825:600:48,scale=800:-2:$lanczos"
             multi    = "crop=1200:750:600:240,scale=800:-2:$lanczos"
             record   = "crop=1440:900:430:150,scale=800:-2:$lanczos"
         }

@@ -1192,7 +1192,7 @@ fn demo_clips() {
             key(Key::Escape),
             Step::Wait(0.2),
             key(Key::Escape),
-            Step::Move(1300.0, 980.0, 0.5),
+            Step::Move(1500.0, 1060.0, 0.5),
             Step::Wait(1.0),
         ];
         run_clip(
@@ -1368,7 +1368,7 @@ fn demo_clips() {
             Step::Drag(1720.0, 600.0, 0.5),
             Step::Wait(0.3),
             key(Key::Escape),
-            Step::Move(1300.0, 980.0, 0.5),
+            Step::Move(1500.0, 1060.0, 0.5),
             Step::Wait(0.8),
         ];
         region_clip(&mut rig, "steps", dash, &steps, &none);
@@ -1421,18 +1421,19 @@ fn demo_clips() {
     }
 
     if want("beautify") {
-        // Beautify panel on the code window: turn it on, try backgrounds and an aspect.
+        // Beautify panel on the code window (opening it turns it on): try backgrounds and an
+        // aspect.
         let code = [(70.0, 60.0), (1110.0, 710.0)];
         let p = |k: &str, x: f32, y: f32| {
             let (x, y) = pt(k, x, y);
             [Step::Move(x, y, 0.4), Step::Down, Step::Up, Step::Wait(0.6)]
         };
         let mut steps = vec![Step::Wait(0.3), key(Key::F), Step::Wait(0.6)];
-        steps.extend(p("b-on", 1766.0, 96.0));
-        steps.extend(p("b-swatch2", 1384.0, 512.0));
-        steps.extend(p("b-blurred", 1544.0, 455.0));
-        steps.extend(p("b-169", 1417.0, 780.0));
-        steps.extend(p("b-gradient", 1366.0, 455.0));
+        steps.extend(p("b-swatch2", 1447.0, 565.0));
+        steps.extend(p("b-swatch3", 1495.0, 565.0));
+        steps.extend(p("b-blurred", 1607.0, 507.0));
+        steps.extend(p("b-169", 1479.0, 834.0));
+        steps.extend(p("b-gradient", 1427.0, 507.0));
         steps.push(Step::Wait(0.6));
         region_clip(&mut rig, "beautify", code, &steps, &none);
     }

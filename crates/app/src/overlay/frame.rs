@@ -1484,51 +1484,23 @@ impl Overlay {
                 Vec2::new(mon.w as f32 * k, mon.h as f32 * k),
             );
 
-            // Find Sensitive Info panel: under the action bar, right edges aligned (above
-            // it when there is no room below), kept on the bar's monitor.
+            // The Find Sensitive Info, Codes and Text and Beautify panels take the same spot.
+            let place = |h: f32, w: f32| {
+                let sel = Rect::from_min_size(
+                    Pos2::new(sel_s.x as f32 * k, sel_s.y as f32 * k),
+                    Vec2::new(sel_s.w as f32 * k, sel_s.h as f32 * k),
+                );
+                panels::spot(screen, sel, lay.rect, act_rect, Vec2::new(w, h))
+            };
             if let Some(view) = self.smart_view() {
                 if matches!(view, smart_redact::PanelView::Empty) {
                     ctx.request_repaint_after(Duration::from_millis(250));
                 }
-                let h = smart_redact::panel_height(&view);
-                let w = 330.0;
-                let x = act_rect
-                    .right()
-                    .clamp(screen.left() + w + 8.0, screen.right() - 8.0);
-                let (y, pivot) = if act_rect.bottom() + 8.0 + h <= screen.bottom() {
-                    (act_rect.bottom() + 8.0, egui::Align2::RIGHT_TOP)
-                } else {
-                    (act_rect.top() - 8.0, egui::Align2::RIGHT_BOTTOM)
-                };
+                let (pos, pivot) = place(smart_redact::panel_height(&view), 330.0);
                 let mut smart_actions = Vec::new();
-                smart_redact::panel(
-                    ctx,
-                    Pos2::new(x, y),
-                    pivot,
-                    &view,
-                    pal,
-                    accent,
-                    &mut smart_actions,
-                );
+                smart_redact::panel(ctx, pos, pivot, &view, pal, accent, &mut smart_actions);
                 actions.extend(smart_actions.into_iter().map(UiAction::Smart));
             }
-            // Codes and Text / Beautify panels take the same spot.
-            let place = |h: f32, w: f32| {
-                let x = act_rect
-                    .right()
-                    .clamp(screen.left() + w + 8.0, screen.right() - 8.0);
-                if act_rect.bottom() + 8.0 + h <= screen.bottom() {
-                    (
-                        Pos2::new(x, act_rect.bottom() + 8.0),
-                        egui::Align2::RIGHT_TOP,
-                    )
-                } else {
-                    (
-                        Pos2::new(x, act_rect.top() - 8.0),
-                        egui::Align2::RIGHT_BOTTOM,
-                    )
-                }
-            };
             if let Some(view) = self.scan_view(shared.ocr.is_some()) {
                 let (pos, pivot) = place(scan::panel_height(&view), 350.0);
                 let mut scan_actions = Vec::new();

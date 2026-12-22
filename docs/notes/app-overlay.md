@@ -592,6 +592,12 @@ allocation is checked first, so a tall scrolling capture can no longer abort the
 saved when the panel closes, on finish and on cancel (not per slider frame). The frame
 button is highlighted while Beautify is on, tooltip "Beautify (F) · On".
 
+Where it opens (`panels::spot`, shared with Codes and Text and Find Sensitive Info, Dec 22
+2026): under the action bar with right edges aligned, else beside the selection, else beside
+the selection and both bars, and only when none of those is free over what is behind it. The
+two-row toolbar of 0.1.9 had put the Beautify panel on top of the capture it frames. The panel
+keeps its height when the background has no swatches, so no control moves under the pointer.
+
 `beautify::apply` cost (dev profile, core at opt-level 2): 1920x1080 solid 27 ms, gradient
 26 ms, blurred 82 ms; 3840x2160 63 / 73 / 262 ms (first version 210-1012 ms; now LUT
 gradient, fixed-point bilinear, shadow only within reach and not under the opaque capture,
