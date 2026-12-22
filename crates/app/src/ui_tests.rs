@@ -1344,14 +1344,50 @@ fn settings_search_finds_the_log() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The Trim window on a recording (its sound is silence): Space plays the kept part over and
-/// over, M mutes it, and once Enter saves, nothing in the window has the file open.
+/// The Trim window on a recording whose sound is silence.
 #[cfg(windows)]
 #[test]
 fn trim_plays_the_recording_and_lets_go_of_it() {
+    use stinkshot_record::testing::{Clip, Tone};
+
+    let dir = scratch("trim-play");
+    let path = dir.join("take.mp4");
+    let clip = Clip {
+        width: 320,
+        height: 180,
+        fps: 30,
+        frames: 60,
+        sound: Some(Tone {
+            samples: 96_000,
+            loudness: 0,
+        }),
+    };
+    clip.write(&path, |i| [i as u8 * 4, 120, 60, 255].repeat(320 * 180))
+        .unwrap();
+    use_trim(&dir, &path);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The same on a copy of the recording named by `STINKSHOT_CLIP`, such as the one `av_harness`
+/// keeps. Its sound is played.
+#[cfg(windows)]
+#[test]
+#[ignore = "plays the recording named by STINKSHOT_CLIP"]
+fn trim_plays_a_real_recording() {
+    let clip = std::env::var("STINKSHOT_CLIP").expect("STINKSHOT_CLIP");
+    let dir = scratch("trim-real");
+    let path = dir.join("take.mp4");
+    std::fs::copy(clip, &path).unwrap();
+    use_trim(&dir, &path);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Space plays the kept part over and over, M mutes it, and once Enter saves, nothing in the
+/// window has the file open.
+#[cfg(windows)]
+fn use_trim(dir: &std::path::Path, path: &std::path::Path) {
     use egui::accesskit::Role;
     use std::time::Instant;
-    use stinkshot_record::testing::{Clip, Tone};
 
     /// Frames in real time until `done`: the player runs on its own clock.
     fn until(
@@ -1374,24 +1410,11 @@ fn trim_plays_the_recording_and_lets_go_of_it() {
         h.query_by_role_and_label(Role::Button, name).is_some()
     }
 
-    let dir = scratch("trim-play");
-    let path = dir.join("take.mp4");
-    let clip = Clip {
-        width: 320,
-        height: 180,
-        fps: 30,
-        frames: 60,
-        sound: Some(Tone {
-            samples: 96_000,
-            loudness: 0,
-        }),
-    };
-    clip.write(&path, |i| [i as u8 * 4, 120, 60, 255].repeat(320 * 180))
-        .unwrap();
-    let info = stinkshot_record::probe(&path).unwrap();
+    let info = stinkshot_record::probe(path).unwrap();
     assert!(info.has_audio);
-    let surface = crate::record_ui::TrimWindow::new(path.clone(), info);
-    let mut h = harness(shared(&dir), Box::new(surface), (560.0, 600.0));
+    let length = info.duration.as_secs_f64();
+    let surface = crate::record_ui::TrimWindow::new(path.to_path_buf(), info);
+    let mut h = harness(shared(dir), Box::new(surface), (560.0, 600.0));
     settle(&mut h);
     let mut missing = Vec::new();
     unnamed(&h, "Trim", &mut missing);
@@ -1409,7 +1432,7 @@ fn trim_plays_the_recording_and_lets_go_of_it() {
     h.key_press(egui::Key::O);
     until(&mut h, "O stops it", |h| has_button(h, "Play"));
     let end = playhead(&h);
-    assert!((0.4..1.9).contains(&end), "stopped at {end}");
+    assert!((0.4..length - 0.05).contains(&end), "stopped at {end}");
     h.key_press(egui::Key::Space);
     let (mut last, mut rounds) = (f64::MAX, 0);
     until(&mut h, "it goes around", |h| {
@@ -1439,8 +1462,7 @@ fn trim_plays_the_recording_and_lets_go_of_it() {
     // The shell moves the file; the window goes on drawing meanwhile.
     let saved = dir.join("saved.mp4");
     until(&mut h, "the file is free", |_| {
-        std::fs::rename(&path, &saved).is_ok()
+        std::fs::rename(path, &saved).is_ok()
     });
     drop(h);
-    let _ = std::fs::remove_dir_all(&dir);
 }

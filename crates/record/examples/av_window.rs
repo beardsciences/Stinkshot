@@ -12,6 +12,9 @@
 //! at which each beep's first sample played, for the harness to compare against the file.
 //!
 //! `av_window X Y W H SECONDS` (physical px; exits after SECONDS or when closed)
+//!
+//! `BEEP_AMP=0.001` makes the beep too faint to hear (default 0.03); the harness still finds it
+//! when nothing else plays.
 
 #[cfg(windows)]
 fn main() -> windows::core::Result<()> {
@@ -45,7 +48,7 @@ mod example {
     use windows::core::w;
 
     const BEEP_HZ: f32 = 1000.0;
-    /// Quiet: about -30 dBFS.
+    /// Quiet: about -30 dBFS. `BEEP_AMP` overrides it.
     const BEEP_AMP: f32 = 0.03;
     const BEEP_LEN_S: f64 = 0.1;
     const PERIOD_S: f64 = 2.0;
@@ -100,6 +103,10 @@ mod example {
             let aclock: IAudioClock = client.GetService()?;
             let freq = aclock.GetFrequency()?;
             clock.rate.store(rate as u64, Ordering::Relaxed);
+            let amp = std::env::var("BEEP_AMP")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .map_or(BEEP_AMP, |v| v.clamp(0.0, BEEP_AMP));
             let mut written: u64 = 0;
             let mut started = false;
             let beep_frames = (BEEP_LEN_S * rate as f64) as u64;
@@ -114,7 +121,7 @@ mod example {
                         let t = s as f64 / rate as f64;
                         let v = if beeping(t) {
                             let since = t - FIRST_S - ((t - FIRST_S) / PERIOD_S).floor() * PERIOD_S;
-                            BEEP_AMP * (std::f64::consts::TAU * BEEP_HZ as f64 * since).sin() as f32
+                            amp * (std::f64::consts::TAU * BEEP_HZ as f64 * since).sin() as f32
                         } else {
                             0.0
                         };

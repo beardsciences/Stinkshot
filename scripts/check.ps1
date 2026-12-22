@@ -53,7 +53,12 @@ try {
         }
     }
     if ($Desktop) {
-        Check 'desktop tests' { cargo test --workspace --locked -- --ignored --test-threads=1 --skip demo_clips }
+        # Left out: tests that need something of their own (a file, a server, a desktop).
+        $skip = 'demo_clips', 'release_dir_verifies', 'local_download_checks', 'keep_a_clip',
+            'a_real_recording', 'a_real_drop' | ForEach-Object { '--skip', $_ }
+        Check 'desktop tests' {
+            cargo test --workspace --locked --no-fail-fast -- --ignored --test-threads=1 @skip
+        }
     }
 } finally {
     $env:STINKSHOT_PROFILE = $savedProfile
