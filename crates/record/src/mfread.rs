@@ -19,6 +19,10 @@ const AUDIO: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
 const ALL: u32 = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
 const MEDIASOURCE: u32 = MF_SOURCE_READER_MEDIASOURCE.0 as u32;
 
+/// Hand out what was asked for already and ask the file for nothing more.
+const DRAIN: u32 = MF_SOURCE_READER_CONTROLF_DRAIN.0 as u32;
+
+const FLAG_ERROR: u32 = MF_SOURCE_READERF_ERROR.0 as u32;
 const FLAG_EOS: u32 = MF_SOURCE_READERF_ENDOFSTREAM.0 as u32;
 const FLAG_TYPE_CHANGED: u32 = MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32;
 
@@ -241,6 +245,10 @@ pub struct Reader {
     /// cropped back to it.
     dec_w: u32,
     dec_h: u32,
+    /// The streams that are read.
+    streams: Vec<u32>,
+    /// Something was read since the file was opened or the last seek.
+    asked: bool,
     _session: MfSession,
 }
 
@@ -294,8 +302,10 @@ impl Reader {
                 }
             }
 
+            let mut streams = Vec::new();
             reader.SetStreamSelection(ALL, false)?;
             if video.is_some() && has_video {
+                streams.push(VIDEO);
                 reader.SetStreamSelection(VIDEO, true)?;
                 let t = MFCreateMediaType()?;
                 t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
@@ -317,6 +327,7 @@ impl Reader {
                 }
             }
             if audio && has_audio {
+                streams.push(AUDIO);
                 reader.SetStreamSelection(AUDIO, true)?;
                 let t = MFCreateMediaType()?;
                 t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
@@ -342,12 +353,23 @@ impl Reader {
                 has_audio,
                 has_video,
                 yuv,
+                streams,
+                asked: false,
                 _session: session,
             })
         }
     }
 
-    pub fn seek(&self, hns: i64) -> Result<()> {
+    /// Go on from the key frame at or before `hns`.
+    pub fn seek(&mut self, hns: i64) -> Result<()> {
+        // First take in what is still on its way. When that is the end of the file, a seek can
+        // make the next read wait forever: about 1 in 200 from the last frames and 1 in 12 from
+        // the last sound. `Flush` does not help.
+        if std::mem::take(&mut self.asked) {
+            for stream in self.streams.clone() {
+                while let Ok(Some(_)) = self.next_sample(stream, DRAIN) {}
+            }
+        }
         unsafe {
             let v = PROPVARIANT::from(hns.max(0));
             self.reader
@@ -356,11 +378,12 @@ impl Reader {
         }
     }
 
-    /// Next decoded video sample (following decoded-size changes), or None at the end.
-    fn next_video_sample(&mut self) -> Result<Option<(i64, IMFSample)>> {
+    /// Next decoded sample of `stream` and its time (following decoded-size changes), or None
+    /// at the end; with `DRAIN` also when nothing more is on its way.
+    fn next_sample(&mut self, stream: u32, control: u32) -> Result<Option<(i64, IMFSample)>> {
         loop {
-            let (flags, ts, sample) = self.read(VIDEO)?;
-            if flags & FLAG_TYPE_CHANGED != 0 {
+            let (flags, ts, sample) = self.read(stream, control)?;
+            if stream == VIDEO && flags & FLAG_TYPE_CHANGED != 0 {
                 unsafe {
                     if let Ok(cur) = self.reader.GetCurrentMediaType(VIDEO) {
                         let (w, h) = unpack(cur.GetUINT64(&MF_MT_FRAME_SIZE).unwrap_or(0));
@@ -378,6 +401,7 @@ impl Reader {
             match sample {
                 Some(s) => return Ok(Some((ts, s))),
                 None if flags & FLAG_EOS != 0 => return Ok(None),
+                None if control == DRAIN && flags == 0 => return Ok(None),
                 None => continue,
             }
         }
@@ -392,7 +416,7 @@ impl Reader {
         if self.out != VideoOut::Nv12 {
             bail!("reader was not opened for NV12");
         }
-        let Some((ts, sample)) = self.next_video_sample()? else {
+        let Some((ts, sample)) = self.next_sample(VIDEO, 0)? else {
             return Ok(None);
         };
         let (dec_w, dec_h) = (self.dec_w as usize, self.dec_h as usize);
@@ -441,7 +465,7 @@ impl Reader {
         if self.out != VideoOut::Bgra {
             bail!("reader was opened for NV12");
         }
-        let Some((ts, sample)) = self.next_video_sample()? else {
+        let Some((ts, sample)) = self.next_sample(VIDEO, 0)? else {
             return Ok(None);
         };
         let dur = unsafe { sample.GetSampleDuration() }.unwrap_or(0);
@@ -462,35 +486,30 @@ impl Reader {
 
     /// Next decoded audio chunk, or None at the end of the stream.
     pub fn read_audio(&mut self) -> Result<Option<AudioChunk>> {
-        loop {
-            let (flags, ts, sample) = self.read(AUDIO)?;
-            let Some(sample) = sample else {
-                if flags & FLAG_EOS != 0 {
-                    return Ok(None);
-                }
-                continue;
-            };
-            unsafe {
-                let buf = sample.ConvertToContiguousBuffer().context("audio buffer")?;
-                let mut p: *mut u8 = std::ptr::null_mut();
-                let mut cur = 0u32;
-                buf.Lock(&mut p, None, Some(&mut cur))
-                    .context("audio lock")?;
-                let pcm = std::slice::from_raw_parts(p, cur as usize).to_vec();
-                buf.Unlock().ok();
-                let dur = sample
-                    .GetSampleDuration()
-                    .unwrap_or((pcm.len() as i64 / 4) * 10_000_000 / 48_000);
-                return Ok(Some(AudioChunk {
-                    pts_hns: ts,
-                    dur_hns: dur,
-                    pcm,
-                }));
-            }
+        let Some((ts, sample)) = self.next_sample(AUDIO, 0)? else {
+            return Ok(None);
+        };
+        unsafe {
+            let buf = sample.ConvertToContiguousBuffer().context("audio buffer")?;
+            let mut p: *mut u8 = std::ptr::null_mut();
+            let mut cur = 0u32;
+            buf.Lock(&mut p, None, Some(&mut cur))
+                .context("audio lock")?;
+            let pcm = std::slice::from_raw_parts(p, cur as usize).to_vec();
+            buf.Unlock().ok();
+            let dur = sample
+                .GetSampleDuration()
+                .unwrap_or((pcm.len() as i64 / 4) * 10_000_000 / 48_000);
+            Ok(Some(AudioChunk {
+                pts_hns: ts,
+                dur_hns: dur,
+                pcm,
+            }))
         }
     }
 
-    fn read(&self, stream: u32) -> Result<(u32, i64, Option<IMFSample>)> {
+    fn read(&mut self, stream: u32, control: u32) -> Result<(u32, i64, Option<IMFSample>)> {
+        self.asked |= control != DRAIN;
         let mut flags = 0u32;
         let mut ts = 0i64;
         let mut sample: Option<IMFSample> = None;
@@ -498,7 +517,7 @@ impl Reader {
             self.reader
                 .ReadSample(
                     stream,
-                    0,
+                    control,
                     None,
                     Some(&mut flags),
                     Some(&mut ts),
@@ -506,13 +525,62 @@ impl Reader {
                 )
                 .map_err(|e| anyhow!("ReadSample failed: {e}"))?;
         }
+        if flags & FLAG_ERROR != 0 {
+            bail!("ReadSample failed");
+        }
         Ok((flags, ts, sample))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::rows_fit;
+    use super::*;
+    use crate::mf::ComGuard;
+    use crate::testing::{Clip, Tone};
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    /// A seek that overtook the end of the file made the next read wait forever now and then.
+    /// It is most likely from the last sound but one, and shows in this many rounds.
+    #[test]
+    fn a_seek_from_the_end_always_goes_on() {
+        const ROUNDS: usize = 60;
+        let path = std::env::temp_dir().join(format!("ss-seek-{}.mp4", std::process::id()));
+        let clip = Clip {
+            width: 160,
+            height: 96,
+            fps: 30,
+            frames: 8,
+            sound: Some(Tone {
+                samples: 9_600,
+                loudness: 0,
+            }),
+        };
+        clip.write(&path, |_| vec![90; 160 * 96 * 4]).unwrap();
+        let (tx, rx) = channel();
+        let file = path.clone();
+        // On a thread of its own: a read that hangs cannot be called off.
+        std::thread::spawn(move || {
+            let _com = ComGuard::new();
+            let mut rd = Reader::open(&file, false, true).unwrap();
+            rd.seek(0).unwrap();
+            let mut all = 0;
+            while rd.read_audio().unwrap().is_some() {
+                all += 1;
+            }
+            for round in 0..ROUNDS {
+                rd.seek(0).unwrap();
+                for _ in 1..all {
+                    assert!(rd.read_audio().unwrap().is_some());
+                }
+                tx.send(round).unwrap();
+            }
+        });
+        for round in 0..ROUNDS {
+            assert_eq!(rx.recv_timeout(Duration::from_secs(20)), Ok(round));
+        }
+        std::fs::remove_file(&path).ok();
+    }
 
     #[test]
     fn rows_must_lie_inside_the_buffer() {

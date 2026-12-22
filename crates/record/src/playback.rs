@@ -467,11 +467,12 @@ impl Player {
             ahead: self.playing,
         });
         self.move_sound(hns);
-        // Unblock the decoder if it is waiting on a full queue; keep what is not a frame.
-        while let Ok(m) = self.vrx.try_recv() {
-            if matches!(m, VMsg::Info(_) | VMsg::Error(_)) {
-                self.take(m);
-            }
+        // Unblock the decoder if it is waiting on a full queue: `take` passes over what is left
+        // of the last seek. The answer to this one may be in already, and it stays.
+        while self.next.is_none()
+            && let Ok(m) = self.vrx.try_recv()
+        {
+            self.take(m);
         }
     }
 
@@ -1303,26 +1304,37 @@ mod tests {
         got
     }
 
+    /// Whether every frame is on time depends on what else the PC does: three tries.
+    pub(super) fn smoothly(mut play: impl FnMut() -> Result<(), String>) {
+        let failed: Vec<String> = (0..3).map_while(|_| play().err()).collect();
+        assert!(failed.len() < 3, "{failed:#?}");
+    }
+
     #[test]
     fn a_gif_plays_in_order_and_loops() {
         let dir = std::env::temp_dir().join(format!("ss-play-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("loop.gif");
         gif(&p, 4);
-        let mut pl = Player::open(&p, opts(), || {});
-        // Wait until it has gone round once (4 frames of 100 ms) and come back.
-        let frames = wait_for(&mut pl, |pl| pl.clock.now() > 5_500_000);
-        let info = pl.info().unwrap().clone();
-        assert!(info.is_gif);
-        assert_eq!((info.width, info.height), (2, 1));
-        assert_eq!(info.duration, Duration::from_millis(400));
-        let greys: Vec<u8> = frames.iter().map(|f| f.rgba[0]).collect();
-        // Frames come in order and wrap around; none of them is late enough to skip all.
-        assert!(greys.len() >= 5, "{greys:?}");
-        assert_eq!(&greys[..4], &[0, 30, 60, 90]);
-        assert_eq!(greys[4], 0);
-        assert!(frames.iter().all(|f| f.at < Duration::from_millis(400)));
-        assert!(!pl.ended());
+        smoothly(|| {
+            let mut pl = Player::open(&p, opts(), || {});
+            // Once around (4 frames of 100 ms) and into the second round.
+            let frames = wait_for(&mut pl, |pl| pl.clock.now() > 5_500_000);
+            let info = pl.info().unwrap();
+            assert!(info.is_gif && !pl.ended());
+            assert_eq!((info.width, info.height), (2, 1));
+            assert_eq!(info.duration, Duration::from_millis(400));
+            // Every picture is the one of its time, however many are passed over.
+            for f in &frames {
+                assert_eq!(u128::from(f.rgba[0]) / 30, f.at.as_millis() / 100);
+            }
+            let greys: Vec<u8> = frames.iter().map(|f| f.rgba[0]).collect();
+            if greys.starts_with(&[0, 30, 60, 90, 0]) {
+                Ok(())
+            } else {
+                Err(format!("{greys:?}"))
+            }
+        });
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1351,6 +1363,44 @@ mod tests {
         assert_eq!(got.last().unwrap().rgba[0], 60);
         assert_eq!(pl.position(), Duration::from_millis(250));
         assert!(!pl.playing());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The decoder can answer a seek before `seek` returns (a busy PC). Its first picture is
+    /// the one to show: losing it showed the next one, and losing both froze the player.
+    #[test]
+    fn an_answer_that_is_quicker_than_the_seek_counts() {
+        let dir = std::env::temp_dir().join(format!("ss-play-quick-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("quick.gif");
+        gif(&p, 5);
+        let paused = PlayOptions {
+            autoplay: false,
+            ..opts()
+        };
+        let mut pl = Player::open(&p, paused, || {});
+        wait_for(&mut pl, |pl| pl.shown.is_some());
+        // From here on the test is the decoder.
+        let (decoder, vrx) = sync_channel(AHEAD);
+        pl.vrx = vrx;
+        let frame = |epoch: u64, i: i64| VMsg::Frame {
+            epoch,
+            frame: Decoded {
+                pts: i * 1_000_000,
+                dur: 1_000_000,
+                width: 1,
+                height: 1,
+                rgba: vec![i as u8; 4],
+            },
+        };
+        let (old, new) = (pl.epoch, pl.epoch + 1);
+        for m in [frame(old, 1), frame(new, 2), frame(new, 3)] {
+            decoder.try_send(m).unwrap();
+        }
+        pl.seek(Duration::from_millis(250));
+        assert_eq!(pl.poll().map(|f| f.rgba[0]), Some(2));
+        assert!(pl.poll().is_none(), "paused: the next picture waits");
+        assert_eq!(pl.position(), Duration::from_millis(250));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1457,6 +1507,7 @@ mod tests {
 
 #[cfg(all(test, windows))]
 mod video_tests {
+    use super::tests::smoothly;
     use super::*;
     use crate::testing::{Clip, Tone};
 
@@ -1505,12 +1556,35 @@ mod video_tests {
             }
             assert!(
                 t0.elapsed() < Duration::from_secs(secs),
-                "timed out: {:?}",
-                p.error()
+                "timed out: {}",
+                state(p)
             );
             std::thread::sleep(Duration::from_millis(2));
         }
         got
+    }
+
+    /// Everything a player waits for, for the message when it waits too long.
+    fn state(p: &Player) -> String {
+        let shown = p.shown.as_ref().map(|s| (s.epoch, s.pts, s.dur));
+        let sound = p.sound.lock().unwrap();
+        format!(
+            "error {:?}, epoch {}, shown {shown:?}, next {:?}, all sent {}, {:?}, playing {}, \
+             clock {} running {}, sound epoch {} {:?} {:?} moving {} drained {}",
+            p.error,
+            p.epoch,
+            p.next.as_ref().map(|f| f.pts),
+            p.all_sent,
+            p.wait,
+            p.playing,
+            p.clock.now(),
+            p.clock.running(),
+            p.sound_epoch,
+            (sound.epoch, sound.stage),
+            sound.pos.map(|(at, when)| (at, when.elapsed())),
+            sound.moving,
+            sound.drained,
+        )
     }
 
     /// Frame `i`'s colour (RGB) in `rgba`'s first pixel.
@@ -1741,12 +1815,18 @@ mod video_tests {
             waiting <= 1,
             "{waiting} frames read ahead of a still picture"
         );
-        pl.seek(Duration::from_millis(300));
-        until(&mut pl, 15, |pl| matches!(pl.wait, Wait::Nothing));
-        pl.play();
-        let rest = until(&mut pl, 15, |pl| pl.ended());
-        assert!(rest.len() >= 15, "only {} frames were shown", rest.len());
-        assert_eq!(index(rest.last().unwrap()), 29);
+        smoothly(|| {
+            pl.seek(Duration::from_millis(300));
+            until(&mut pl, 15, |pl| matches!(pl.wait, Wait::Nothing));
+            pl.play();
+            let rest = until(&mut pl, 15, |pl| pl.ended());
+            assert_eq!(index(rest.last().unwrap()), 29);
+            if rest.len() >= 15 {
+                Ok(())
+            } else {
+                Err(format!("only {} frames were shown", rest.len()))
+            }
+        });
         std::fs::remove_dir_all(&d).ok();
     }
 
@@ -1773,8 +1853,6 @@ mod video_tests {
         std::fs::remove_dir_all(&d).ok();
     }
 
-    /// Previews, thumbnails and GIFs of a small recording have its colours (Windows' own
-    /// conversion takes small videos for BT.601).
     /// Write a clip for a look with other tools:
     /// `STINKSHOT_CLIP=<file.mp4> cargo test -p stinkshot-record --lib keep_a_clip -- --ignored`
     #[test]
@@ -1785,6 +1863,8 @@ mod video_tests {
         ));
     }
 
+    /// Previews, thumbnails and GIFs of a small recording have its colours (Windows' own
+    /// conversion takes small videos for BT.601).
     #[test]
     fn a_small_video_keeps_its_colours() {
         let d = dir("colours");
@@ -1824,36 +1904,41 @@ mod video_tests {
         let d = dir("preview");
         let p = d.join("a.mp4");
         clip(&p);
-        let mut pl = Player::open(
-            &p,
-            PlayOptions {
-                max_w: 80,
-                max_h: 80,
-                sound: false,
-                looping: true,
-                autoplay: true,
-                muted: false,
-            },
-            || {},
-        );
-        let got = until(&mut pl, 15, |pl| pl.clock.now() > 13_000_000);
-        let info = pl.info().unwrap();
-        assert_eq!((info.width, info.height), (W, H));
-        assert!(info.has_sound && !info.is_gif);
-        assert!(!pl.sound_live());
-        assert!(got.iter().all(|f| (f.width, f.height) == (80, 48)));
-        let idx: Vec<u32> = got.iter().map(index).collect();
-        // In order, wrapping back to the start after the last frame.
-        let wrap = idx.windows(2).position(|w| w[1] < w[0]).expect("no loop");
-        assert!(idx[..=wrap].windows(2).all(|w| w[1] > w[0]), "{idx:?}");
-        assert!(idx[wrap] >= 27 && idx[wrap + 1] <= 2, "{idx:?}");
-        assert!(got.len() >= 30, "{} frames", got.len());
-        // Colours survive the NV12 path: frame 0 is (0, 100, 200).
-        let f0 = &got[0].rgba;
-        assert!(
-            (f0[1] as i32 - 100).abs() <= 4 && (f0[2] as i32 - 200).abs() <= 4,
-            "{f0:?}"
-        );
+        let opts = PlayOptions {
+            max_w: 80,
+            max_h: 80,
+            sound: false,
+            looping: true,
+            autoplay: true,
+            muted: false,
+        };
+        smoothly(|| {
+            let mut pl = Player::open(&p, opts, || {});
+            // Once around (a second) and into the second round.
+            let got = until(&mut pl, 15, |pl| pl.clock.now() > 13_000_000);
+            let info = pl.info().unwrap();
+            assert_eq!((info.width, info.height), (W, H));
+            assert!(info.has_sound && !info.is_gif);
+            assert!(!pl.sound_live());
+            assert!(got.iter().all(|f| (f.width, f.height) == (80, 48)));
+            // Colours survive the NV12 path.
+            assert_eq!(index(&got[0]), 0);
+            assert_colour(&got[0].rgba, 0);
+            // Every picture is the one of its time, however many are passed over. A software
+            // encoder starts the picture a frame late, and again in the second round.
+            for f in &got {
+                let at = (f.at.as_secs_f64() * 30.0).round() as u32;
+                assert!((at + 30 - index(f)) % 30 <= 2, "{} at {at}", index(f));
+            }
+            // Back to the start after the last frame.
+            let idx: Vec<u32> = got.iter().map(index).collect();
+            let wrap = idx.windows(2).position(|w| w[1] < w[0]);
+            if got.len() >= 30 && wrap.is_some_and(|w| idx[w] >= 27 && idx[w + 1] <= 2) {
+                Ok(())
+            } else {
+                Err(format!("{idx:?}"))
+            }
+        });
         std::fs::remove_dir_all(&d).ok();
     }
 

@@ -49,7 +49,8 @@ write entries for people who use Stinkshot, not for people who read the diff.
   0.1.0 to 0.1.3 did not mark them as yours.
 - Recording: no more short gaps in the sound, the sound follows when you switch speakers, small
   videos keep their colors, and trimming no longer costs quality.
-- History player: dragging to the end no longer freezes it, and sound and picture stay together.
+- History player: jumping around a clip no longer freezes it or lands one frame too far, and sound
+  and picture stay together.
 - The first capture after an administrator prompt is quick again, and windows that are busy or
   that Windows scales are captured whole.
 - Editor: Magnifier Inset no longer stretches its picture, pasted pictures show up in magnifiers

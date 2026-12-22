@@ -58,7 +58,7 @@ impl Reader {
         match self._never {}
     }
 
-    pub fn seek(&self, _hns: i64) -> Result<()> {
+    pub fn seek(&mut self, _hns: i64) -> Result<()> {
         match self._never {}
     }
 

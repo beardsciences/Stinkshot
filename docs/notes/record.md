@@ -315,7 +315,15 @@ revisiting only if 4K at 120 FPS still drops frames.
   3 s behind (a window that was hidden), the decoder jumps to the clock.
 - Seeks carry an epoch. The clock holds at the target until the seek's first frame arrives,
   so a replay starts on frame 0. Scrubbing keeps one seek in flight and the latest pending.
-  A seek past the last picture (sound can be longer) shows that picture.
+  A seek past the last picture (sound can be longer) shows that picture. The decoder can
+  answer before `seek` returns (a busy PC), so emptying the queue keeps frames of the new
+  epoch; thrown away until Dec 21 2026, that showed the next frame or left the old one.
+- **A seek away from the end can hang Windows' reader** (measured Dec 21 2026): when
+  `SetCurrentPosition` overtakes the end of the stream, the next `ReadSample` never returns.
+  About 1 in 200 seeks from the last two frames, 1 in 12 from the last sound but one, on a busy
+  PC at normal priority; 0.1.9 has it. `Flush` first does not help. `Reader::seek` drains first
+  (`MF_SOURCE_READER_CONTROLF_DRAIN` until no sample comes): 0 in 8300 seeks, at no measurable
+  cost. Opening the file again also works and takes five times as long.
 - **Small steps forward** (Dec 21 2026): recordings have a key frame every 2 s, so a seek decodes
   about a second to get to its place. A place up to 1 s further on is read on to instead, and a
   still picture has one frame decoded after it, not a full queue. CPU time per picture on a
