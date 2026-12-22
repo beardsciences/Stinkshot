@@ -9,6 +9,8 @@ write entries for people who use Stinkshot, not for people who read the diff.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-22
+
 ### Added
 
 - Drag a capture out of History, or off its notification, straight into a chat, a mail or an
@@ -84,6 +86,8 @@ write entries for people who use Stinkshot, not for people who read the diff.
   results are read out.
 - Search finds words with accents when you type them without, in Settings too.
 - The light theme's selected cards and buttons are easier to see.
+- Beautify, Codes and Text and Find Sensitive Info open beside your capture, not on top of it,
+  when there is room.
 
 ## [0.1.9] - 2026-12-19
 
@@ -484,7 +488,8 @@ Tagged in the repository; no downloads were published.
 - No upload targets, accounts or telemetry. The update check is the only network request and
   is off by default.
 
-[Unreleased]: https://code.mccullough.dev/christian/stinkshot/compare/v0.1.9...main
+[Unreleased]: https://code.mccullough.dev/christian/stinkshot/compare/v0.2.0...main
+[0.2.0]: https://code.mccullough.dev/christian/stinkshot/compare/v0.1.9...v0.2.0
 [0.1.9]: https://code.mccullough.dev/christian/stinkshot/compare/v0.1.8...v0.1.9
 [0.1.8]: https://code.mccullough.dev/christian/stinkshot/compare/v0.1.7...v0.1.8
 [0.1.7]: https://code.mccullough.dev/christian/stinkshot/compare/v0.1.6...v0.1.7
