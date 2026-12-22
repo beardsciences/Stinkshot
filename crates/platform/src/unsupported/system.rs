@@ -4,11 +4,11 @@
 use std::path::Path;
 use std::sync::mpsc::Sender;
 
-pub use crate::portable::system::{EndSessionPhase, SessionEvent};
+pub use crate::portable::system::{EndSessionPhase, Forwarded, SessionEvent};
 use crate::unsupported;
 
 // Nothing below is implemented on this OS yet.
-/// `set_autostart` and `autostart_enabled` (Start With Windows).
+/// `set_autostart`, `autostart_enabled` and `autostart_blocked` (Start with Windows).
 pub const AUTOSTART_SUPPORTED: bool = false;
 /// `take_over_printscreen`.
 pub const PRINTSCREEN_SUPPORTED: bool = false;
@@ -52,6 +52,11 @@ pub fn autostart_enabled() -> bool {
     false
 }
 
+/// Always false on this OS yet.
+pub fn autostart_blocked() -> bool {
+    false
+}
+
 /// Not supported on this OS yet; always an error (there is no PrintScreen setting to take).
 pub fn take_over_printscreen(_take: bool) -> anyhow::Result<bool> {
     Err(unsupported("taking over PrintScreen"))
@@ -91,10 +96,13 @@ pub fn acquire_single_instance() -> Option<InstanceGuard> {
     Some(InstanceGuard(()))
 }
 
-/// Always false on this OS yet (no running instance is found).
-pub fn send_to_running_instance(_args: &[String]) -> bool {
-    false
+/// No answer on this OS yet (no running instance is found).
+pub fn send_to_running_instance(_args: &[String]) -> Forwarded {
+    Forwarded::NoAnswer
 }
+
+/// Nothing is forwarded on this OS yet.
+pub fn refuse_forwarded() {}
 
 /// Always None on this OS yet (no running instance is found).
 pub fn running_instance_pid() -> Option<u32> {
@@ -126,3 +134,8 @@ pub fn play_capture_sound() {}
 
 /// Does nothing on this OS yet.
 pub fn trim_working_set() {}
+
+/// Not measured on this OS yet; always zero.
+pub fn thread_cpu_time() -> std::time::Duration {
+    std::time::Duration::ZERO
+}

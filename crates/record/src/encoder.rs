@@ -60,6 +60,11 @@ impl Encoder {
     }
 
     fn create_any(path: &Path, vp: &VideoParams, audio: bool) -> Result<Encoder> {
+        // What a PC without a hardware encoder (such as CI) gets, for the tests.
+        #[cfg(test)]
+        if std::env::var_os("STINKSHOT_SOFTWARE_ENCODER").is_some() {
+            return Self::create_with(path, vp, audio, false);
+        }
         match Self::create_with(path, vp, audio, true) {
             Ok(e) => Ok(e),
             Err(hw_err) => {
@@ -81,6 +86,29 @@ impl Encoder {
     }
 
     fn create_with(path: &Path, vp: &VideoParams, audio: bool, hardware: bool) -> Result<Encoder> {
+        Self::open(path, vp, audio, hardware, true).or_else(|e| {
+            log::warn!("H.264 encoder: {e:#}; trying again without naming the colours");
+            let _ = std::fs::remove_file(path);
+            Self::open(path, vp, audio, hardware, false).map_err(|_| e)
+        })
+    }
+
+    /// `colours`: write down in the file how its colours are to be read (BT.709, limited
+    /// range). Without that, players guess by the picture's size and show small videos in
+    /// slightly wrong colours.
+    fn open(
+        path: &Path,
+        vp: &VideoParams,
+        audio: bool,
+        hardware: bool,
+        colours: bool,
+    ) -> Result<Encoder> {
+        let set_colours = |t: &IMFMediaType| unsafe {
+            t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
+            t.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+            t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
+            t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)
+        };
         unsafe {
             let mut attrs: Option<IMFAttributes> = None;
             MFCreateAttributes(&mut attrs, 4).context("MFCreateAttributes")?;
@@ -104,6 +132,9 @@ impl Encoder {
             out.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
             let _ = out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32);
             let _ = out.SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, vp.fps * 2);
+            if colours {
+                set_colours(&out)?;
+            }
             let video_stream = writer.AddStream(&out).context("AddStream(video)")?;
 
             let inp = MFCreateMediaType()?;
@@ -114,8 +145,7 @@ impl Encoder {
             inp.SetUINT64(&MF_MT_FRAME_RATE, pack(vp.fps, 1))?;
             inp.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
             inp.SetUINT32(&MF_MT_DEFAULT_STRIDE, vp.width)?;
-            inp.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
-            inp.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+            set_colours(&inp)?;
             writer
                 .SetInputMediaType(video_stream, &inp, None)
                 .context("SetInputMediaType(video NV12)")?;
@@ -174,7 +204,7 @@ impl Encoder {
     }
 
     /// Write a frame from a separate NV12 buffer (copied; tests).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub fn write_video(&self, nv12: &[u8], pts_hns: i64, dur_hns: i64) -> Result<()> {
         self.write_video_with(pts_hns, dur_hns, |dst, _| {
             if nv12.len() < dst.len() {

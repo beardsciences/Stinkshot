@@ -38,7 +38,8 @@ struct Frame {
 }
 
 fn raw_input(size: Vec2, t: f64, f: &Frame) -> egui::RawInput {
-    let mut events = Vec::new();
+    let held = f.keys.first().map_or(Modifiers::NONE, |(_, m)| *m);
+    let mut events = vec![Event::ModifiersChanged(held)];
     if let Some(p) = f.pointer {
         events.push(Event::PointerMoved(p));
     }
@@ -71,6 +72,48 @@ fn raw_input(size: Vec2, t: f64, f: &Frame) -> egui::RawInput {
         },
     );
     raw
+}
+
+/// An 8 s recording with a silent sound track: a disc that crosses a slowly changing sky.
+#[cfg(windows)]
+fn take(path: &Path) {
+    use stinkshot_record::testing::{Clip, Tone};
+    const W: usize = 640;
+    const H: usize = 360;
+    let clip = Clip {
+        width: W as u32,
+        height: H as u32,
+        fps: 15,
+        frames: 120,
+        sound: Some(Tone {
+            samples: 48_000 * 8,
+            loudness: 0,
+        }),
+    };
+    clip.write(path, |i| {
+        let at = i as f32 / 120.0;
+        let (cx, cy) = (60.0 + 520.0 * at, 180.0 - 90.0 * (at * 9.0).sin());
+        let mut out = Vec::with_capacity(W * H * 4);
+        for y in 0..H {
+            let down = y as f32 / H as f32;
+            let sky = [
+                200.0 - 120.0 * down,
+                90.0 + 60.0 * at,
+                60.0 + 150.0 * at * down,
+            ];
+            for x in 0..W {
+                let (dx, dy) = (x as f32 - cx, y as f32 - cy);
+                let c = if dx * dx + dy * dy < 1600.0 {
+                    [90, 210, 250]
+                } else {
+                    sky.map(|v| v as u8)
+                };
+                out.extend_from_slice(&[c[0], c[1], c[2], 255]);
+            }
+        }
+        out
+    })
+    .expect("write the take");
 }
 
 /// Runs `surface` for `secs` of real time (so worker threads and the logo cache catch up),
@@ -274,7 +317,7 @@ fn demo_history(dir: &Path) -> Arc<stinkshot_history::History> {
                 mode: "region".into(),
             })
             .unwrap();
-        h.set_ocr_text(id, ocr).unwrap();
+        h.set_ocr_text(&h.get(id).unwrap().unwrap(), ocr).unwrap();
     }
     Arc::new(h)
 }
@@ -323,6 +366,7 @@ fn shared(history: Arc<stinkshot_history::History>, fonts: Arc<Fonts>, dark: boo
         history,
         fonts,
         ocr: None,
+        deleting: Default::default(),
         outbox: Vec::new(),
         dark,
         accent: [0x7f, 0xd3, 0x6a, 0xff],
@@ -355,8 +399,8 @@ fn surface_shots() {
         let light = std::env::var_os("STINKSHOT_SHOTS_LIGHT").is_some();
         let mut sh = shared(history.clone(), fonts.clone(), !light);
 
-        // Trim window: no real recording, so the preview and filmstrip stay on their
-        // loaders. Tab twice puts the focus ring on the playhead.
+        // Trim window on a file that is not there: no preview. Tab twice puts the focus ring
+        // on the playhead.
         let info = stinkshot_record::MediaInfo {
             duration: Duration::from_secs(42),
             width: 1280,
@@ -365,15 +409,8 @@ fn surface_shots() {
             has_audio: false,
         };
         let mut trim = crate::record_ui::TrimWindow::new(dir.join("missing.mp4"), info);
-        shoot(
-            &gpu,
-            &mut sh,
-            Vec2::new(560.0, 600.0),
-            8.0,
-            &none,
-            &mut trim,
-            &shot("trim"),
-        );
+        let size = trim.open_size();
+        shoot(&gpu, &mut sh, size, 8.0, &none, &mut trim, &shot("trim"));
         let tab = |i: usize| Frame {
             keys: match i {
                 10 | 12 => vec![(Key::Tab, Modifiers::NONE)],
@@ -390,23 +427,50 @@ fn surface_shots() {
             has_audio: false,
         };
         let mut trim = crate::record_ui::TrimWindow::new(dir.join("missing.mp4"), info);
-        shoot(
-            &gpu,
-            &mut sh,
-            Vec2::new(560.0, 600.0),
-            1.5,
-            &tab,
-            &mut trim,
-            &shot("trim-tab"),
-        );
+        let size = trim.open_size();
+        shoot(&gpu, &mut sh, size, 1.5, &tab, &mut trim, &shot("trim-tab"));
+
+        // With a recording: In at 2 s, Out at 6 s, the playhead on 5 s.
+        #[cfg(windows)]
+        {
+            let path = dir.join("take.mp4");
+            take(&path);
+            let info = stinkshot_record::probe(&path).expect("probe the take");
+            let mut trim = crate::record_ui::TrimWindow::new(path, info);
+            let size = trim.open_size();
+            let keys = |i: usize| {
+                let second = (Key::ArrowRight, Modifiers::SHIFT);
+                let key = match i {
+                    40 | 42 | 46 | 48 | 50 | 52 => second,
+                    44 => (Key::I, Modifiers::NONE),
+                    54 => (Key::O, Modifiers::NONE),
+                    56 => (Key::ArrowLeft, Modifiers::SHIFT),
+                    _ => return Frame::default(),
+                };
+                Frame {
+                    keys: vec![key],
+                    pointer: None,
+                }
+            };
+            shoot(
+                &gpu,
+                &mut sh,
+                size,
+                4.0,
+                &keys,
+                &mut trim,
+                &shot("trim-take"),
+            );
+        }
 
         // Tour, every step.
         for step in 0..3 {
             let mut tour = crate::tour::TourWindow::at_step(step);
+            let size = tour.size();
             shoot(
                 &gpu,
                 &mut sh,
-                Vec2::new(560.0, 450.0),
+                size,
                 1.5,
                 &none,
                 &mut tour,
@@ -433,6 +497,25 @@ fn surface_shots() {
             pointer: Some(Pos2::new(size.x / 2.0, 20.0)),
         };
         shoot(&gpu, &mut sh, size, 1.5, &over, &mut toast, &shot("toast"));
+
+        // A message about a file that is still there.
+        let kind = crate::toast::ToastKind::Message {
+            title: crate::l10n::tr!("shell.record.unreadable").into(),
+            body: crate::l10n::tr!("shell.record.unreadable.body").into(),
+            error: true,
+            file: Some(dir.join("missing.mp4")),
+        };
+        let size = crate::toast::logical_size(&kind);
+        let mut toast = crate::toast::Toast::new(kind, 8, 0);
+        shoot(
+            &gpu,
+            &mut sh,
+            size,
+            1.5,
+            &over,
+            &mut toast,
+            &shot("toast-file"),
+        );
 
         // History searching "invoice 44": a text match with a snippet, a title match without.
         let mut hw = crate::history_ui::HistoryWindow::new(&sh);
@@ -558,7 +641,7 @@ fn surface_shots() {
         ];
         for (width, suffix) in [(1040.0, ""), (760.0, "-narrow")] {
             for (page, section) in pages {
-                let mut sw = crate::settings_ui::SettingsWindow::new(&sh);
+                let mut sw = crate::settings_ui::SettingsWindow::new();
                 sw.show_section(section);
                 shoot(
                     &gpu,
@@ -572,7 +655,7 @@ fn surface_shots() {
             }
         }
         // Settings at its minimum size: the page scrolls, the sidebar footer stays put.
-        let mut sw = crate::settings_ui::SettingsWindow::new(&sh);
+        let mut sw = crate::settings_ui::SettingsWindow::new();
         sw.show_section(S::General);
         shoot(
             &gpu,
@@ -583,7 +666,21 @@ fn surface_shots() {
             &mut sw,
             &shot("settings-min"),
         );
-        // About with update checks on: the status row, then a newer release.
+        // Start with Windows on here and off in Task Manager.
+        sh.config.general.start_with_windows = true;
+        let mut sw = crate::settings_ui::SettingsWindow::new();
+        sw.soak_startup_blocked();
+        shoot(
+            &gpu,
+            &mut sh,
+            Vec2::new(1040.0, 700.0),
+            1.5,
+            &none,
+            &mut sw,
+            &shot("settings-startup-blocked"),
+        );
+        // About with update checks on: the status row, a newer release, and one that waits
+        // for a recording to end.
         sh.config.privacy.check_for_updates = true;
         sh.config.privacy.last_update_check = Some(chrono::Utc::now() - chrono::Duration::hours(2));
         for (name, update) in [
@@ -595,9 +692,15 @@ fn surface_shots() {
                     self_update: true,
                 },
             ),
+            (
+                "about-waiting",
+                crate::state::UpdateState::Ready {
+                    tag: "0.2.0".into(),
+                },
+            ),
         ] {
             sh.update = update;
-            let mut sw = crate::settings_ui::SettingsWindow::new(&sh);
+            let mut sw = crate::settings_ui::SettingsWindow::new();
             sw.show_section(S::About);
             shoot(
                 &gpu,
@@ -639,6 +742,24 @@ fn surface_shots() {
             &none,
             &mut hud,
             &shot("hud"),
+        );
+        hud.update_status(stinkshot_record::Status {
+            elapsed: Duration::from_secs(83),
+            paused: false,
+            frames: 2490,
+            dropped: 0,
+            mic_lost: true,
+            system_audio_lost: false,
+            error: None,
+        });
+        shoot(
+            &gpu,
+            &mut sh,
+            Vec2::new(crate::record_ui::HUD_W, crate::record_ui::HUD_H),
+            1.0,
+            &none,
+            &mut hud,
+            &shot("hud-mic-lost"),
         );
     }
     crate::l10n::apply("en");
@@ -749,9 +870,10 @@ fn surfaces_open_placed() {
         title: "t".into(),
         body: String::new(),
         error: false,
+        file: None,
     };
     let surfaces: Vec<Box<dyn Surface>> = vec![
-        Box::new(crate::settings_ui::SettingsWindow::new(&sh)),
+        Box::new(crate::settings_ui::SettingsWindow::new()),
         Box::new(crate::history_ui::HistoryWindow::new(&sh)),
         Box::new(crate::tour::TourWindow::new()),
         Box::new(crate::record_ui::TrimWindow::new(dir.join("x.mp4"), info)),

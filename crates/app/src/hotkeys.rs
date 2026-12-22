@@ -913,6 +913,7 @@ fn key_label(code: &str) -> String {
     let up = code.to_ascii_uppercase();
     match up.as_str() {
         "PRINTSCREEN" | "SNAPSHOT" => return "Print Screen".into(),
+        "SCROLLLOCK" => return "ScrLk".into(),
         "ESCAPE" => return "Esc".into(),
         "BACKQUOTE" => return "`".into(),
         "MINUS" => return "-".into(),

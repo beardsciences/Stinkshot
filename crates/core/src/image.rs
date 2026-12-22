@@ -230,6 +230,16 @@ impl Rgba {
             data: img.into_raw(),
         })
     }
+    /// `thumbnail` for a card of that shape that shows the top of a taller picture: the rest
+    /// is cut off first, or a long page would become a strip a few pixels wide.
+    pub fn card_thumbnail(&self, max_w: u32, max_h: u32) -> Rgba {
+        let shown = (self.width as u64 * max_h as u64).div_ceil(max_w.max(1) as u64);
+        if shown == 0 || shown >= self.height as u64 {
+            return self.thumbnail(max_w, max_h);
+        }
+        self.crop(PxRect::new(0, 0, self.width as i32, shown as i32))
+            .thumbnail(max_w, max_h)
+    }
     /// High-quality downscale preserving aspect so the result fits in max_w x max_h.
     /// Never upscales: an image that already fits is returned unchanged.
     pub fn thumbnail(&self, max_w: u32, max_h: u32) -> Rgba {
@@ -301,6 +311,21 @@ pub fn decode_limits() -> ::image::Limits {
     let mut limits = ::image::Limits::default();
     limits.max_alloc = Some(4 * 1024 * 1024 * 1024);
     limits
+}
+
+impl Rgba {
+    /// `k` x `k` blocks averaged into one premultiplied pixel each (a last block that is not
+    /// full averages what it has): (pixels, width, height).
+    pub(crate) fn block_average(&self, k: usize) -> (Vec<u8>, u32, u32) {
+        let has_alpha = self.data.as_chunks::<4>().0.iter().any(|p| p[3] != 255);
+        box_reduce(
+            &self.data,
+            self.width as usize,
+            self.height as usize,
+            k.max(1),
+            has_alpha,
+        )
+    }
 }
 
 /// Average `k` x `k` blocks of a `w` x `h` RGBA8 image (edge blocks average the pixels they
@@ -410,6 +435,24 @@ mod tests {
             }
         }
         img
+    }
+
+    #[test]
+    fn a_tall_picture_shows_its_top_on_a_card() {
+        // Red on top, blue below what a 320 x 200 card shows of it.
+        let mut page = Rgba::filled(640, 4000, [200, 0, 0, 255]);
+        for y in 400..4000 {
+            for x in 0..640 {
+                page.set_pixel(x, y, [0, 0, 200, 255]);
+            }
+        }
+        let card = page.card_thumbnail(320, 200);
+        assert_eq!((card.width, card.height), (320, 200));
+        assert!(card.pixel(160, 190)[0] > 190 && card.pixel(160, 190)[2] < 10);
+        // Anything that fits is scaled whole.
+        let wide = gradient(640, 300).card_thumbnail(320, 200);
+        assert_eq!((wide.width, wide.height), (320, 150));
+        assert_eq!(gradient(30, 10).card_thumbnail(320, 200).width, 30);
     }
 
     #[test]

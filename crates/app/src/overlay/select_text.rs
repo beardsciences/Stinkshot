@@ -164,9 +164,8 @@ impl Overlay {
         if !self.select_text_active() || self.edit.is_some() {
             return;
         }
-        // What the picture shows, pasted pictures included (the same `Arc` until it
-        // changes).
-        let base = self.content_image();
+        // The same `Arc` until the picture shows something else.
+        let base = self.readable_image();
         if !self
             .text_select
             .as_ref()
@@ -357,7 +356,8 @@ impl Overlay {
         }
     }
 
-    /// The Copy Text button under the last selected word (above it near the screen bottom).
+    /// The Copy Text button under the last selected word (above it near the bottom of the
+    /// monitor), always on the monitor the capture is on.
     pub(super) fn select_text_bar(&mut self, ctx: &Context, ppp: f32, pal: &Palette) {
         if !self.select_text_active() || matches!(self.drag, Drag::SelectWords) {
             return;
@@ -369,7 +369,12 @@ impl Overlay {
             return;
         };
         let r = m.r(last.rect);
-        let screen = ctx.content_rect();
+        let mon = self.monitor_for(self.canvas_rect_screen(self.sel.unwrap_or_default()));
+        let k = 1.0 / ppp;
+        let screen = egui::Rect::from_min_size(
+            Pos2::new(mon.x as f32 * k, mon.y as f32 * k),
+            Vec2::new(mon.w as f32 * k, mon.h as f32 * k),
+        );
         let (pos, pivot) = if r.bottom() + 44.0 < screen.bottom() {
             (Pos2::new(r.right(), r.bottom() + 6.0), Align2::RIGHT_TOP)
         } else {
@@ -389,6 +394,7 @@ impl Overlay {
             .order(Order::Foreground)
             .fixed_pos(pos)
             .pivot(pivot)
+            .constrain_to(screen.shrink(8.0))
             .show(ctx, |ui| {
                 super::panels::panel_frame(pal).show(ui, |ui| {
                     let b = egui::Button::new(

@@ -18,24 +18,25 @@ use windows::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockR
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Shell::{SHOpenFolderAndSelectItems, SHParseDisplayName, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW, GetMessageW, HWND_MESSAGE,
-    MSG, PBT_APMRESUMEAUTOMATIC, PostMessageW, RegisterClassW, SMTO_ABORTIFHUNG, SW_SHOWNORMAL,
-    SendMessageTimeoutW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_COPYDATA,
-    WM_DISPLAYCHANGE, WM_ENDSESSION, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_WTSSESSION_CHANGE,
-    WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WTS_CONSOLE_CONNECT,
-    WTS_SESSION_UNLOCK,
+    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW,
+    GetMessageW, HWND_MESSAGE, MSG, PBT_APMRESUMEAUTOMATIC, PostMessageW, RegisterClassW,
+    SMTO_ABORTIFHUNG, SW_SHOWNORMAL, SendMessageTimeoutW, TranslateMessage, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_APP, WM_COPYDATA, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_POWERBROADCAST,
+    WM_QUERYENDSESSION, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_POPUP, WTS_CONSOLE_CONNECT, WTS_SESSION_UNLOCK,
 };
 use windows::core::{PCWSTR, w};
 
 use crate::util::{
-    reg_delete_value, reg_get_dword, reg_set_dword, reg_set_string, reg_value_exists, wide, wide_os,
+    reg_delete_value, reg_get_dword, reg_get_first_byte, reg_set_dword, reg_set_string,
+    reg_value_exists, wide, wide_os,
 };
 
-pub use crate::portable::system::{EndSessionPhase, SessionEvent};
+pub use crate::portable::system::{EndSessionPhase, Forwarded, SessionEvent};
 use crate::portable::system::{decode_args, encode_args};
 
 // What works on this OS (the stand-ins say false).
-/// `set_autostart` and `autostart_enabled` (Start With Windows).
+/// `set_autostart` and `autostart_enabled` (Start with Windows).
 pub const AUTOSTART_SUPPORTED: bool = true;
 /// `take_over_printscreen`.
 pub const PRINTSCREEN_SUPPORTED: bool = true;
@@ -64,12 +65,12 @@ fn prtsc_prev_value() -> String {
 /// The release (no profile) instance's saved value.
 const PRTSC_PREV_RELEASE: &str = "PrevPrintScreenSnipping";
 
-/// Whether a takeover restore may write the one global Windows value. The release instance
-/// always may. A dev profile may only when the release instance holds no takeover and the
-/// value is still the 0 a takeover set, so a test profile never hands the real instance's
-/// PrintScreen back to Snipping Tool.
+/// Whether a takeover restore may write the one global Windows value. Only while it is still
+/// the 0 a takeover set: anything else was chosen in Windows since. A dev profile also leaves
+/// it alone while the release instance holds a takeover, so a test profile never hands the
+/// real instance's PrintScreen back to Snipping Tool.
 fn may_restore_global(dev_profile: bool, release_saved: bool, current: Option<u32>) -> bool {
-    !dev_profile || (!release_saved && current == Some(0))
+    current == Some(0) && !(dev_profile && release_saved)
 }
 
 /// Stored in `PrevPrintScreenSnipping` when the Windows value did not exist.
@@ -216,6 +217,25 @@ pub fn autostart_enabled() -> bool {
     reg_value_exists(RUN_KEY, &run_value())
 }
 
+/// Where Windows notes which Run values the user turned off.
+const APPROVED_KEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
+/// Whether Windows skips Start with Windows because it was turned off in Task Manager or in
+/// Settings > Apps > Startup (`STARTUP_APPS_URI`), where only the user can turn it on again.
+/// May take a moment in the Store build: not for the UI thread.
+pub fn autostart_blocked() -> bool {
+    if is_packaged() {
+        use windows::ApplicationModel::StartupTaskState as S;
+        return startup_task()
+            .and_then(|t| Ok(t.State()?))
+            .is_ok_and(|s| matches!(s, S::DisabledByUser | S::DisabledByPolicy));
+    }
+    // 2 or 6: on; 3 or 7: off (the bytes after it say since when).
+    autostart_enabled()
+        && reg_get_first_byte(APPROVED_KEY, &run_value()).is_some_and(|state| state & 1 == 1)
+}
+
 /// Windows 11 routes PrintScreen to Snipping Tool when
 /// HKCU\Control Panel\Keyboard\PrintScreenKeyForSnippingEnabled = 1, which steals the key
 /// from RegisterHotKey. `take_over(true)` sets it to 0 (remembering the previous value in
@@ -246,9 +266,9 @@ pub fn take_over_printscreen(take: bool) -> anyhow::Result<bool> {
         let dev_profile = !stinkshot_core::config::profile_suffix().is_empty();
         let release_saved = reg_get_dword(APP_KEY, PRTSC_PREV_RELEASE).is_some();
         if !may_restore_global(dev_profile, release_saved, current) {
-            // The Windows value is shared by every profile: leave it to the instance that
-            // still holds the takeover, and only forget this profile's saved value.
-            log::info!("PrintScreen left as is: another Stinkshot profile holds it");
+            // Leave it to the user, or to the instance that still holds the takeover, and
+            // only forget this profile's saved value.
+            log::info!("PrintScreen left as is: changed since, or held by another profile");
             reg_delete_value(APP_KEY, &prev_value)?;
             return Ok(false);
         }
@@ -493,14 +513,17 @@ pub fn running_instance_pid() -> Option<u32> {
 }
 
 /// Forward CLI args to the running instance via WM_COPYDATA to the hidden window titled
-/// "StinkShot.IPC". Returns false if no instance window was found, or the window belongs
-/// to a process that does not run this exe.
-pub fn send_to_running_instance(args: &[String]) -> bool {
-    let Some((target, _)) = find_ipc_window() else {
-        return false;
+/// "StinkShot.IPC". No answer when no instance window was found, or the window belongs to a
+/// process that does not run this exe.
+pub fn send_to_running_instance(args: &[String]) -> Forwarded {
+    let Some((target, pid)) = find_ipc_window() else {
+        return Forwarded::NoAnswer;
     };
     // SAFETY: the payload buffer outlives the synchronous send.
     unsafe {
+        // This process was just started by the user, so Windows lets it come to the front;
+        // the running one may only do so (show History, say) when that is passed on.
+        let _ = AllowSetForegroundWindow(pid);
         let payload = encode_args(args);
         let cds = COPYDATASTRUCT {
             dwData: IPC_MAGIC,
@@ -521,8 +544,23 @@ pub fn send_to_running_instance(args: &[String]) -> bool {
             3000,
             Some(&mut result),
         );
-        r.0 != 0
+        match (r.0, result as isize) {
+            (0, _) => Forwarded::NoAnswer,
+            (_, IPC_CLOSING) => Forwarded::Closing,
+            _ => Forwarded::Taken,
+        }
     }
+}
+
+/// `ipc_wndproc`'s answers.
+const IPC_TAKEN: isize = 1;
+const IPC_CLOSING: isize = 2;
+
+static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// This instance is closing: tell senders so instead of taking arguments nobody will act on.
+pub fn refuse_forwarded() {
+    CLOSING.store(true, Ordering::SeqCst);
 }
 
 thread_local! {
@@ -538,6 +576,9 @@ unsafe extern "system" fn ipc_wndproc(
     if msg == WM_COPYDATA && lparam.0 != 0 {
         // SAFETY: for WM_COPYDATA, lparam points to a COPYDATASTRUCT valid during the call.
         let cds = unsafe { &*(lparam.0 as *const COPYDATASTRUCT) };
+        if cds.dwData == IPC_MAGIC && CLOSING.load(Ordering::SeqCst) {
+            return LRESULT(IPC_CLOSING);
+        }
         if cds.dwData == IPC_MAGIC {
             let bytes: &[u8] = if cds.lpData.is_null() || cds.cbData == 0 {
                 &[]
@@ -551,7 +592,7 @@ unsafe extern "system" fn ipc_wndproc(
                     let _ = tx.send(args);
                 }
             });
-            return LRESULT(1);
+            return LRESULT(IPC_TAKEN);
         }
     }
     // SAFETY: default processing for everything else.
@@ -840,15 +881,30 @@ pub fn trim_working_set() {
     }
 }
 
+/// CPU time the calling thread has used since it started, or zero when Windows cannot say.
+pub fn thread_cpu_time() -> std::time::Duration {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+    let mut t = [FILETIME::default(); 4];
+    let [created, exited, kernel, user] = &mut t;
+    // SAFETY: the pseudo handle of this thread and four live out structs.
+    if unsafe { GetThreadTimes(GetCurrentThread(), created, exited, kernel, user) }.is_err() {
+        return std::time::Duration::ZERO;
+    }
+    let hns = |f: &FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
+    std::time::Duration::from_nanos((hns(&t[2]) + hns(&t[3])) * 100)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn dev_profiles_leave_the_release_printscreen_alone() {
-        // Release instance: always restores.
+        // Release instance: restores what it changed, not what the user set since.
         assert!(may_restore_global(false, true, Some(0)));
-        assert!(may_restore_global(false, false, None));
+        assert!(!may_restore_global(false, true, Some(1)));
+        assert!(!may_restore_global(false, true, None));
         // Dev profile while the release instance holds the takeover: never.
         assert!(!may_restore_global(true, true, Some(0)));
         // Dev profile alone: only while the value is still its own 0.

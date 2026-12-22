@@ -447,20 +447,20 @@ impl Config {
         Self::dir().join("config.toml")
     }
     /// Load from `path()`; missing file -> defaults (and writes them). A setting with a
-    /// value that cannot be used -> only that setting goes back to its default, and the
-    /// file as it was is kept as config.toml.bad-<timestamp>. A file that is not TOML at
-    /// all -> backed up the same way, log, return defaults. A file that is there but
-    /// cannot be read (locked, no access) -> defaults for this run, the file untouched,
-    /// and the first `save` keeps a copy of it before writing.
-    pub fn load() -> Config {
-        let (cfg, unread) = Self::load_or_repair(&Self::path());
-        UNREAD.store(unread, std::sync::atomic::Ordering::Relaxed);
-        cfg
+    /// value that cannot be used, or a line that is no TOML, costs only that setting. A file
+    /// that is there but cannot be read (locked, no access) gives defaults for now.
+    pub fn load() -> (Config, Option<LoadProblem>) {
+        let (cfg, problem) = Self::load_or_repair(&Self::path());
+        UNREAD.store(
+            problem == Some(LoadProblem::Unread),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        (cfg, problem)
     }
-    /// `load` for `path`. The flag is set when the file is still there as it was and no
-    /// copy of it was kept: it could not be read, or could not be backed up.
-    fn load_or_repair(path: &Path) -> (Config, bool) {
-        if !path.exists() {
+
+    fn load_or_repair(path: &Path) -> (Config, Option<LoadProblem>) {
+        // Not `exists`: that also says no when the folder cannot be looked into.
+        if matches!(path.try_exists(), Ok(false)) {
             let cfg = Config::default();
             if let Err(e) = cfg.save_to(path) {
                 log::warn!(
@@ -468,16 +468,9 @@ impl Config {
                     path.display()
                 );
             }
-            return (cfg, false);
+            return (cfg, None);
         }
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-        let mut backup_name = path
-            .file_name()
-            .map(|n| n.to_os_string())
-            .unwrap_or_default();
-        backup_name.push(format!(".bad-{stamp}"));
-        let backup = path.with_file_name(backup_name);
-        match Self::load_from(path) {
+        let bad = match Self::load_from(path) {
             Ok(cfg) => {
                 // Rewrite a file that still has settings a migration replaced, so the old
                 // keys cannot win over a later hand edit of the new ones.
@@ -486,69 +479,66 @@ impl Config {
                 {
                     log::warn!("could not rewrite migrated config: {e:#}");
                 }
-                (cfg, false)
+                return (cfg, None);
             }
-            Err(e) if read_failed(&e) => {
+            Err(e) if e.chain().any(|c| c.is::<std::io::Error>()) => {
                 // Not a bad file: one this run could not get at. Leave it exactly as it is.
                 log::error!(
-                    "config {} could not be read: {e:#}; using defaults for this run",
+                    "config {} could not be read: {e:#}; using defaults for now",
                     path.display()
                 );
-                (Config::default(), true)
+                return (Config::default(), Some(LoadProblem::Unread));
             }
-            Err(e) => {
-                if let Some((cfg, dropped)) = Self::salvage(path) {
-                    log::error!(
-                        "config {}: {e:#}; reset to default: {}",
-                        path.display(),
-                        dropped.join(", ")
-                    );
-                    return match std::fs::copy(path, &backup) {
-                        Ok(_) => {
-                            log::warn!("kept the config as it was in {}", backup.display());
-                            if let Err(e) = cfg.save_to(path) {
-                                log::warn!("could not write repaired config: {e:#}");
-                            }
-                            (cfg, false)
-                        }
-                        Err(e) => {
-                            log::warn!("could not back up config: {e}");
-                            (cfg, true)
-                        }
-                    };
-                }
-                log::error!("config {} is unreadable: {e:#}", path.display());
-                match std::fs::rename(path, &backup) {
-                    Ok(()) => {
-                        log::warn!("backed up malformed config to {}", backup.display());
-                        let cfg = Config::default();
-                        if let Err(e) = cfg.save_to(path) {
-                            log::warn!("could not write fresh config: {e:#}");
-                        }
-                        (cfg, false)
-                    }
-                    Err(e) => {
-                        log::warn!("could not back up malformed config: {e}");
-                        (Config::default(), true)
-                    }
-                }
+            Err(e) => e,
+        };
+        let salvaged = Self::read_text(path).ok().and_then(|t| Self::salvage(&t));
+        let all = salvaged.is_none();
+        let cfg = match salvaged {
+            Some((cfg, dropped)) => {
+                log::error!(
+                    "config {}: {bad:#}; reset to default: {}",
+                    path.display(),
+                    dropped.join(", ")
+                );
+                cfg
             }
+            None => {
+                log::error!("config {} is unusable: {bad:#}", path.display());
+                Config::default()
+            }
+        };
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let mut name = path
+            .file_name()
+            .map(|n| n.to_os_string())
+            .unwrap_or_default();
+        name.push(format!(".bad-{stamp}"));
+        let backup = path.with_file_name(name);
+        if let Err(e) = std::fs::copy(path, &backup) {
+            log::warn!("could not back up config: {e}");
+            return (cfg, Some(LoadProblem::Unread));
         }
+        log::warn!("kept the config as it was in {}", backup.display());
+        if let Err(e) = cfg.save_to(path) {
+            log::warn!("could not write the repaired config: {e:#}");
+        }
+        (cfg, Some(LoadProblem::Reset { all, backup }))
     }
+
+    /// The last `load` could not get at the file, so these settings are not the user's and
+    /// `save` refuses. Loading again may work (`LoadProblem::Unread`).
+    pub fn is_unread() -> bool {
+        UNREAD.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// The file's text. A read that fails for a reason other than the file being absent
     /// is tried again: a scanner or sync tool holding the file must not cost the settings.
     fn read_text(path: &Path) -> std::io::Result<String> {
         let mut tries = 0;
         loop {
-            match std::fs::read_to_string(path) {
-                Ok(t) => return Ok(t),
-                Err(e)
-                    if tries < 4
-                        && !matches!(
-                            e.kind(),
-                            std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
-                        ) =>
-                {
+            match std::fs::read(path) {
+                Ok(bytes) => return Ok(decode_text(bytes)),
+                Err(e) if tries < 4 && e.kind() != std::io::ErrorKind::NotFound => {
                     tries += 1;
                     std::thread::sleep(std::time::Duration::from_millis(150));
                 }
@@ -557,16 +547,11 @@ impl Config {
         }
     }
 
-    /// For a file that is valid TOML but does not load: the config without the settings
-    /// whose values cannot be used, and their names. None when nothing can be saved from it.
-    fn salvage(path: &Path) -> Option<(Config, Vec<String>)> {
-        let text = Self::read_text(path).ok()?;
-        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-        let mut table: toml::Table = toml::from_str(text).ok()?;
-        let mut leaves = Vec::new();
-        leaf_paths(&table, &mut Vec::new(), &mut leaves);
-        let mut dropped = Vec::new();
-        for leaf in leaves {
+    /// For a file that does not load: the config from what in it can be used, and the names
+    /// of the settings that cannot. None when nothing can.
+    fn salvage(text: &str) -> Option<(Config, Vec<String>)> {
+        let (mut table, mut dropped) = lenient_table(text);
+        for leaf in leaf_paths(&table) {
             // Every struct has defaults for missing fields, so a setting loads on its own
             // exactly when its value is usable.
             let Some(value) = get_path(&table, &leaf).cloned() else {
@@ -577,12 +562,34 @@ impl Config {
                 dropped.push(leaf.join("."));
             }
         }
-        if dropped.is_empty() {
+        if leaf_paths(&table).is_empty() {
             return None;
         }
         let mut cfg: Config = table.try_into().ok()?;
         cfg.normalize();
         Some((cfg, dropped))
+    }
+
+    /// These settings with everything that differs between `before` and `after` as it is in
+    /// `after`: what the user changed while the file could not be read.
+    pub fn with_changes(&self, before: &Config, after: &Config) -> Config {
+        let table = |c: &Config| toml::Table::try_from(c).unwrap_or_default();
+        let (before, after, mut out) = (table(before), table(after), table(self));
+        for leaf in leaf_paths(&before) {
+            if get_path(&after, &leaf).is_none() {
+                remove_path(&mut out, &leaf);
+            }
+        }
+        for leaf in leaf_paths(&after) {
+            let value = get_path(&after, &leaf);
+            if let Some(value) = value.filter(|v| get_path(&before, &leaf) != Some(*v)) {
+                set_path(&mut out, &leaf, value.clone());
+            }
+        }
+        out.try_into().unwrap_or_else(|e| {
+            log::warn!("settings changed meanwhile could not be carried over: {e}");
+            self.clone()
+        })
     }
 
     /// The file still names `hotkeys.record_mp4` or `hotkeys.record_gif` (before Record was
@@ -591,7 +598,6 @@ impl Config {
         let Ok(text) = Self::read_text(path) else {
             return false;
         };
-        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         let Ok(table) = text.parse::<toml::Table>() else {
             return false;
         };
@@ -602,9 +608,8 @@ impl Config {
     }
     pub fn load_from(path: &Path) -> anyhow::Result<Config> {
         let text = Self::read_text(path).with_context(|| format!("reading {}", path.display()))?;
-        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         let mut cfg: Config =
-            toml::from_str(text).with_context(|| format!("parsing {}", path.display()))?;
+            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         cfg.normalize();
         Ok(cfg)
     }
@@ -695,15 +700,13 @@ impl Config {
             h.record_alt = gif.to_string();
         }
     }
-    /// Atomic write (temp + rename). After a `load` that had to leave the file as it was
-    /// (see `UNREAD`), the first save keeps a copy of it and fails when it cannot.
+    /// Atomic write (temp + rename). Refused while the user's own settings are still in a
+    /// file that `load` could not get at.
     pub fn save(&self) -> anyhow::Result<()> {
-        let path = Self::path();
-        if UNREAD.load(std::sync::atomic::Ordering::Relaxed) {
-            keep_unread_copy(&path)?;
-            UNREAD.store(false, std::sync::atomic::Ordering::Relaxed);
+        if Self::is_unread() {
+            anyhow::bail!("the settings file could not be read, so it is not written over");
         }
-        self.save_to(&path)
+        self.save_to(&Self::path())
     }
     pub fn save_to(&self, path: &Path) -> anyhow::Result<()> {
         let text = toml::to_string_pretty(self).context("serializing config")?;
@@ -726,49 +729,100 @@ impl Config {
     }
 }
 
-/// `load` returned settings that did not come from the config file while the file is still
-/// on disk with no backup. Saving them would replace the user's real settings, so `save`
-/// copies the file aside first.
+/// Why `Config::load` did not return exactly what the file says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoadProblem {
+    /// The file is there but could not be read (locked, no access), or not be backed up
+    /// before a repair. It is left as it is, and `save` refuses until a `load` gets at it.
+    Unread,
+    /// Settings that could not be used are back to their defaults: `all` of them when nothing
+    /// in the file could be. The file as it was is now `backup`.
+    Reset { all: bool, backup: PathBuf },
+}
+
+/// `Config::is_unread`.
 static UNREAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The file could not be read at all (locked, no access, a drive that is away), as opposed
-/// to read and found unusable. Bytes that are not text count as unusable content.
-fn read_failed(e: &anyhow::Error) -> bool {
-    e.chain()
-        .filter_map(|c| c.downcast_ref::<std::io::Error>())
-        .any(|io| io.kind() != std::io::ErrorKind::InvalidData)
-}
-
-/// Copy the config as it is to `config.toml.unread-<timestamp>`. Nothing to do when the
-/// file is gone.
-fn keep_unread_copy(path: &Path) -> anyhow::Result<()> {
-    if !path.exists() {
-        return Ok(());
+/// The text of a file other programs may have written: UTF-8, UTF-16 with its byte order mark
+/// (Notepad's "Unicode", a PowerShell redirect), or a single-byte code page.
+fn decode_text(bytes: Vec<u8>) -> String {
+    let utf16 = |bytes: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = bytes.as_chunks().0.iter().map(|b| unit(*b)).collect();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes.as_slice() {
+        [0xff, 0xfe, text @ ..] => utf16(text, u16::from_le_bytes),
+        [0xfe, 0xff, text @ ..] => utf16(text, u16::from_be_bytes),
+        _ => match String::from_utf8(bytes) {
+            Ok(text) => match text.strip_prefix('\u{feff}') {
+                Some(rest) => rest.to_string(),
+                None => text,
+            },
+            Err(e) => e.as_bytes().iter().map(|b| *b as char).collect(),
+        },
     }
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let mut name = path
-        .file_name()
-        .map(|n| n.to_os_string())
-        .unwrap_or_default();
-    name.push(format!(".unread-{stamp}"));
-    let backup = path.with_file_name(name);
-    std::fs::copy(path, &backup)
-        .with_context(|| format!("keeping a copy of {} before saving", path.display()))?;
-    log::warn!("kept the unread config in {}", backup.display());
-    Ok(())
 }
 
-/// Expand `%NAME%` references; unknown variables are left as written.
-/// Key paths of every value in `t` that is not itself a table.
-fn leaf_paths(t: &toml::Table, at: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
-    for (k, v) in t {
-        at.push(k.clone());
-        match v {
-            toml::Value::Table(inner) => leaf_paths(inner, at, out),
-            _ => out.push(at.clone()),
+/// The settings in a file that is not TOML any more (a hand edit gone wrong): the lines the
+/// parser stumbles over are left out until the rest parses. Also returns their keys.
+fn lenient_table(text: &str) -> (toml::Table, Vec<String>) {
+    /// More bad lines than this and it is some other file.
+    const MAX_BAD_LINES: usize = 400;
+    let parse = |lines: &[&str]| lines.join("\n").parse::<toml::Table>();
+    let is_header = |line: &&str| line.trim_start().starts_with('[');
+    let mut lines: Vec<&str> = text.lines().collect();
+    let mut dropped = Vec::new();
+    for _ in 0..MAX_BAD_LINES {
+        let at = match parse(&lines) {
+            Ok(table) => return (table, dropped),
+            Err(e) => e.span().map_or(0, |s| s.start),
+        };
+        if lines.is_empty() {
+            break;
         }
-        at.pop();
+        // The line that byte is in.
+        let mut end = 0;
+        let stumbled = lines
+            .iter()
+            .position(|l| {
+                end += l.len() + 1;
+                at < end
+            })
+            .unwrap_or(lines.len() - 1);
+        // A list or text that was never closed is noticed further down: what is broken starts
+        // at the last line with nothing left open before it.
+        let bad = (0..=stumbled)
+            .rev()
+            .find(|&n| parse(&lines[..n]).is_ok())
+            .unwrap_or(stumbled);
+        if is_header(&lines[bad]) {
+            // What follows a header that cannot be read belongs to no other table.
+            let next = lines[bad + 1..].iter().position(is_header);
+            let end = next.map_or(lines.len(), |n| bad + 1 + n);
+            dropped.push(lines[bad].trim().to_string());
+            lines.drain(bad..end);
+        } else if let Some((key, _)) = lines.remove(bad).split_once('=') {
+            dropped.push(key.trim().to_string());
+        }
     }
+    (toml::Table::new(), dropped)
+}
+
+/// Key paths of every value in `t` that is not itself a table.
+fn leaf_paths(t: &toml::Table) -> Vec<Vec<String>> {
+    fn walk(t: &toml::Table, at: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+        for (k, v) in t {
+            at.push(k.clone());
+            match v {
+                toml::Value::Table(inner) => walk(inner, at, out),
+                _ => out.push(at.clone()),
+            }
+            at.pop();
+        }
+    }
+    let mut out = Vec::new();
+    walk(t, &mut Vec::new(), &mut out);
+    out
 }
 
 fn get_path<'a>(t: &'a toml::Table, path: &[String]) -> Option<&'a toml::Value> {
@@ -780,34 +834,48 @@ fn get_path<'a>(t: &'a toml::Table, path: &[String]) -> Option<&'a toml::Value> 
     t.get(last)
 }
 
+/// Take out the value at `path`, and the tables that leaves empty.
 fn remove_path(t: &mut toml::Table, path: &[String]) {
+    let Some((first, rest)) = path.split_first() else {
+        return;
+    };
+    let emptied = match t.get_mut(first) {
+        Some(toml::Value::Table(inner)) if !rest.is_empty() => {
+            remove_path(inner, rest);
+            inner.is_empty()
+        }
+        _ => rest.is_empty(),
+    };
+    if emptied {
+        t.remove(first);
+    }
+}
+
+fn set_path(t: &mut toml::Table, path: &[String], value: toml::Value) {
     let Some((last, parents)) = path.split_last() else {
         return;
     };
     let mut t = t;
     for k in parents {
-        match t.get_mut(k).and_then(|v| v.as_table_mut()) {
+        let inner = t
+            .entry(k.clone())
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        match inner.as_table_mut() {
             Some(inner) => t = inner,
             None => return,
         }
     }
-    t.remove(last);
+    t.insert(last.clone(), value);
 }
 
 /// A table holding only `value` at `path`.
 fn nest(path: &[String], value: toml::Value) -> toml::Table {
-    let mut v = value;
-    for k in path.iter().rev() {
-        let mut t = toml::Table::new();
-        t.insert(k.clone(), v);
-        v = toml::Value::Table(t);
-    }
-    match v {
-        toml::Value::Table(t) => t,
-        _ => toml::Table::new(),
-    }
+    let mut t = toml::Table::new();
+    set_path(&mut t, path, value);
+    t
 }
 
+/// Expand `%NAME%` references; unknown variables are left as written.
 fn expand_env(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -881,8 +949,8 @@ record_gif = \"Control+Alt+KeyG\"
 ",
         )
         .unwrap();
-        let (cfg, unread) = Config::load_or_repair(&p);
-        assert!(!unread);
+        let (cfg, problem) = Config::load_or_repair(&p);
+        assert_eq!(problem, None);
         assert_eq!(cfg.hotkeys.record, "Control+Alt+KeyR");
         assert!(!Config::has_legacy_keys(&p), "old keys still in the file");
         // A later hand edit of the new key now sticks.
@@ -1102,7 +1170,8 @@ max_gb = \"lots\"
         )
         .unwrap();
         assert!(Config::load_from(&p).is_err());
-        let (cfg, dropped) = Config::salvage(&p).unwrap();
+        let salvage = |p: &Path| Config::salvage(&Config::read_text(p).unwrap());
+        let (cfg, dropped) = salvage(&p).unwrap();
         assert_eq!(dropped, ["capture.jpeg_quality", "history.max_gb"]);
         assert_eq!(cfg.capture.delay_seconds, 7);
         // A table-valued setting next to the bad one is kept whole.
@@ -1118,8 +1187,96 @@ max_gb = \"lots\"
         assert_eq!(cfg.history.max_gb, Config::default().history.max_gb);
         // Not TOML at all: nothing to save.
         std::fs::write(&p, "this is [not toml").unwrap();
-        assert!(Config::salvage(&p).is_none());
+        assert!(salvage(&p).is_none());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_broken_line_costs_only_what_is_on_it() {
+        let salvage = |text: &str| Config::salvage(text).unwrap();
+        // No value, a string never closed, a key given twice.
+        let (cfg, dropped) = salvage(
+            "[capture]\ndelay_seconds = 7\njpeg_quality =\n[hotkeys]\nregion = \"Alt+KeyA\n\
+             window = \"Alt+KeyB\"\n[history]\nkeep_days = 30\nkeep_days = 40\n",
+        );
+        assert_eq!(dropped, ["jpeg_quality", "region", "keep_days"]);
+        assert_eq!(cfg.capture.delay_seconds, 7);
+        assert_eq!(cfg.hotkeys.region, Hotkeys::default().region);
+        assert_eq!(cfg.hotkeys.window, "Alt+KeyB");
+        assert_eq!(cfg.history.keep_days, 30);
+        // A list never closed: the parser only stumbles further down, at the next header.
+        let (cfg, dropped) = salvage(
+            "[editor]\nstroke_width = 9.0\npalette = [\"#ffffff\",\n\n[history]\nkeep_days = 30\n",
+        );
+        assert_eq!(dropped, ["palette"]);
+        assert_eq!(cfg.editor.stroke_width, 9.0);
+        assert_eq!(cfg.history.keep_days, 30);
+        // A broken header takes its own settings along: they must not land in the table
+        // before it.
+        let (cfg, dropped) = salvage(
+            "[capture]\ndelay_seconds = 7\n[history\nkeep_days = 30\n[recording]\nfps = 24\n",
+        );
+        assert_eq!(dropped, ["[history"]);
+        assert_eq!(cfg.capture.delay_seconds, 7);
+        assert_eq!(cfg.history.keep_days, HistoryCfg::default().keep_days);
+        assert_eq!(cfg.recording.fps, 24);
+        // A setting with a table where a value belongs.
+        let (cfg, dropped) =
+            salvage("[capture.jpeg_quality]\nhigh = 1\n[history]\nkeep_days = 30\n");
+        assert_eq!(dropped, ["capture.jpeg_quality.high"]);
+        assert_eq!(cfg.history.keep_days, 30);
+        // Some other file altogether, however long.
+        assert!(Config::salvage(&"lorem ipsum\n".repeat(5000)).is_none());
+        assert!(Config::salvage("\0\0\0\0").is_none());
+    }
+
+    #[test]
+    fn files_other_programs_saved_are_read() {
+        let d = tmp("encodings");
+        let p = d.join("config.toml");
+        let text = "[history]\nfolder = \"D:\\\\Im\u{e1}genes\"\n";
+        let want = "D:\\Im\u{e1}genes";
+        let utf16 = |unit: fn(u16) -> [u8; 2]| -> Vec<u8> {
+            "\u{feff}"
+                .encode_utf16()
+                .chain(text.encode_utf16())
+                .flat_map(unit)
+                .collect()
+        };
+        let latin1: Vec<u8> = text.chars().map(|c| c as u8).collect();
+        for bytes in [
+            text.as_bytes().to_vec(),
+            utf16(u16::to_le_bytes),
+            utf16(u16::to_be_bytes),
+            latin1,
+        ] {
+            std::fs::write(&p, bytes).unwrap();
+            assert_eq!(Config::load_from(&p).unwrap().history.folder, want);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn changes_made_before_the_file_was_read_are_kept() {
+        let mut file = Config::default();
+        file.hotkeys.region = "Alt+KeyA".into();
+        file.history.keep_days = 30;
+        file.capture.last_region = Some(crate::geom::PxRect::new(1, 2, 3, 4));
+        let started_with = Config::default();
+        // Nothing changed: the file's settings, all of them.
+        assert_eq!(file.with_changes(&started_with, &started_with), file);
+        let mut now = started_with.clone();
+        now.history.keep_days = 90;
+        now.capture.last_region = Some(crate::geom::PxRect::new(10, 20, 30, 40));
+        let mut want = file.clone();
+        want.history.keep_days = 90;
+        want.capture.last_region = now.capture.last_region;
+        assert_eq!(file.with_changes(&started_with, &now), want);
+        // Something cleared is cleared.
+        assert_eq!(
+            file.with_changes(&now, &started_with).capture.last_region,
+            None
+        );
     }
 
     #[test]
@@ -1128,31 +1285,34 @@ max_gb = \"lots\"
         // Something that exists under the name but cannot be read as a file.
         let p = d.join("config.toml");
         std::fs::create_dir_all(&p).unwrap();
-        let (cfg, unread) = Config::load_or_repair(&p);
-        assert!(unread);
+        let (cfg, problem) = Config::load_or_repair(&p);
+        assert_eq!(problem, Some(LoadProblem::Unread));
         assert_eq!(cfg, Config::default());
         assert!(p.is_dir(), "left as it was");
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "no .bad copy");
-        // A readable file with bad content is still repaired as before.
-        let q = d.join("other.toml");
-        std::fs::write(&q, "this is [not toml").unwrap();
-        let (_, unread) = Config::load_or_repair(&q);
-        assert!(!unread);
-        assert_eq!(Config::load_from(&q).unwrap(), Config::default());
-        // The copy `save` keeps before its first write over an unread file.
-        std::fs::write(&q, "the real settings").unwrap();
-        keep_unread_copy(&q).unwrap();
-        let kept: Vec<_> = std::fs::read_dir(&d)
-            .unwrap()
-            .flatten()
-            .filter(|e| e.file_name().to_string_lossy().contains(".unread-"))
-            .collect();
-        assert_eq!(kept.len(), 1);
-        assert_eq!(
-            std::fs::read_to_string(kept[0].path()).unwrap(),
-            "the real settings"
-        );
-        keep_unread_copy(&d.join("absent.toml")).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_repaired_config_keeps_the_file_as_it_was() {
+        let d = tmp("repair");
+        let p = d.join("config.toml");
+        for (text, all, keep_days) in [
+            ("[history]\nkeep_days = 30\nmax_gb = \n", false, 30),
+            ("this is [not toml", true, HistoryCfg::default().keep_days),
+        ] {
+            std::fs::write(&p, text).unwrap();
+            let (cfg, problem) = Config::load_or_repair(&p);
+            assert_eq!(cfg.history.keep_days, keep_days);
+            let Some(LoadProblem::Reset { all: a, backup }) = problem else {
+                panic!("{problem:?}");
+            };
+            assert_eq!(a, all);
+            assert_eq!(std::fs::read_to_string(&backup).unwrap(), text);
+            std::fs::remove_file(&backup).unwrap();
+            // The file itself is whole again.
+            assert_eq!(Config::load_or_repair(&p), (cfg, None));
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1405,15 +1565,18 @@ max_gb = \"lots\"
         let d = tmp("load");
         // SAFETY: tests that touch APPDATA run only here and set it before reading.
         unsafe { std::env::set_var("APPDATA", &d) };
-        let first = Config::load();
-        assert_eq!(first, Config::default());
+        assert_eq!(Config::load(), (Config::default(), None));
         assert!(
             Config::path().exists(),
             "defaults are written on first load"
         );
         std::fs::write(Config::path(), "garbage [[[").unwrap();
-        let second = Config::load();
+        let (second, problem) = Config::load();
         assert_eq!(second, Config::default());
+        assert!(matches!(
+            problem,
+            Some(LoadProblem::Reset { all: true, .. })
+        ));
         let backups: Vec<_> = std::fs::read_dir(Config::dir())
             .unwrap()
             .filter_map(|e| e.ok())

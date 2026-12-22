@@ -30,6 +30,13 @@ use crate::state::{Command, Shared, Surface, SurfaceStatus};
 use crate::theme::{self, Icon, widgets};
 use crate::toast::ui_common::{self as uc, Debounce, Lru};
 
+mod draw;
+
+use draw::{
+    Asked, Grid, GridOut, Look, Sidebar, draw_action_bar, draw_empty, draw_grid, draw_header,
+    draw_marked_bar, draw_notices, draw_sidebar,
+};
+
 const SIDEBAR_W: f32 = 240.0;
 /// Sidebar rows (the filters and the Source App list share one pitch).
 const SIDEBAR_ROW_H: f32 = 34.0;
@@ -314,15 +321,21 @@ pub struct Snippet {
 
 /// Why a capture matched `query`: the first place its OCR text has a query word, with a few
 /// words before it and the rest of the line after, whitespace collapsed. Words match like
-/// the search does (whole words, the last one as a prefix, any case). None when the text has
-/// no query word (the capture matched on its title or app instead).
+/// the search does (whole words, the last one as a prefix, any case, accents ignored). None
+/// when the text has no query word (the capture matched on its title or app instead).
 pub fn ocr_snippet(ocr: &str, query: &str) -> Option<Snippet> {
     const BEFORE: usize = 3;
     const MAX_CHARS: usize = 140;
+    let fold = |w: &str| -> String {
+        w.chars()
+            .flat_map(char::to_lowercase)
+            .map(uc::unaccent)
+            .collect()
+    };
     let terms: Vec<String> = query
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
+        .map(fold)
         .collect();
     let last = terms.len().checked_sub(1)?;
     let mut words: Vec<Range<usize>> = Vec::new();
@@ -341,7 +354,7 @@ pub fn ocr_snippet(ocr: &str, query: &str) -> Option<Snippet> {
         words.push(s..ocr.len());
     }
     let hit = |w: &str| {
-        let w = w.to_lowercase();
+        let w = fold(w);
         terms
             .iter()
             .enumerate()
@@ -437,7 +450,8 @@ impl Act {
             Act::Edit => tr!("history.act.edit"),
             Act::Pin => tr!("history.act.pin"),
             Act::AddToCanvas => tr!("history.act.add_to_canvas"),
-            Act::CopyImage => tr!("history.act.copy_image"),
+            Act::CopyImage if m.kind == ItemKind::Image => tr!("history.act.copy_image"),
+            Act::CopyImage => tr!("history.act.copy_file"),
             Act::CopyText => tr!("history.act.copy_text"),
             Act::Open if m.kind == ItemKind::Image => tr!("history.act.open"),
             Act::Open => tr!("history.act.play"),
@@ -457,12 +471,12 @@ impl Act {
     pub fn enabled(self, m: &ItemMeta, ocr_available: bool) -> bool {
         let image = m.kind == ItemKind::Image;
         match self {
-            Act::Edit | Act::Pin | Act::AddToCanvas | Act::CopyImage => image,
+            Act::Edit | Act::Pin | Act::AddToCanvas => image,
             Act::CopyText => {
                 // Not indexed yet (or indexing is off): Copy Text recognizes it on demand.
                 image && ocr_available && m.ocr_text.as_deref().is_none_or(|t| !t.trim().is_empty())
             }
-            Act::Open | Act::Reveal | Act::ToggleStar | Act::Delete => true,
+            Act::CopyImage | Act::Open | Act::Reveal | Act::ToggleStar | Act::Delete => true,
         }
     }
 
@@ -487,7 +501,7 @@ impl Act {
             Act::CopyText => Command::CopyItemText(m.id),
             Act::Open => Command::OpenItem(m.id),
             Act::Reveal => Command::RevealItem(m.id),
-            Act::ToggleStar => Command::StarItem(m.id, !m.starred),
+            Act::ToggleStar => Command::StarItems(vec![m.id], !m.starred),
             Act::Delete => return None,
         })
     }
@@ -620,18 +634,6 @@ fn load_thumb(history: &History, id: ItemId) -> Option<egui::ColorImage> {
 // Window
 // ---------------------------------------------------------------------------------------
 
-/// What the keyboard asked for this frame (`HistoryWindow::read_keys`).
-struct GridKeys {
-    /// Esc with nothing left to clear: close the window.
-    close: bool,
-    /// Enter, Delete or Copy on the selected capture.
-    act: Option<(Act, ItemId)>,
-    /// Copy with several captures marked.
-    copy_marked: bool,
-    /// Ctrl+, (open Settings).
-    settings: bool,
-}
-
 /// Client size History opens at, in points.
 const HISTORY_SIZE: egui::Vec2 = vec2(1280.0, 820.0);
 /// Smallest client size, in points: fits a 1080p screen at 175% with the title bar.
@@ -654,6 +656,8 @@ pub struct HistoryWindow {
     /// Multi-selection (Ctrl+Click, Shift+Click, Ctrl+A). Empty while one card or none is
     /// selected; otherwise two or more ids, and the action bar acts on all of them.
     marked: BTreeSet<ItemId>,
+    /// Where a Shift+Click or Shift+Arrow range starts; `selected` is its moving end.
+    anchor: Option<ItemId>,
     #[cfg(test)]
     soak_pick: Option<bool>,
     confirm_delete: Option<ItemId>,
@@ -698,6 +702,10 @@ pub struct HistoryWindow {
     /// The card under the pointer last frame, and a card picture's size in physical pixels.
     hover_card: Option<ItemId>,
     card_px: (u32, u32),
+    /// The selected card was on screen last frame: only then does it play by itself.
+    selected_drawn: bool,
+    /// The card whose menu the keyboard opened, and whether it opens this frame.
+    key_menu: Option<(ItemId, bool)>,
     /// Play: the GIF or recording open in the player over the grid.
     viewer: Option<Viewer>,
     /// The player was muted when it last closed (kept while History is open).
@@ -706,8 +714,10 @@ pub struct HistoryWindow {
     pending_play: Option<ItemId>,
 }
 
-/// Inline text when the history index can not be read (details go to the log).
-fn history_load_error(e: &anyhow::Error) -> String {
+/// Inline text when the history index can not be read (details go to the log). A damaged one
+/// is repaired at the next start.
+fn history_load_error(history: &History, e: &anyhow::Error) -> String {
+    history.note_damage(e);
     let why = crate::errors::report("history query", e, tr!("history.error.load_fix"));
     tr!("history.error.load", why = why)
 }
@@ -729,6 +739,7 @@ impl HistoryWindow {
             requery_at: None,
             selected: None,
             marked: BTreeSet::new(),
+            anchor: None,
             #[cfg(test)]
             soak_pick: None,
             confirm_delete: None,
@@ -747,6 +758,8 @@ impl HistoryWindow {
             dialog_was_open: false,
             focused_card: None,
             typing_prev: false,
+            selected_drawn: false,
+            key_menu: None,
             confirm_fresh: false,
             focus_search: false,
             was_focused: true,
@@ -863,7 +876,7 @@ impl HistoryWindow {
                 }) {
                     Ok(v) => all.extend(v),
                     Err(e) => {
-                        self.load_error = Some(history_load_error(&e));
+                        self.load_error = Some(history_load_error(&shared.history, &e));
                         return;
                     }
                 }
@@ -875,20 +888,25 @@ impl HistoryWindow {
             shared.history.query(&base)
         };
         match result {
-            Ok(v) => {
+            Ok(mut v) => {
                 self.more = self.limit > 0 && v.len() >= self.limit;
+                v.retain(|m| !shared.deleting.contains(&m.id));
                 self.items = v;
                 self.load_error = None;
             }
             Err(e) => {
-                self.load_error = Some(history_load_error(&e));
+                self.load_error = Some(history_load_error(&shared.history, &e));
             }
         }
-        if let Ok(s) = shared.history.stats() {
-            self.stats = s;
-        }
-        if let Ok(a) = shared.history.apps() {
-            self.apps = a;
+        // While captures are being deleted the index still counts them; `delete_now` already
+        // took them off here.
+        if shared.deleting.is_empty() {
+            if let Ok(s) = shared.history.stats() {
+                self.stats = s;
+            }
+            if let Ok(a) = shared.history.apps() {
+                self.apps = a;
+            }
         }
         if let Some(sel) = self.selected
             && !self.items.iter().any(|m| m.id == sel)
@@ -923,12 +941,14 @@ impl HistoryWindow {
     /// selects everything from the current card to it.
     fn click_card(&mut self, id: ItemId, mods: egui::Modifiers) {
         if mods.shift
-            && let Some(a) = self.selected_index()
-            && let Some(b) = self.items.iter().position(|m| m.id == id)
+            && self.selected.is_some()
+            && let Some(to) = self.items.iter().position(|m| m.id == id)
         {
-            let (lo, hi) = (a.min(b), a.max(b));
-            self.marked = self.items[lo..=hi].iter().map(|m| m.id).collect();
-        } else if mods.command {
+            self.extend_to(to);
+            return;
+        }
+        self.anchor = None;
+        if mods.command {
             if self.marked.is_empty()
                 && let Some(cur) = self.selected
             {
@@ -947,6 +967,27 @@ impl HistoryWindow {
         self.settle_marked();
     }
 
+    /// Selects everything between the range's start and `items[to]`, which becomes its
+    /// moving end. The start is the selection the range began at.
+    fn extend_to(&mut self, to: usize) {
+        let start = self
+            .anchor
+            .filter(|a| self.items.iter().any(|m| m.id == *a))
+            .or(self.selected);
+        let from = self
+            .items
+            .iter()
+            .position(|m| Some(m.id) == start)
+            .unwrap_or(to);
+        self.anchor = Some(self.items[from].id);
+        self.marked = self.items[from.min(to)..=from.max(to)]
+            .iter()
+            .map(|m| m.id)
+            .collect();
+        self.selected = Some(self.items[to].id);
+        self.settle_marked();
+    }
+
     fn mark_all(&mut self) {
         self.marked = self.items.iter().map(|m| m.id).collect();
         if self.selected.is_none() {
@@ -962,17 +1003,20 @@ impl HistoryWindow {
             .iter()
             .filter(|m| self.marked.contains(&m.id))
             .all(|m| m.starred);
+        let mut changed = Vec::new();
         for m in &mut self.items {
             if self.marked.contains(&m.id) && m.starred == all {
                 m.starred = !all;
-                self.stats.starred = if all {
-                    self.stats.starred.saturating_sub(1)
-                } else {
-                    self.stats.starred + 1
-                };
-                shared.outbox.push(Command::StarItem(m.id, !all));
+                changed.push(m.id);
             }
         }
+        let n = changed.len() as u64;
+        self.stats.starred = if all {
+            self.stats.starred.saturating_sub(n)
+        } else {
+            self.stats.starred + n
+        };
+        shared.outbox.push(Command::StarItems(changed, !all));
         self.requery_at = Some(Instant::now() + Duration::from_millis(700));
     }
 
@@ -1007,12 +1051,6 @@ impl HistoryWindow {
         // would post to the window.
         let hwnd = self.hwnd.unwrap_or(0);
         shared.outbox.push(Command::DragItems { hwnd, ids });
-    }
-
-    fn delete_marked_now(&mut self, shared: &mut Shared) {
-        for id in std::mem::take(&mut self.marked) {
-            self.confirm_delete_now(shared, id);
-        }
     }
 
     /// Before drawing: follow a changed history folder, take finished thumbnails, and re-run
@@ -1082,7 +1120,7 @@ impl HistoryWindow {
 
     /// This frame's keyboard: search focus, grid navigation, Enter / Delete / Copy on the
     /// selection, Esc stepping back. Not while typing in the search box or a dialog.
-    fn read_keys(&mut self, ctx: &egui::Context, now_i: Instant) -> GridKeys {
+    fn read_keys(&mut self, ctx: &egui::Context, now_i: Instant) -> Asked {
         let typing = ctx.text_edit_focused();
         // Grid shortcuts only while the grid has the keyboard: a focused button or dropdown
         // keeps its own Enter and arrows instead of also acting on the selected capture.
@@ -1127,13 +1165,28 @@ impl HistoryWindow {
                     && let Some(i) =
                         move_selection(self.selected_index(), n, self.cols, self.items.len())
                 {
-                    self.select_index(i);
+                    if ctx.input(|i| i.modifiers.shift) && self.selected.is_some() {
+                        self.extend_to(i);
+                        self.scroll_to = self.selected;
+                    } else {
+                        self.select_index(i);
+                    }
                     self.focus_follow |= self.grid_focus;
                     // The arrow moved the selection; egui must not move focus as well.
                     ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
                 }
                 if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::A)) {
                     self.mark_all();
+                }
+                let menu = ctx.input(|i| {
+                    i.key_pressed(Key::Menu) || (i.modifiers.shift && i.key_pressed(Key::F10))
+                });
+                if menu
+                    && self.marked.is_empty()
+                    && let Some(id) = self.selected
+                {
+                    self.scroll_to = Some(id);
+                    self.key_menu = Some((id, true));
                 }
                 if !self.marked.is_empty() {
                     // Several captures: Delete asks once for all of them, Copy takes their
@@ -1179,11 +1232,12 @@ impl HistoryWindow {
                 }
             }
         }
-        GridKeys {
+        Asked {
             close: close_by_esc,
             act: want_act,
             copy_marked: want_copy_marked,
-            settings: want_settings,
+            open_settings: want_settings,
+            ..Default::default()
         }
     }
 
@@ -1302,11 +1356,12 @@ impl HistoryWindow {
                     if del || enter {
                         self.confirm_delete = None;
                         self.confirm_delete_many = false;
-                        if many {
-                            self.delete_marked_now(shared);
+                        let ids = if many {
+                            std::mem::take(&mut self.marked)
                         } else {
-                            self.confirm_delete_now(shared, id);
-                        }
+                            BTreeSet::from([id])
+                        };
+                        self.delete_now(shared, ids);
                     } else if cancel || modal.should_close() {
                         self.confirm_delete = None;
                         self.confirm_delete_many = false;
@@ -1347,6 +1402,7 @@ impl HistoryWindow {
     fn select_index(&mut self, i: usize) {
         if let Some(m) = self.items.get(i) {
             self.marked.clear();
+            self.anchor = None;
             self.selected = Some(m.id);
             self.scroll_to = Some(m.id);
         }
@@ -1426,7 +1482,7 @@ impl HistoryWindow {
                 } else {
                     self.stats.starred.saturating_sub(1)
                 };
-                shared.outbox.push(Command::StarItem(id, starred));
+                shared.outbox.push(Command::StarItems(vec![id], starred));
                 self.requery_at = Some(Instant::now() + Duration::from_millis(700));
             }
             other => {
@@ -1437,24 +1493,285 @@ impl HistoryWindow {
         }
     }
 
-    fn confirm_delete_now(&mut self, shared: &mut Shared, id: ItemId) {
-        shared.outbox.push(Command::DeleteItem(id));
-        if let Some(idx) = self.items.iter().position(|m| m.id == id) {
-            let m = self.items.remove(idx);
+    /// The prompt's answer was yes: the cards go at once, the files on a worker. `refresh`
+    /// leaves them out until it is done.
+    fn delete_now(&mut self, shared: &mut Shared, ids: BTreeSet<ItemId>) {
+        let first = self.items.iter().position(|m| ids.contains(&m.id));
+        self.items.retain(|m| {
+            if !ids.contains(&m.id) {
+                return true;
+            }
             self.stats.count = self.stats.count.saturating_sub(1);
+            self.stats.bytes = self.stats.bytes.saturating_sub(m.bytes);
             if m.starred {
                 self.stats.starred = self.stats.starred.saturating_sub(1);
             }
             if m.kind != ItemKind::Image {
                 self.stats.recordings = self.stats.recordings.saturating_sub(1);
             }
-            // Keep the keyboard cursor near where the item was.
+            if let Some(a) = self
+                .apps
+                .iter_mut()
+                .find(|(a, _)| a.eq_ignore_ascii_case(&m.app))
+            {
+                a.1 = a.1.saturating_sub(1);
+            }
+            false
+        });
+        self.apps.retain(|(_, n)| *n > 0);
+        self.marked.clear();
+        self.anchor = None;
+        // Keep the keyboard cursor near where the first one was.
+        if let Some(i) = first {
             self.selected = self
                 .items
-                .get(idx.min(self.items.len().saturating_sub(1)))
+                .get(i.min(self.items.len().saturating_sub(1)))
                 .map(|m| m.id);
         }
-        self.requery_at = Some(Instant::now() + Duration::from_millis(500));
+        shared
+            .outbox
+            .push(Command::DeleteItems(ids.into_iter().collect()));
+    }
+
+    /// Draw the window. What was clicked goes into `asked`; besides the search text, nothing
+    /// changes until the frame is over.
+    fn draw(&mut self, ctx: &egui::Context, shared: &Shared, asked: &mut Asked) -> GridOut {
+        let look = Look {
+            p: uc::pal(shared),
+            accent: uc::accent(shared),
+            dark: shared.dark,
+            now: Local::now(),
+            ocr: shared.ocr.is_some(),
+        };
+        let hotkey = crate::settings_ui::ui_hotkey::display(&shared.config.hotkeys.region);
+        let retention = retention_summary(
+            shared.config.history.keep_days,
+            shared.config.history.max_gb,
+            self.stats.bytes,
+        );
+        let total_empty = self.stats.count == 0 && !self.filtering();
+        let take_focus = std::mem::take(&mut self.focus_search);
+        let mut out = GridOut {
+            cols: self.cols,
+            page_rows: self.page_rows,
+            card_px: self.card_px,
+            ..Default::default()
+        };
+        let waiting = self.requested.len().saturating_sub(self.textures.len());
+        let grid = Grid {
+            look: &look,
+            items: &self.items,
+            more: self.more,
+            selected: self.selected,
+            marked: &self.marked,
+            applied: &self.applied_search,
+            live: self.live.texture(),
+            requested: &self.requested,
+            failed: &self.failed,
+            room: MAX_QUEUED.saturating_sub(waiting),
+            scroll_to: self.scroll_to.take(),
+            scroll_top: std::mem::take(&mut self.scroll_top),
+            // Stays set until the selected card is drawn (the grid is virtualized and scrolls
+            // to it over a frame or two).
+            follow: self.focus_follow,
+            focused_before: self.focused_card,
+            key_menu: self.key_menu,
+        };
+        let textures = &mut self.textures;
+        let search = &mut self.search;
+
+        uc::root_ui(ctx, look.p.bg, |ui, rect| {
+            let sidebar = Rect::from_min_size(
+                rect.min + vec2(0.0, 8.0),
+                vec2(
+                    uc::sidebar_width(SIDEBAR_W, rect.width()),
+                    rect.height() - 8.0,
+                ),
+            );
+            let main = Rect::from_min_max(sidebar.right_top(), rect.right_bottom());
+            ui.painter().rect_filled(
+                main,
+                CornerRadius {
+                    nw: 8,
+                    ne: 0,
+                    sw: 0,
+                    se: 0,
+                },
+                look.p.layer,
+            );
+            uc::layer_edges(ui, main, 8.0, look.p.stroke);
+            let side = Sidebar {
+                look: &look,
+                stats: &self.stats,
+                filter: &self.filter,
+                apps: &self.apps,
+                retention: &retention,
+            };
+            draw_sidebar(ui, sidebar, &side, asked);
+
+            let inner = main.shrink2(vec2(22.0, 18.0));
+            let header = Rect::from_min_size(inner.min, vec2(inner.width(), 36.0));
+            draw_header(ui, header, &look, search, take_focus, self.date, asked);
+            let top = draw_notices(
+                ui,
+                inner,
+                header.bottom() + 14.0,
+                &look,
+                (!total_empty).then(|| results_line(grid.items.len(), grid.more, grid.applied)),
+                self.load_error.as_deref(),
+            );
+
+            // The action bar is there while something is selected; the grid ends above it.
+            let selected = grid
+                .selected
+                .and_then(|id| grid.items.iter().find(|m| m.id == id));
+            let bar_h = 56.0 + 28.0 * (theme::text_scale_now() - 1.0);
+            let bar = Rect::from_min_size(
+                pos2(inner.left(), inner.bottom() - bar_h),
+                vec2(inner.width(), bar_h),
+            );
+            let several = grid.marked.len() > 1;
+            let bottom = if selected.is_some() || several {
+                bar.top() - 12.0
+            } else {
+                inner.bottom()
+            };
+            let cards = Rect::from_min_max(
+                pos2(inner.left(), top),
+                pos2(inner.right(), bottom.max(top + 40.0)),
+            );
+            if grid.items.is_empty() {
+                draw_empty(ui, cards, &look, total_empty, &hotkey, asked);
+            } else {
+                draw_grid(ui, cards, &grid, textures, asked, &mut out);
+            }
+            if several {
+                draw_marked_bar(ui, bar, &grid, asked);
+            } else if let Some(m) = selected {
+                draw_action_bar(ui, bar, &look, m, asked);
+            }
+        });
+        out
+    }
+
+    /// Keep what the grid found out for the next frame, and see to who has the keyboard.
+    fn settle_focus(&mut self, ctx: &egui::Context, grid: &GridOut, wheel: bool) {
+        self.cols = grid.cols;
+        self.page_rows = grid.page_rows;
+        self.hover_card = grid.hover;
+        self.selected_drawn = grid.sel_drawn;
+        self.card_px = grid.card_px;
+        self.grid_focus = grid.has_focus;
+        if grid.focus_sel.is_some() {
+            self.selected = grid.focus_sel;
+        }
+        // A click or a wheel scroll takes over: the ring no longer chases the selection.
+        let pointer = wheel || ctx.input(|i| i.pointer.any_pressed());
+        self.focus_follow = self.focus_follow
+            && !grid.followed
+            && !pointer
+            && self.selected.is_some()
+            && ctx.memory(|m| m.focused().is_none());
+        // The keyboard's menu closed: its card has the keyboard again. (A card scrolled into
+        // view first opens it a frame later.)
+        if let Some((id, opens)) = self.key_menu {
+            let waiting = opens && !grid.sel_drawn && self.items.iter().any(|m| m.id == id);
+            self.key_menu = (grid.key_menu_open || waiting).then_some((id, waiting));
+            if self.key_menu.is_none() {
+                self.focus_follow = self.selected.is_some();
+            }
+            ctx.request_repaint();
+        }
+        // The delete prompt took the keyboard from a focused card: give it back.
+        // From anything else (the action bar's Delete), the same widget gets it back.
+        if !self.dialog_open() {
+            if std::mem::take(&mut self.dialog_from_grid) {
+                self.focus_follow = self.selected.is_some();
+                ctx.request_repaint();
+            } else if let Some(id) = self.focus_before_dialog
+                && self.dialog_was_open
+            {
+                ctx.memory_mut(|m| m.request_focus(id));
+                ctx.request_repaint();
+            }
+        }
+        self.dialog_was_open = self.dialog_open();
+        self.focused_card = grid.focused_card;
+        self.typing_prev = ctx.text_edit_focused();
+    }
+
+    /// The search text, the filter or the date range changed.
+    fn apply_filters(&mut self, ctx: &egui::Context, asked: &mut Asked) {
+        if asked.search_changed {
+            self.debounce.push(self.search.clone(), Instant::now());
+            ctx.request_repaint_after(Duration::from_millis(160));
+        }
+        if let Some(f) = asked.filter.take()
+            && f != self.filter
+        {
+            self.filter = f;
+            self.limit = PAGE;
+            self.dirty = true;
+            self.selected = None;
+            self.scroll_top = true;
+        }
+        if let Some(d) = asked.date {
+            self.date = d;
+            self.limit = PAGE;
+            self.dirty = true;
+            self.scroll_top = true;
+        }
+        if asked.clear_filters {
+            self.clear_filters();
+            // The button goes away with the empty state: the keyboard goes to the search.
+            self.focus_search = true;
+        }
+    }
+
+    /// Everything else that was clicked, or asked for with a key.
+    fn apply_clicks(&mut self, shared: &mut Shared, asked: &Asked) {
+        if asked.capture_region {
+            shared.outbox.push(Command::CaptureRegion);
+        }
+        if asked.open_retention {
+            shared.outbox.push(Command::OpenSettingsAt(
+                crate::settings_ui::Section::History,
+            ));
+        } else if asked.open_settings {
+            shared.outbox.push(Command::OpenSettings);
+        }
+        if asked.open_folder
+            && let Err(e) = stinkshot_platform::system::open_path(shared.history.folder())
+        {
+            shared.outbox.push(Command::Notify {
+                title: tr!("history.folder_error.title").into(),
+                body: crate::errors::report(
+                    "open history folder",
+                    &e,
+                    tr!("history.folder_error.fix"),
+                ),
+                error: true,
+            });
+        }
+        if let Some((id, mods)) = asked.clicked {
+            self.click_card(id, mods);
+        }
+        if let Some(id) = asked.drag {
+            self.drag_card(shared, id);
+        }
+        if asked.copy_marked {
+            self.copy_marked(shared);
+        }
+        if asked.star_marked {
+            self.star_marked(shared);
+        }
+        if asked.delete_marked {
+            self.confirm_delete_many = true;
+            self.confirm_fresh = true;
+        }
+        if let Some((act, id)) = asked.act {
+            self.do_act(shared, act, id);
+        }
     }
 }
 
@@ -1493,1459 +1810,45 @@ impl Surface for HistoryWindow {
         let live_id = if self.dialog_open() {
             None
         } else {
-            self.hover_card
-                .or(self.selected.filter(|_| focused && self.marked.is_empty()))
+            self.hover_card.or(self
+                .selected
+                .filter(|_| focused && self.marked.is_empty() && self.selected_drawn))
         };
         let live_meta = live_id.and_then(|id| self.items.iter().find(|m| m.id == id));
         self.live.update(ctx, live_meta, self.card_px);
-        let live_tex = self.live.texture();
 
-        let p = uc::pal(shared);
-        let accent = uc::accent(shared);
-        let now = Local::now();
-        let ocr_available = shared.ocr.is_some();
-        let hotkey_hint = crate::settings_ui::ui_hotkey::display(&shared.config.hotkeys.region);
-        let retention = retention_summary(
-            shared.config.history.keep_days,
-            shared.config.history.max_gb,
-            self.stats.bytes,
-        );
-        let folder = shared.history.folder().to_path_buf();
-
-        let GridKeys {
-            close: close_by_esc,
-            act: want_act,
-            copy_marked: want_copy_marked,
-            settings: want_settings,
-        } = self.read_keys(ctx, now_i);
-
-        // Frame state captured by the drawing closure (disjoint fields, no `self` methods).
-        let mut new_filter: Option<Filter> = None;
-        let mut new_date: Option<DateFilter> = None;
-        let mut clear_filters = false;
-        let mut open_folder = false;
-        let mut capture_region = false;
-        let mut open_settings = want_settings;
-        let mut open_retention = false;
-        let mut clicked: Option<ItemId> = None;
-        let mut drag_req: Option<ItemId> = None;
-        let mut act_req: Option<(Act, ItemId)> = want_act;
-        let mut to_request: Vec<ThumbKey> = Vec::new();
-        let mut want_more = false;
-        let mut search_changed = false;
-        let focus_search = std::mem::take(&mut self.focus_search);
-        let mut cols_out = self.cols;
-        let mut page_rows_out = self.page_rows;
-
-        let filter = self.filter.clone();
-        let stats = self.stats.clone();
-        let total_empty = stats.count == 0 && !self.filtering();
-        let load_error = self.load_error.clone();
-        let selected = self.selected;
-        let marked = self.marked.clone();
-        let is_sel = |id: ItemId| {
-            if marked.is_empty() {
-                selected == Some(id)
-            } else {
-                marked.contains(&id)
-            }
-        };
-        let mut bulk_copy = want_copy_marked;
-        let mut bulk_star = false;
-        let mut bulk_delete = false;
-        let mut click_mods = egui::Modifiers::NONE;
-        let scroll_to = self.scroll_to.take();
-        let scroll_top = std::mem::take(&mut self.scroll_top);
-        let mut grid_focus = false;
-        let mut hover_out = None;
-        let mut card_px_out = self.card_px;
-        // Stays set until the selected card is drawn (the grid is virtualized and scrolls to
-        // it over a frame or two).
-        let follow = self.focus_follow;
+        let mut asked = self.read_keys(ctx, now_i);
         // Sampled here: the grid's scroll area zeroes the delta when it takes the wheel.
         let wheel = ctx.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO);
-        let mut followed = false;
-        let focused_before = self.focused_card;
         if !self.dialog_open() && !self.dialog_was_open {
             self.focus_before_dialog = ctx.memory(|m| m.focused());
         }
-        let mut focused_card = None;
-        let mut focus_sel = None;
-        let date = self.date;
-        let more = self.more;
-        let applied = self.applied_search.clone();
-        let queue_room =
-            MAX_QUEUED.saturating_sub(self.requested.len().saturating_sub(self.textures.len()));
-        let items = &self.items;
-        let apps = &self.apps;
-        let textures = &mut self.textures;
-        let requested = &self.requested;
-        let failed = &self.failed;
-        let search = &mut self.search;
+        let grid = self.draw(ctx, shared, &mut asked);
 
-        uc::root_ui(ctx, p.bg, |ui, rect| {
-            let sidebar = Rect::from_min_size(
-                rect.min + vec2(0.0, 8.0),
-                vec2(SIDEBAR_W, rect.height() - 8.0),
-            );
-            let main = Rect::from_min_max(
-                pos2(rect.left() + SIDEBAR_W, rect.top() + 8.0),
-                rect.right_bottom(),
-            );
-            ui.painter().rect_filled(
-                main,
-                CornerRadius {
-                    nw: 8,
-                    ne: 0,
-                    sw: 0,
-                    se: 0,
-                },
-                p.layer,
-            );
-            uc::layer_edges(ui, main, 8.0, p.stroke);
-
-            // ---------------- Sidebar ----------------
-            let side = draw_sidebar(
-                ui,
-                sidebar,
-                &Sidebar {
-                    p,
-                    accent,
-                    dark: shared.dark,
-                    stats: &stats,
-                    filter: &filter,
-                    apps,
-                    retention: &retention,
-                },
-            );
-            if side.filter.is_some() {
-                new_filter = side.filter;
-            }
-            open_settings |= side.open_settings;
-            open_retention |= side.open_retention;
-
-            // ---------------- Main: header ----------------
-            let hover_fill = if shared.dark {
-                Color32::from_white_alpha(10)
-            } else {
-                Color32::from_black_alpha(8)
-            };
-            let inner = main.shrink2(vec2(22.0, 18.0));
-            let header = Rect::from_min_size(inner.min, vec2(inner.width(), 36.0));
-            // Size the folder button and date picker to their text so longer languages fit.
-            let text_w = |s: &str, f: egui::FontId| {
-                ui.painter()
-                    .layout_no_wrap(s.to_string(), f, p.text)
-                    .size()
-                    .x
-            };
-            let folder_w = (text_w(tr!("history.open_folder"), uc::font(13.0)) + 28.0).max(108.0);
-            let combo_font = egui::TextStyle::Button.resolve(ui.style());
-            // The combo is as wide as its selected text plus padding and the chevron.
-            let combo_w = (text_w(date.label(), combo_font) + 32.0).max(130.0);
-            // Laid out at the width the combo drew last frame, so the gaps on both sides
-            // stay even (its button adds padding and the chevron to `combo_w`).
-            let combo_w_id = ui.scope_id().with("hist_date_w");
-            let date_w = ui
-                .data(|d| d.get_temp::<f32>(combo_w_id))
-                .unwrap_or(combo_w);
-            let search_rect = Rect::from_min_max(
-                header.min,
-                pos2(
-                    (header.right() - folder_w - date_w - 20.0).max(header.left() + 80.0),
-                    header.bottom(),
-                ),
-            );
-            let search_id = ui.scope_id().with("hist_search");
-            let search_focused = ui.memory(|m| m.has_focus(search_id));
-            ui.painter()
-                .rect_filled(search_rect, CornerRadius::same(6), p.bg);
-            ui.painter().rect_stroke(
-                search_rect,
-                CornerRadius::same(6),
-                Stroke::new(1.0, p.stroke),
-                StrokeKind::Inside,
-            );
-            ui.painter().rect_filled(
-                Rect::from_min_max(
-                    pos2(search_rect.left() + 3.0, search_rect.bottom() - 2.0),
-                    pos2(search_rect.right() - 3.0, search_rect.bottom()),
-                ),
-                CornerRadius::same(1),
-                if search_focused || !search.is_empty() {
-                    accent
-                } else {
-                    p.stroke
-                },
-            );
-            widgets::paint_icon(
-                ui.painter(),
-                Rect::from_center_size(
-                    pos2(search_rect.left() + 20.0, search_rect.center().y),
-                    vec2(16.0, 16.0),
-                ),
-                Icon::Search,
-                p.text_secondary,
-            );
-            // The field fills the box's full height and centres its text (hint and typed
-            // text share one alignment), so it sits on the box's centre line at any scale.
-            let te_rect = Rect::from_min_max(
-                pos2(search_rect.left() + 38.0, search_rect.top()),
-                pos2(
-                    (search_rect.right() - 34.0).max(search_rect.left() + 39.0),
-                    search_rect.bottom(),
-                ),
-            );
-            let te = ui.scope_builder(UiBuilder::new().max_rect(te_rect), |ui| {
-                ui.add_sized(
-                    te_rect.size(),
-                    egui::TextEdit::singleline(search)
-                        .id(search_id)
-                        .frame(egui::Frame::NONE)
-                        .margin(egui::Margin::ZERO)
-                        .align(egui::Align2::LEFT_CENTER)
-                        .hint_text(
-                            egui::RichText::new(tr!("history.search.hint")).color(p.text_tertiary),
-                        )
-                        .font(uc::font(14.0))
-                        .min_size(te_rect.size())
-                        .desired_width(te_rect.width()),
-                )
-            });
-            crate::a11y::name_from_placeholder(&te.inner);
-            if focus_search {
-                te.inner.request_focus();
-            }
-            if te.inner.changed() {
-                search_changed = true;
-            }
-            if !search.is_empty() {
-                let cr = Rect::from_center_size(
-                    pos2(search_rect.right() - 18.0, search_rect.center().y),
-                    vec2(24.0, 24.0),
-                );
-                let cresp =
-                    ui.interact(cr, ui.scope_id().with("hist_search_clear"), Sense::click());
-                crate::a11y::role(&cresp, egui::accesskit::Role::Button);
-                if cresp.hovered() {
-                    ui.painter()
-                        .rect_filled(cr, CornerRadius::same(5), hover_fill);
-                }
-                widgets::paint_icon(
-                    ui.painter(),
-                    Rect::from_center_size(cr.center(), vec2(12.0, 12.0)),
-                    Icon::Close,
-                    p.text_secondary,
-                );
-                if cresp.on_hover_text(tr!("history.search.clear")).clicked() {
-                    search.clear();
-                    search_changed = true;
-                }
-            }
-            let date_rect = Rect::from_min_size(
-                pos2(search_rect.right() + 10.0, header.top()),
-                vec2(date_w, 36.0),
-            );
-            ui.scope_builder(
-                UiBuilder::new()
-                    .max_rect(date_rect)
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                |ui| {
-                    ui.spacing_mut().interact_size.y = 36.0;
-                    let mut d = date;
-                    let combo = egui::ComboBox::from_id_salt("hist_date")
-                        .icon(widgets::combo_chevron)
-                        .selected_text(d.label())
-                        .width(combo_w - 28.0)
-                        .show_ui(ui, |ui| {
-                            crate::theme::popup_rows(ui);
-                            for opt in DateFilter::ALL {
-                                if ui.selectable_value(&mut d, opt, opt.label()).clicked() {
-                                    widgets::close_combo(ui);
-                                }
-                            }
-                        });
-                    widgets::combo_refocus(&combo.response);
-                    crate::a11y::name(&combo.response, tr!("history.date.filter"));
-                    let drawn = combo.response.rect.width();
-                    if (drawn - date_w).abs() > 0.5 {
-                        ui.data_mut(|d| d.insert_temp(combo_w_id, drawn));
-                        ui.ctx().request_repaint();
-                    }
-                    if d != date {
-                        new_date = Some(d);
-                    }
-                },
-            );
-            let folder_rect = Rect::from_min_size(
-                pos2(date_rect.right() + 10.0, header.top()),
-                vec2(folder_w, 36.0),
-            );
-            if uc::rect_button(
-                ui,
-                "open_folder",
-                folder_rect,
-                tr!("history.open_folder"),
-                uc::BtnKind::Neutral,
-                true,
-                p,
-                accent,
-            )
-            .clicked()
-            {
-                open_folder = true;
-            }
-
-            // ---------------- Main: status line + notices ----------------
-            let mut top = header.bottom() + 14.0;
-            if !total_empty {
-                let line = results_line(items.len(), more, &applied);
-                ui.painter().text(
-                    pos2(inner.left(), top),
-                    Align2::LEFT_TOP,
-                    line,
-                    uc::font(13.0),
-                    p.text_secondary,
-                );
-                top += 24.0 * theme::text_scale_now();
-            }
-            if !ocr_available && !total_empty {
-                // Text search needs a recognition language (not worth a nag while there is
-                // nothing to search); the button opens the Windows page that adds one, like
-                // Settings > History.
-                let label = tr!("history.no_ocr.add");
-                let btn_w = ui
-                    .painter()
-                    .layout_no_wrap(label.to_string(), uc::font(13.0), p.text)
-                    .size()
-                    .x
-                    + 28.0;
-                let g = ui.painter().layout(
-                    tr!("history.no_ocr").to_string(),
-                    uc::font(12.0),
-                    p.text_secondary,
-                    (inner.width() - 28.0 - btn_w - 12.0).max(80.0),
-                );
-                let r = Rect::from_min_size(
-                    pos2(inner.left(), top),
-                    vec2(inner.width(), (g.size().y + 20.0).max(48.0)),
-                );
-                uc::card(ui, r, 8, p.card, p.stroke);
-                let text_y = r.center().y - g.size().y / 2.0;
-                ui.painter()
-                    .galley(pos2(r.left() + 14.0, text_y), g, p.text_secondary);
-                let br = Rect::from_min_size(
-                    pos2(r.right() - 8.0 - btn_w, r.center().y - 16.0),
-                    vec2(btn_w, 32.0),
-                );
-                if uc::rect_button(
-                    ui,
-                    "no_ocr_add",
-                    br,
-                    label,
-                    uc::BtnKind::Neutral,
-                    true,
-                    p,
-                    accent,
-                )
-                .clicked()
-                    && let Err(e) = stinkshot_platform::system::open_path(std::path::Path::new(
-                        crate::settings_ui::LANGUAGE_SETTINGS_URI,
-                    ))
-                {
-                    log::warn!("open language settings: {e:#}");
-                }
-                top = r.bottom() + 12.0;
-            }
-            if let Some(err) = &load_error {
-                let g = ui.painter().layout(
-                    err.clone(),
-                    uc::font(12.0),
-                    p.danger,
-                    inner.width() - 28.0,
-                );
-                let r = Rect::from_min_size(
-                    pos2(inner.left(), top),
-                    vec2(inner.width(), g.size().y + 20.0),
-                );
-                ui.painter()
-                    .rect_filled(r, CornerRadius::same(8), uc::with_alpha(p.danger, 28));
-                ui.painter().galley(r.min + vec2(14.0, 10.0), g, p.danger);
-                top = r.bottom() + 12.0;
-            }
-
-            // ---------------- Main: action bar (bottom) ----------------
-            let sel_meta = selected.and_then(|id| items.iter().find(|m| m.id == id));
-            let bar_h = 56.0 + 28.0 * (theme::text_scale_now() - 1.0);
-            let bar_rect = Rect::from_min_size(
-                pos2(inner.left(), inner.bottom() - bar_h),
-                vec2(inner.width(), bar_h),
-            );
-            let grid_bottom = if sel_meta.is_some() || marked.len() > 1 {
-                bar_rect.top() - 12.0
-            } else {
-                inner.bottom()
-            };
-            let grid_rect = Rect::from_min_max(
-                pos2(inner.left(), top),
-                pos2(inner.right(), grid_bottom.max(top + 40.0)),
-            );
-
-            // ---------------- Main: grid / empty states ----------------
-            if items.is_empty() {
-                let c = Rect::from_center_size(
-                    grid_rect.center(),
-                    vec2(grid_rect.width().min(460.0), 220.0),
-                );
-                let (icon, title, body) = if total_empty {
-                    (
-                        Icon::History,
-                        tr!("history.empty.title").to_string(),
-                        empty_hint(&hotkey_hint),
-                    )
-                } else {
-                    (
-                        Icon::Search,
-                        tr!("history.nomatch.title").to_string(),
-                        tr!("history.nomatch.body").to_string(),
-                    )
-                };
-                // No captures at all: the logo turning slowly (one turn per 12 s, like the
-                // About page). No search results, or no logo frames yet: an icon on a soft
-                // disc, so the empty state still has a focal point.
-                let ctx = ui.ctx().clone();
-                let orb = total_empty
-                    .then(|| {
-                        let t = ctx.input(|i| i.time);
-                        crate::logo_anim::orb_at(
-                            &ctx,
-                            6.0 / crate::logo_anim::FRAMES as f64 + t / 12.0,
-                        )
-                    })
-                    .flatten();
-                if let Some(tex) = orb {
-                    let side = 92.0;
-                    ui.painter().image(
-                        tex,
-                        Rect::from_center_size(
-                            pos2(c.center().x, c.top() + 14.0),
-                            vec2(side, side),
-                        ),
-                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                        Color32::WHITE,
-                    );
-                    if crate::logo_anim::animations_on() {
-                        ctx.request_repaint_after(std::time::Duration::from_millis(33));
-                    }
-                } else {
-                    ui.painter().circle_filled(
-                        pos2(c.center().x, c.top() + 20.0),
-                        34.0,
-                        theme::subtle_fill(shared.dark, 1),
-                    );
-                    widgets::paint_icon(
-                        ui.painter(),
-                        Rect::from_center_size(
-                            pos2(c.center().x, c.top() + 20.0),
-                            vec2(36.0, 36.0),
-                        ),
-                        icon,
-                        p.text_secondary,
-                    );
-                }
-                ui.painter().text(
-                    pos2(c.center().x, c.top() + 70.0),
-                    Align2::CENTER_TOP,
-                    title,
-                    theme::semibold(20.0),
-                    p.text,
-                );
-                // Centre every wrapped line, not just the block.
-                let mut job = egui::text::LayoutJob::simple(
-                    body,
-                    uc::font(13.0),
-                    p.text_secondary,
-                    c.width().min(400.0),
-                );
-                job.halign = egui::Align::Center;
-                job.round_output_to_gui = true;
-                let g = ui.painter().layout_job(job);
-                let gh = g.size().y;
-                ui.painter()
-                    .galley(pos2(c.center().x, c.top() + 102.0), g, p.text_secondary);
-                let b = Rect::from_center_size(
-                    pos2(c.center().x, c.top() + 102.0 + gh + 36.0),
-                    vec2(180.0, 34.0),
-                );
-                if total_empty {
-                    if uc::rect_button(
-                        ui,
-                        "empty_capture",
-                        b,
-                        tr!("history.empty.capture"),
-                        uc::BtnKind::Accent,
-                        true,
-                        p,
-                        accent,
-                    )
-                    .clicked()
-                    {
-                        capture_region = true;
-                    }
-                } else if uc::rect_button(
-                    ui,
-                    "empty_clear",
-                    b,
-                    tr!("history.clear_filters"),
-                    uc::BtnKind::Neutral,
-                    true,
-                    p,
-                    accent,
-                )
-                .clicked()
-                {
-                    clear_filters = true;
-                }
-            } else {
-                let now_local = now;
-                ui.scope_builder(UiBuilder::new().max_rect(grid_rect), |ui| {
-                    let mut grid = ScrollArea::vertical()
-                        .id_salt("hist_grid")
-                        .wheel_scroll_multiplier(uc::wheel_multiplier(grid_rect.height()))
-                        .auto_shrink([false, false]);
-                    if scroll_top {
-                        grid = grid.vertical_scroll_offset(0.0);
-                    }
-                    grid.show_viewport(ui, |ui, viewport| {
-                        let avail_w = ui.available_width();
-                        let (cols, card_w) = grid_layout(avail_w, MIN_CARD_W, GAP);
-                        cols_out = cols;
-                        let nrows = items.len().div_ceil(cols);
-                        let pitch = card_h() + GAP;
-                        page_rows_out = ((viewport.height() / pitch) as usize).max(1);
-                        let total_h = nrows as f32 * pitch;
-                        let (full, _) =
-                            ui.allocate_exact_size(vec2(avail_w, total_h), Sense::hover());
-                        let cell = |i: usize| {
-                            let (row, col) = (i / cols, i % cols);
-                            Rect::from_min_size(
-                                full.min + vec2(col as f32 * (card_w + GAP), row as f32 * pitch),
-                                vec2(card_w, card_h()),
-                            )
-                        };
-                        if let Some(id) = scroll_to
-                            && let Some(i) = items.iter().position(|m| m.id == id)
-                        {
-                            ui.scroll_to_rect(cell(i).expand(GAP / 2.0), None);
-                        }
-                        let rows = visible_rows(viewport.min.y, viewport.height(), pitch, nrows, 1);
-                        if rows.end >= nrows.saturating_sub(1) && more {
-                            want_more = true;
-                        }
-                        let mut room = queue_room;
-                        for row in rows {
-                            for col in 0..cols {
-                                let i = row * cols + col;
-                                let Some(m) = items.get(i) else { break };
-                                let r = cell(i);
-                                if !ui.is_rect_visible(r) {
-                                    continue;
-                                }
-                                let key = ThumbKey {
-                                    id: m.id,
-                                    bytes: m.bytes,
-                                };
-                                let live = live_tex.filter(|(id, ..)| *id == m.id);
-                                let tex = match live {
-                                    Some((_, t, size)) => Some((t, size)),
-                                    None => textures.get(&key).map(|t| (t.id(), t.size())),
-                                };
-                                // Videos too: one is stored when the recording is
-                                // saved, and a missing one just fails once.
-                                if tex.is_none()
-                                    && !requested.contains(&key)
-                                    && !failed.contains(&key)
-                                    && room > 0
-                                {
-                                    to_request.push(key);
-                                    room -= 1;
-                                }
-                                let resp = ui.interact(
-                                    r,
-                                    ui.scope_id().with(("hist_card", m.id)),
-                                    Sense::click_and_drag(),
-                                );
-                                if resp.drag_started_by(egui::PointerButton::Primary) {
-                                    drag_req = Some(m.id);
-                                }
-                                crate::a11y::describe_with(
-                                    &resp,
-                                    egui::accesskit::Role::ListBoxOption,
-                                    Some(is_sel(m.id)),
-                                    || crate::a11y::item_name(m),
-                                );
-                                grid_focus |= resp.has_focus();
-                                // Focus and selection are one cursor: Tab onto a card
-                                // selects it, the arrows move the selection (not egui's
-                                // focus) and the ring follows.
-                                if resp.has_focus() {
-                                    ui.memory_mut(|mem| {
-                                        mem.set_focus_lock_filter(
-                                            resp.id,
-                                            egui::EventFilter {
-                                                horizontal_arrows: true,
-                                                vertical_arrows: true,
-                                                ..Default::default()
-                                            },
-                                        )
-                                    });
-                                }
-                                if follow {
-                                    if selected == Some(m.id) {
-                                        resp.request_focus();
-                                        followed = true;
-                                        grid_focus = true;
-                                    } else if resp.has_focus() {
-                                        // The card left behind gives up the keyboard, or
-                                        // Enter would click it as well.
-                                        resp.surrender_focus();
-                                    }
-                                } else if resp.has_focus()
-                                    && focused_before != Some(m.id)
-                                    && selected != Some(m.id)
-                                {
-                                    // Newly focused (Tab, or a screen reader's focus
-                                    // action, which never reports `gained_focus`).
-                                    focus_sel = Some(m.id);
-                                }
-                                if resp.has_focus() {
-                                    focused_card = Some(m.id);
-                                }
-                                // The star and trash buttons sit on top of the card and
-                                // take its hover, so `resp.hovered()` alone goes false
-                                // over them; the buttons would hide, the card would get
-                                // the hover back and they'd flash every frame.
-                                let hovered = resp.hovered() || ui.rect_contains_pointer(r);
-                                if hovered {
-                                    hover_out = Some(m.id);
-                                }
-                                let ppp = ui.ctx().pixels_per_point();
-                                card_px_out = (
-                                    (r.width() * ppp).round() as u32,
-                                    (THUMB_H * ppp).round() as u32,
-                                );
-                                paint_card(
-                                    ui,
-                                    r,
-                                    m,
-                                    tex,
-                                    p,
-                                    accent,
-                                    is_sel(m.id),
-                                    hovered,
-                                    now_local,
-                                    failed.contains(&key),
-                                    &applied,
-                                    live.is_some(),
-                                );
-                                // Star button.
-                                let star_r = Rect::from_center_size(
-                                    pos2(r.right() - 24.0, r.top() + 24.0),
-                                    vec2(30.0, 30.0),
-                                );
-                                if m.starred || hovered {
-                                    let sresp = ui.interact(
-                                        star_r,
-                                        ui.scope_id().with(("hist_star", m.id)),
-                                        Sense::CLICK,
-                                    );
-                                    sresp.widget_info(|| {
-                                        egui::WidgetInfo::labeled(
-                                            egui::Role::Button,
-                                            true,
-                                            if m.starred {
-                                                tr!("history.act.unstar")
-                                            } else {
-                                                tr!("history.act.star")
-                                            },
-                                        )
-                                    });
-                                    let (icon, col) = if m.starred {
-                                        (Icon::StarFilled, STAR_COLOR)
-                                    } else {
-                                        (
-                                            Icon::Star,
-                                            Color32::from_white_alpha(if sresp.hovered() {
-                                                255
-                                            } else {
-                                                215
-                                            }),
-                                        )
-                                    };
-                                    ui.painter().circle_filled(
-                                        star_r.center(),
-                                        15.0,
-                                        Color32::from_black_alpha(if sresp.hovered() {
-                                            235
-                                        } else {
-                                            205
-                                        }),
-                                    );
-                                    widgets::paint_icon(
-                                        ui.painter(),
-                                        Rect::from_center_size(star_r.center(), vec2(18.0, 18.0)),
-                                        icon,
-                                        col,
-                                    );
-                                    if sresp
-                                        .on_hover_text(if m.starred {
-                                            tr!("history.act.unstar")
-                                        } else {
-                                            tr!("history.act.star")
-                                        })
-                                        .clicked()
-                                    {
-                                        act_req = Some((Act::ToggleStar, m.id));
-                                        clicked = Some(m.id);
-                                        continue;
-                                    }
-                                }
-                                // Delete button, next to the star. Starred captures don't
-                                // get one (deleting them still works from the menu and
-                                // the action bar, with the starred warning).
-                                if hovered && !m.starred {
-                                    let del_r = Rect::from_center_size(
-                                        pos2(r.right() - 60.0, r.top() + 24.0),
-                                        vec2(30.0, 30.0),
-                                    );
-                                    let dresp = ui.interact(
-                                        del_r,
-                                        ui.scope_id().with(("hist_del", m.id)),
-                                        Sense::CLICK,
-                                    );
-                                    dresp.widget_info(|| {
-                                        egui::WidgetInfo::labeled(
-                                            egui::Role::Button,
-                                            true,
-                                            tr!("history.act.delete"),
-                                        )
-                                    });
-                                    ui.painter().circle_filled(
-                                        del_r.center(),
-                                        15.0,
-                                        Color32::from_black_alpha(if dresp.hovered() {
-                                            235
-                                        } else {
-                                            205
-                                        }),
-                                    );
-                                    widgets::paint_icon(
-                                        ui.painter(),
-                                        Rect::from_center_size(del_r.center(), vec2(18.0, 18.0)),
-                                        Icon::Trash,
-                                        Color32::from_white_alpha(if dresp.hovered() {
-                                            255
-                                        } else {
-                                            215
-                                        }),
-                                    );
-                                    if dresp.on_hover_text(tr!("history.act.delete")).clicked() {
-                                        act_req = Some((Act::Delete, m.id));
-                                        clicked = Some(m.id);
-                                        continue;
-                                    }
-                                }
-                                if resp.clicked() {
-                                    clicked = Some(m.id);
-                                    click_mods = ui.input(|i| i.modifiers);
-                                } else if resp.secondary_clicked() {
-                                    clicked = Some(m.id);
-                                }
-                                if resp.double_clicked() {
-                                    act_req = Some((primary_act(m), m.id));
-                                }
-                                resp.context_menu(|ui| {
-                                    crate::theme::menu_rows(ui);
-                                    for act in Act::MENU {
-                                        let enabled = act.enabled(m, ocr_available);
-                                        let b = ui
-                                            .add_enabled(enabled, egui::Button::new(act.label(m)));
-                                        let b = match act.disabled_reason(m, ocr_available) {
-                                            Some(why) => b.on_disabled_hover_text(why),
-                                            None => b,
-                                        };
-                                        if b.clicked() {
-                                            act_req = Some((act, m.id));
-                                            clicked = Some(m.id);
-                                            ui.close();
-                                        }
-                                    }
-                                });
-                            }
-                        }
-                    });
-                });
-            }
-
-            // Action bar contents.
-            if marked.len() > 1 {
-                uc::card(ui, bar_rect, 8, p.card, p.stroke);
-                let picked: Vec<&ItemMeta> =
-                    items.iter().filter(|m| marked.contains(&m.id)).collect();
-                let bytes: u64 = picked.iter().map(|m| m.bytes).sum();
-                let all_starred = picked.iter().all(|m| m.starred);
-                ui.painter().text(
-                    pos2(bar_rect.left() + 14.0, bar_rect.top() + 10.0),
-                    Align2::LEFT_TOP,
-                    tr!("history.multi.count", n = marked.len()),
-                    uc::font(13.0),
-                    p.text,
-                );
-                ui.painter().text(
-                    pos2(
-                        bar_rect.left() + 14.0,
-                        bar_rect.top() + 10.0 + 21.0 * theme::text_scale_now(),
-                    ),
-                    Align2::LEFT_TOP,
-                    uc::fmt_bytes(bytes),
-                    uc::font(12.0),
-                    p.text_tertiary,
-                );
-                let row_w = 3.0 * 34.0 + 2.0 * 4.0;
-                let btns = Rect::from_min_max(
-                    pos2(bar_rect.right() - 10.0 - row_w, bar_rect.top()),
-                    pos2(bar_rect.right() - 10.0, bar_rect.bottom()),
-                );
-                ui.scope_builder(
-                    UiBuilder::new()
-                        .max_rect(btns)
-                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        let (icon, tip) = if all_starred {
-                            (Icon::StarFilled, tr!("history.multi.unstar"))
-                        } else {
-                            (Icon::Star, tr!("history.multi.star"))
-                        };
-                        bulk_copy |=
-                            widgets::icon_button(ui, Icon::Copy, tr!("history.multi.copy"), false)
-                                .clicked();
-                        bulk_star = widgets::icon_button(ui, icon, tip, all_starred).clicked();
-                        bulk_delete =
-                            widgets::icon_button(ui, Icon::Trash, tr!("history.act.delete"), false)
-                                .clicked();
-                    },
-                );
-            } else if let Some(m) = sel_meta {
-                uc::card(ui, bar_rect, 8, p.card, p.stroke);
-                let text_w = (bar_rect.width() - 28.0 - 8.0 * 36.0 - 130.0).max(80.0);
-                let mut job = egui::text::LayoutJob::single_section(
-                    item_title(m),
-                    egui::TextFormat::simple(uc::font(13.0), p.text),
-                );
-                job.wrap = egui::text::TextWrapping {
-                    max_width: text_w,
-                    max_rows: 1,
-                    break_anywhere: true,
-                    overflow_character: Some('\u{2026}'),
-                };
-                let g = ui.painter().layout_job(job);
-                ui.painter().galley(
-                    pos2(bar_rect.left() + 14.0, bar_rect.top() + 10.0),
-                    g,
-                    p.text,
-                );
-                ui.painter().text(
-                    pos2(
-                        bar_rect.left() + 14.0,
-                        bar_rect.top() + 10.0 + 21.0 * theme::text_scale_now(),
-                    ),
-                    Align2::LEFT_TOP,
-                    format!(
-                        "{} \u{b7} {}",
-                        item_meta_line(m, now),
-                        uc::fmt_bytes(m.bytes)
-                    ),
-                    uc::font(12.0),
-                    p.text_tertiary,
-                );
-                let btns = Rect::from_min_max(
-                    pos2(bar_rect.left() + 14.0 + text_w + 8.0, bar_rect.top()),
-                    pos2(bar_rect.right() - 10.0, bar_rect.bottom()),
-                );
-                // Laid out left to right so Tab runs from the primary button to Delete;
-                // the row is pushed to the right edge by its known width.
-                let primary = primary_act(m);
-                let primary_label = primary.label(m);
-                let row_w = widgets::accent_button_width(ui, primary_label) + 6.0 * (34.0 + 4.0);
-                let btns = Rect::from_min_max(
-                    pos2((btns.right() - row_w).max(btns.left()), btns.top()),
-                    btns.max,
-                );
-                ui.scope_builder(
-                    UiBuilder::new()
-                        .max_rect(btns)
-                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        if widgets::accent_button(ui, primary_label).clicked() {
-                            act_req = Some((primary, m.id));
-                        }
-                        let mut icon_act =
-                            |ui: &mut egui::Ui, act: Act, icon: Icon, selected_look: bool| {
-                                let enabled = act.enabled(m, ocr_available);
-                                let tip = act
-                                    .disabled_reason(m, ocr_available)
-                                    .map(|w| format!("{} ({w})", act.label(m)))
-                                    .unwrap_or_else(|| act.label(m).to_string());
-                                let r = ui
-                                    .add_enabled_ui(enabled, |ui| {
-                                        widgets::icon_button(ui, icon, &tip, selected_look)
-                                    })
-                                    .inner;
-                                if r.clicked() {
-                                    act_req = Some((act, m.id));
-                                }
-                            };
-                        icon_act(ui, Act::Pin, Icon::Pin, false);
-                        icon_act(ui, Act::CopyImage, Icon::Copy, false);
-                        icon_act(ui, Act::CopyText, Icon::Ocr, false);
-                        icon_act(ui, Act::Reveal, Icon::Folder, false);
-                        icon_act(
-                            ui,
-                            Act::ToggleStar,
-                            if m.starred {
-                                Icon::StarFilled
-                            } else {
-                                Icon::Star
-                            },
-                            m.starred,
-                        );
-                        icon_act(ui, Act::Delete, Icon::Trash, false);
-                    },
-                );
-            }
-        });
-
-        // ---------------- Apply the frame's results ----------------
-        self.cols = cols_out;
-        self.page_rows = page_rows_out;
-        self.hover_card = hover_out;
-        self.card_px = card_px_out;
-        self.grid_focus = grid_focus;
-        if focus_sel.is_some() {
-            self.selected = focus_sel;
-        }
-        // A click or a wheel scroll takes over: the ring no longer chases the selection.
-        let pointer = wheel || ctx.input(|i| i.pointer.any_pressed());
-        self.focus_follow = follow
-            && !followed
-            && !pointer
-            && self.selected.is_some()
-            && ctx.memory(|m| m.focused().is_none());
-        // The delete prompt took the keyboard from a focused card: give it back.
-        // From anything else (the action bar's Delete), the same widget gets it back.
-        if !self.dialog_open() {
-            if std::mem::take(&mut self.dialog_from_grid) {
-                self.focus_follow = self.selected.is_some();
-                ctx.request_repaint();
-            } else if let Some(id) = self.focus_before_dialog
-                && self.dialog_was_open
-            {
-                ctx.memory_mut(|m| m.request_focus(id));
-                ctx.request_repaint();
-            }
-        }
-        self.dialog_was_open = self.dialog_open();
-        self.focused_card = focused_card;
-        self.typing_prev = ctx.text_edit_focused();
-        if search_changed {
-            self.debounce.push(self.search.clone(), Instant::now());
-            ctx.request_repaint_after(Duration::from_millis(160));
-        }
-        if let Some(f) = new_filter
-            && f != self.filter
-        {
-            self.filter = f;
-            self.limit = PAGE;
-            self.dirty = true;
-            self.selected = None;
-            self.scroll_top = true;
-        }
-        if let Some(d) = new_date {
-            self.date = d;
-            self.limit = PAGE;
-            self.dirty = true;
-            self.scroll_top = true;
-        }
-        if clear_filters {
-            self.clear_filters();
-        }
-        if want_more && !self.dirty {
+        self.settle_focus(ctx, &grid, wheel);
+        self.apply_filters(ctx, &mut asked);
+        if grid.want_more && !self.dirty {
             self.limit += PAGE;
             self.dirty = true;
         }
-        if capture_region {
-            shared.outbox.push(Command::CaptureRegion);
-        }
-        if open_retention {
-            shared.outbox.push(Command::OpenSettingsAt(
-                crate::settings_ui::Section::History,
-            ));
-        } else if open_settings {
-            shared.outbox.push(Command::OpenSettings);
-        }
-        if open_folder && let Err(e) = stinkshot_platform::system::open_path(&folder) {
-            shared.outbox.push(Command::Notify {
-                title: tr!("history.folder_error.title").into(),
-                body: crate::errors::report(
-                    "open history folder",
-                    &e,
-                    tr!("history.folder_error.fix"),
-                ),
-                error: true,
-            });
-        }
-        if let Some(id) = clicked {
-            self.click_card(id, click_mods);
-        }
-        if let Some(id) = drag_req {
-            self.drag_card(shared, id);
-        }
-        if bulk_copy {
-            self.copy_marked(shared);
-        }
-        if bulk_star {
-            self.star_marked(shared);
-        }
-        if bulk_delete {
-            self.confirm_delete_many = true;
-            self.confirm_fresh = true;
-        }
-        if let Some((act, id)) = act_req {
-            self.do_act(shared, act, id);
-        }
+        self.apply_clicks(shared, &asked);
         self.open_pending(ctx, shared);
-        if !to_request.is_empty()
+        if !grid.to_request.is_empty()
             && let Some(w) = &self.worker
         {
-            w.enqueue(&to_request);
-            self.requested.extend(to_request);
+            w.enqueue(&grid.to_request);
+            self.requested.extend(grid.to_request);
         }
 
-        self.delete_prompt(ctx, shared, p, accent);
+        let accent = uc::accent(shared);
+        self.delete_prompt(ctx, shared, uc::pal(shared), accent);
         self.show_player(ctx, shared, accent);
 
-        if close_by_esc || ctx.input(|i| i.viewport().close_requested()) {
+        if asked.close || ctx.input(|i| i.viewport().close_requested()) {
             SurfaceStatus::Close
         } else {
             SurfaceStatus::Open
         }
-    }
-}
-
-/// A snippet as one line of text: matched words in the main text color and semibold, the
-/// rest in the tertiary grey.
-fn snippet_job(s: &Snippet, p: &theme::Palette) -> egui::text::LayoutJob {
-    let plain = egui::TextFormat::simple(uc::font(12.0), p.text_tertiary);
-    let mark = egui::TextFormat::simple(theme::semibold(12.0), p.text);
-    let mut job = egui::text::LayoutJob::default();
-    let mut at = 0;
-    for r in &s.marks {
-        job.append(&s.text[at..r.start], 0.0, plain.clone());
-        job.append(&s.text[r.clone()], 0.0, mark.clone());
-        at = r.end;
-    }
-    job.append(&s.text[at..], 0.0, plain);
-    job
-}
-
-/// What the sidebar shows.
-struct Sidebar<'a> {
-    p: &'a theme::Palette,
-    accent: Color32,
-    dark: bool,
-    stats: &'a Stats,
-    filter: &'a Filter,
-    /// Source apps with their capture counts.
-    apps: &'a [(String, u64)],
-    /// "Keeping 30 days · 1.2 GB used".
-    retention: &'a str,
-}
-
-/// What was clicked in the sidebar this frame.
-#[derive(Default)]
-struct SidebarOut {
-    filter: Option<Filter>,
-    open_settings: bool,
-    open_retention: bool,
-}
-
-/// One sidebar row: the selection or hover fill, the label on one line with an ellipsis,
-/// and the count at the right.
-fn paint_nav_row(ui: &egui::Ui, s: &Sidebar<'_>, r: Rect, hovered: bool, row: (String, u64, bool)) {
-    let (label, count, active) = row;
-    let fill = |strong: u8, soft: u8| {
-        if s.dark {
-            Color32::from_white_alpha(strong)
-        } else {
-            Color32::from_black_alpha(soft)
-        }
-    };
-    if active {
-        ui.painter()
-            .rect_filled(r, CornerRadius::same(6), fill(18, 14));
-        ui.painter().rect_filled(
-            Rect::from_min_size(pos2(r.left() + 2.0, r.center().y - 8.0), vec2(3.0, 16.0)),
-            CornerRadius::same(2),
-            s.accent,
-        );
-    } else if hovered {
-        ui.painter()
-            .rect_filled(r, CornerRadius::same(6), fill(10, 8));
-    }
-    let mut job = egui::text::LayoutJob::single_section(
-        label,
-        egui::TextFormat::simple(uc::font(13.0), s.p.text),
-    );
-    job.wrap = egui::text::TextWrapping {
-        max_width: r.width() - 20.0 - 52.0,
-        max_rows: 1,
-        break_anywhere: true,
-        overflow_character: Some('\u{2026}'),
-    };
-    let g = ui.painter().layout_job(job);
-    ui.painter().galley(
-        pos2(r.left() + 12.0, r.center().y - g.size().y / 2.0),
-        g,
-        s.p.text,
-    );
-    ui.painter().text(
-        pos2(r.right() - 10.0, r.center().y),
-        Align2::RIGHT_CENTER,
-        uc::fmt_thousands(count),
-        uc::font(13.0),
-        s.p.text_tertiary,
-    );
-}
-
-/// The sidebar: All Captures, Starred and Recordings, the source apps (scrolling), the
-/// retention summary and the link to Settings.
-fn draw_sidebar(ui: &mut egui::Ui, sidebar: Rect, s: &Sidebar<'_>) -> SidebarOut {
-    let mut out = SidebarOut::default();
-    let p = s.p;
-    let mut y = sidebar.top() + 8.0;
-    let fixed = [
-        (tr!("history.nav.all"), s.stats.count, Filter::All, "all"),
-        (
-            tr!("history.nav.starred"),
-            s.stats.starred,
-            Filter::Starred,
-            "starred",
-        ),
-        (
-            tr!("history.nav.recordings"),
-            s.stats.recordings,
-            Filter::Recordings,
-            "rec",
-        ),
-    ];
-    for (label, count, filter, id) in fixed {
-        let r = Rect::from_min_size(
-            pos2(sidebar.left() + 12.0, y),
-            vec2(SIDEBAR_W - 24.0, SIDEBAR_ROW_H),
-        );
-        y += SIDEBAR_ROW_H + SIDEBAR_ROW_GAP;
-        let resp = ui.interact(
-            r,
-            ui.scope_id().with(("hist_nav", id.to_string())),
-            Sense::click(),
-        );
-        let active = *s.filter == filter;
-        crate::a11y::describe(&resp, egui::accesskit::Role::Tab, label, Some(active));
-        paint_nav_row(ui, s, r, resp.hovered(), (label.to_string(), count, active));
-        if resp.clicked() {
-            out.filter = Some(filter);
-        }
-    }
-    y += 14.0;
-    // No heading over an empty list.
-    if !s.apps.is_empty() {
-        ui.painter().text(
-            pos2(sidebar.left() + 22.0, y),
-            Align2::LEFT_TOP,
-            tr!("history.nav.source_app"),
-            uc::font(12.0),
-            p.text_tertiary,
-        );
-    }
-    y += 24.0;
-
-    // Footer first so the app list knows how much room it has.
-    let footer_g = ui.painter().layout(
-        s.retention.to_owned(),
-        uc::font(12.0),
-        p.text_tertiary,
-        SIDEBAR_W - 44.0,
-    );
-    let footer_h = footer_g.size().y + 24.0;
-    // Link to Settings at the very bottom (same place as Settings' link to History).
-    if uc::sidebar_link(
-        ui,
-        sidebar,
-        Icon::Settings,
-        tr!("history.nav.settings"),
-        "Ctrl+,",                                         // l10n-ok
-        &tr!("history.nav.settings_tip", key = "Ctrl+,"), // l10n-ok
-        s.dark,
-    )
-    .clicked()
-    {
-        out.open_settings = true;
-    }
-    let footer_top = uc::sidebar_link_top(sidebar) - footer_h + 8.0;
-    // The retention summary links straight to Settings > History, where it is changed.
-    let footer_link = Rect::from_min_size(
-        pos2(sidebar.left() + 12.0, footer_top + 4.0),
-        vec2(SIDEBAR_W - 24.0, footer_g.size().y + 16.0),
-    );
-    let footer_resp = ui
-        .interact(
-            footer_link,
-            ui.scope_id().with("hist_retention"),
-            Sense::click(),
-        )
-        .on_hover_text(tr!("history.retention.tip"));
-    crate::a11y::role(&footer_resp, egui::accesskit::Role::Link);
-    if footer_resp.hovered() {
-        ui.painter().rect_filled(
-            footer_link,
-            CornerRadius::same(6),
-            theme::subtle_fill(s.dark, 1 + footer_resp.is_pointer_button_down_on() as u8),
-        );
-    }
-    if footer_resp.clicked() {
-        out.open_retention = true;
-    }
-    ui.painter().galley(
-        pos2(sidebar.left() + 22.0, footer_top + 12.0),
-        footer_g,
-        if footer_resp.hovered() {
-            p.text_secondary
-        } else {
-            p.text_tertiary
-        },
-    );
-    let list_rect = Rect::from_min_max(
-        pos2(sidebar.left(), y),
-        pos2(sidebar.right(), (footer_top - 4.0).max(y)),
-    );
-    ui.scope_builder(UiBuilder::new().max_rect(list_rect), |ui| {
-        ScrollArea::vertical()
-            .id_salt("hist_apps")
-            .wheel_scroll_multiplier(uc::wheel_multiplier(list_rect.height()))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                // The same pitch as the rows above: no item spacing on top of the gap.
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for (name, count) in s.apps {
-                    let active = matches!(s.filter, Filter::App(a) if a == name);
-                    let r = Rect::from_min_size(
-                        pos2(sidebar.left() + 12.0, ui.cursor().top()),
-                        // As wide as the rows above (counts line up); the scroll bar has the
-                        // 12 pt beside them.
-                        vec2(SIDEBAR_W - 24.0, SIDEBAR_ROW_H),
-                    );
-                    ui.allocate_rect(r, Sense::hover());
-                    let resp = ui.interact(
-                        r,
-                        ui.scope_id().with(("hist_app", name.as_str())),
-                        Sense::click(),
-                    );
-                    crate::a11y::describe_with(
-                        &resp,
-                        egui::accesskit::Role::Tab,
-                        Some(active),
-                        || pretty_app(name),
-                    );
-                    paint_nav_row(ui, s, r, resp.hovered(), (pretty_app(name), *count, active));
-                    if resp.clicked() {
-                        out.filter = Some(Filter::App(name.clone()));
-                    }
-                    ui.add_space(SIDEBAR_ROW_GAP);
-                }
-            });
-    });
-    out
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paint_card(
-    ui: &mut egui::Ui,
-    r: Rect,
-    m: &ItemMeta,
-    tex: Option<(egui::TextureId, [usize; 2])>,
-    p: &theme::Palette,
-    accent: Color32,
-    selected: bool,
-    hovered: bool,
-    now: DateTime<Local>,
-    failed: bool,
-    search: &str,
-    live: bool,
-) {
-    let painter = ui.painter().clone();
-    painter.rect_filled(r, CornerRadius::same(8), p.card);
-    let thumb = Rect::from_min_size(r.min, vec2(r.width(), THUMB_H));
-    let top_round = CornerRadius {
-        nw: 8,
-        ne: 8,
-        sw: 0,
-        se: 0,
-    };
-    painter.rect_filled(thumb, top_round, p.bg);
-    match tex {
-        Some((id, size)) => {
-            let (u0, v0, u1, v1) = uc::cover_uv(
-                (size[0] as f32, size[1] as f32),
-                thumb.width(),
-                thumb.height(),
-            );
-            painter.add(
-                egui::epaint::RectShape::filled(thumb, top_round, Color32::WHITE)
-                    .with_texture(id, Rect::from_min_max(pos2(u0, v0), pos2(u1, v1))),
-            );
-        }
-        None => {
-            if failed {
-                // No thumbnail will ever arrive: show the type instead of a spinner.
-                let label = match m.kind {
-                    ItemKind::Video => "MP4",
-                    ItemKind::Gif => "GIF",
-                    ItemKind::Image => tr!("history.thumb.unavailable"),
-                };
-                painter.text(
-                    thumb.center() + vec2(0.0, 22.0),
-                    Align2::CENTER_CENTER,
-                    label,
-                    uc::font(12.0),
-                    p.text_tertiary,
-                );
-                widgets::paint_icon(
-                    &painter,
-                    Rect::from_center_size(thumb.center() - vec2(0.0, 8.0), vec2(28.0, 28.0)),
-                    if m.kind == ItemKind::Image {
-                        Icon::Search
-                    } else {
-                        Icon::Play
-                    },
-                    p.text_tertiary,
-                );
-            } else {
-                // Loading shimmer: static soft bars so a screenful of cards does not repaint forever.
-                let bar = |y: f32, w: f32, a: u8| {
-                    painter.rect_filled(
-                        Rect::from_min_size(
-                            thumb.min + vec2(18.0, y),
-                            vec2(thumb.width() * w, 8.0),
-                        ),
-                        CornerRadius::same(3),
-                        p.text.gamma_multiply(a as f32 / 255.0),
-                    );
-                };
-                bar(22.0, 0.6, 22);
-                bar(38.0, 0.4, 14);
-            }
-        }
-    }
-    if m.kind != ItemKind::Image {
-        // Play badge (not over a card that is already playing) + kind tag.
-        if !live {
-            painter.circle_filled(thumb.center(), 20.0, Color32::from_black_alpha(150));
-            widgets::paint_icon(
-                &painter,
-                Rect::from_center_size(thumb.center(), vec2(18.0, 18.0)),
-                Icon::Play,
-                Color32::WHITE,
-            );
-        }
-        let tag = if m.kind == ItemKind::Gif {
-            "GIF"
-        } else {
-            "MP4"
-        };
-        let g = painter.layout_no_wrap(tag.to_string(), uc::font(11.0), Color32::WHITE);
-        let tr = Rect::from_min_size(
-            pos2(thumb.left() + 8.0, thumb.bottom() - 8.0 - g.size().y - 6.0),
-            g.size() + vec2(10.0, 6.0),
-        );
-        painter.rect_filled(tr, CornerRadius::same(4), Color32::from_black_alpha(160));
-        painter.galley(tr.min + vec2(5.0, 3.0), g, Color32::WHITE);
-    }
-
-    // Info block.
-    let text_w = r.width() - 24.0;
-    let mut job = egui::text::LayoutJob::single_section(
-        item_title(m),
-        egui::TextFormat::simple(uc::font(13.0), p.text),
-    );
-    job.wrap = egui::text::TextWrapping {
-        max_width: text_w,
-        max_rows: 1,
-        break_anywhere: true,
-        overflow_character: Some('\u{2026}'),
-    };
-    let g = painter.layout_job(job);
-    painter.galley(pos2(r.left() + 12.0, thumb.bottom() + 10.0), g, p.text);
-    // While searching, the second line shows why the capture matched (its text, with the
-    // matched words emphasized) instead of the date and size.
-    let snippet = (!search.trim().is_empty())
-        .then(|| m.ocr_text.as_deref().and_then(|t| ocr_snippet(t, search)))
-        .flatten();
-    let mut job = match snippet {
-        Some(s) => snippet_job(&s, p),
-        None => egui::text::LayoutJob::single_section(
-            item_meta_line(m, now),
-            egui::TextFormat::simple(uc::font(12.0), p.text_tertiary),
-        ),
-    };
-    job.wrap = egui::text::TextWrapping {
-        max_width: text_w,
-        max_rows: 1,
-        break_anywhere: true,
-        overflow_character: Some('\u{2026}'),
-    };
-    let g = painter.layout_job(job);
-    painter.galley(
-        pos2(
-            r.left() + 12.0,
-            thumb.bottom() + 10.0 + 19.0 * theme::text_scale_now(),
-        ),
-        g,
-        p.text_tertiary,
-    );
-
-    // Border / selection.
-    if selected {
-        painter.rect_stroke(
-            r,
-            CornerRadius::same(8),
-            Stroke::new(2.0, accent),
-            StrokeKind::Inside,
-        );
-    } else {
-        // Rest: the card hairline. Hover: a stronger edge in the theme's ink colour.
-        let col = if hovered {
-            p.text.gamma_multiply(0.22)
-        } else {
-            p.stroke
-        };
-        painter.rect_stroke(
-            r,
-            CornerRadius::same(8),
-            Stroke::new(1.0, col),
-            StrokeKind::Inside,
-        );
     }
 }
 
@@ -2968,6 +1871,7 @@ mod tests {
             ocr_text: Some("invoice 4471".into()),
             bytes: 1000,
             mode: "region".into(),
+            modified: 0,
         }
     }
 
@@ -3207,12 +2111,12 @@ mod tests {
         ));
         assert!(matches!(
             Act::ToggleStar.command(&m),
-            Some(Command::StarItem(9, true))
+            Some(Command::StarItems(v, true)) if v == [9]
         ));
         m.starred = true;
         assert!(matches!(
             Act::ToggleStar.command(&m),
-            Some(Command::StarItem(9, false))
+            Some(Command::StarItems(v, false)) if v == [9]
         ));
         // Delete always goes through the confirmation dialog first.
         assert!(Act::Delete.command(&m).is_none());

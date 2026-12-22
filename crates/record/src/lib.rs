@@ -35,8 +35,9 @@
 //! - Data types and pure logic that do not depend on the OS live once in `src/portable/`
 //!   and are re-exported from the module that always held them, with their unit tests, so
 //!   those tests run on every OS.
-//! - `convert`, `dsp`, `gifenc`, `media`, `overlay` and `timeline` have no OS calls and
-//!   build everywhere as they are (`gifenc` and `media` sit on the reader and encoder).
+//! - `convert`, `dsp`, `frames`, `gifenc`, `media`, `overlay` and `timeline` have no OS calls
+//!   and build everywhere as they are (`frames`, `gifenc` and `media` sit on the reader and
+//!   encoder).
 //!
 //! To give a module a real macOS or Linux implementation, add a file for it with the same
 //! items (for example `src/macos/encoder.rs`, starting with
@@ -71,11 +72,14 @@ mod audio_out;
 #[cfg_attr(not(windows), path = "unsupported/capture.rs")]
 mod capture;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod compose;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod convert;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod dsp;
 #[cfg_attr(not(windows), path = "unsupported/encoder.rs")]
 mod encoder;
+mod frames;
 mod gifdec;
 mod gifenc;
 mod media;
@@ -88,6 +92,8 @@ mod overlay;
 mod playback;
 #[cfg_attr(not(windows), path = "unsupported/recorder.rs")]
 mod recorder;
+#[cfg(all(windows, any(test, feature = "testing")))]
+pub mod testing;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod timeline;
 #[cfg_attr(not(windows), path = "unsupported/webcam.rs")]
@@ -172,6 +178,10 @@ pub struct Status {
     pub paused: bool,
     pub frames: u64,
     pub dropped: u64,
+    /// The microphone, or the device system audio plays on, is gone (unplugged). Silence is
+    /// recorded for it until it is back.
+    pub mic_lost: bool,
+    pub system_audio_lost: bool,
     /// Set if a worker hit a fatal error; the UI should stop and report it.
     pub error: Option<String>,
 }

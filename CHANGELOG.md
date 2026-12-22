@@ -14,6 +14,57 @@ write entries for people who use Stinkshot, not for people who read the diff.
 - Drag a capture out of History, or off its notification, straight into a chat, a mail or an
   Explorer folder. With several captures selected, dragging one takes them all. The file is
   copied; the capture stays in History.
+- Scrolling capture handles many more pages. Fixed sidebars, chat buttons and cookie boxes show
+  up once, and a playing video, a highlighted row, a menu bar that sticks later or a slow page no
+  longer end it after one screen.
+- Unsaved edits survive when Stinkshot has to close (Windows shuts down, the graphics driver
+  fails): they are saved as a new capture. A recording cut off by a crash is saved at the next
+  start if it still plays.
+- The recording bar says so when the microphone is disconnected or there is no playback device.
+- The installer is also in Spanish.
+- Ctrl+Page Up and Ctrl+Page Down move an annotation forward and back, for keyboards without
+  bracket keys.
+
+### Changed
+
+- The Trim window plays your recording smoothly and with its sound (M mutes it).
+- Stepping forward through a video, in the Trim window and in History, is about five times
+  quicker, and the filmstrip appears in a third of the time.
+- Update Now waits until your capture, recording or edits are done.
+- Renaming a capture in Explorer keeps its star, text and edits in History.
+- Long captures show the top of the page on their card and notification, not a thin strip.
+- Recording with a webcam and making GIFs take less than half the work per frame.
+- Record and Scroll Capture This Area ask before they leave out annotations, and closing the
+  editor asks about a capture that was never saved.
+- Settings > General says when Windows blocks Start with Windows, with a button to the list.
+- When one setting in the settings file is damaged, only that one is reset. If another program
+  holds the file, Stinkshot waits for it instead of starting over.
+
+### Fixed
+
+- Stinkshot could keep waking the processor while idle after the mouse passed over its tray icon.
+- Select Text, Codes and Text and Find Sensitive Info no longer read words you blurred, pixelated
+  or covered, and search no longer finds words you redacted after saving.
+- History cleanup never deletes files of your own that you put in the captures folder. Versions
+  0.1.0 to 0.1.3 did not mark them as yours.
+- Recording: no more short gaps in the sound, the sound follows when you switch speakers, small
+  videos keep their colors, and trimming no longer costs quality.
+- History player: dragging to the end no longer freezes it, and sound and picture stay together.
+- The first capture after an administrator prompt is quick again, and windows that are busy or
+  that Windows scales are captured whole.
+- Editor: Magnifier Inset no longer stretches its picture, pasted pictures show up in magnifiers
+  and spotlights, the outermost pixels of the screen can be selected, holding Esc no longer
+  drops your annotations, and Edit in Window keeps undo.
+- With a Windows Text size above 100%, text no longer gets cut off in the editor, Settings,
+  History, the tour and the Trim window.
+- Text recognition covers very long captures.
+- Deleting or starring many captures at once is one step, and a damaged History index is repaired
+  without losing stars and titles.
+- Keyboard and screen readers: Settings and History scroll to what has focus, Shift with the arrow
+  keys selects several captures, the menu key opens a card's menu, and counts, notices and search
+  results are read out.
+- Search finds words with accents when you type them without, in Settings too.
+- The light theme's selected cards and buttons are easier to see.
 
 ## [0.1.9] - 2026-12-19
 

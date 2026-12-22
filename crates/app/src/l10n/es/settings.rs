@@ -76,6 +76,10 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.open_history" => "Abrir historial",
         "settings.general.start_with_windows" => "Iniciar con Windows",
         "settings.general.start_with_windows.desc" => "Se inicia en la bandeja.",
+        "settings.general.start_with_windows.blocked" => {
+            "Está desactivado en la lista de aplicaciones de inicio de Windows."
+        }
+        "settings.general.start_with_windows.open" => "Abrir aplicaciones de inicio",
         "settings.theme.dark" => "Oscuro",
         "settings.theme.light" => "Claro",
         "settings.theme.system" => "Predeterminado del sistema",
@@ -173,7 +177,9 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.editor.pixelate" => "Tamaño del pixelado",
         "settings.editor.palette" => "Paleta",
         "settings.editor.palette_colors" => "Colores de la paleta",
-        "settings.editor.palette_colors.desc" => "Haz clic derecho en un color para quitarlo.",
+        "settings.editor.palette_colors.desc" => {
+            "Haz clic derecho en un color, o presiona Supr sobre él, para quitarlo."
+        }
         "settings.editor.add" => "Agregar color",
         "settings.editor.reset" => "Restablecer",
         "settings.recording.video" => "Video",
@@ -263,11 +269,15 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.about.update.check_now" => "Comprobar ahora",
         "settings.about.update.ready" => "Stinkshot {tag} está disponible",
         "settings.about.update.ready.desc" => "Se instala y reinicia Stinkshot.",
+        "settings.about.update.waits.desc" => {
+            "Se instala cuando termines tu captura, grabación o edición."
+        }
         "settings.about.update.page.desc" => "Copia portátil: descárgala desde el sitio web.",
         "settings.about.update.whats_new" => "Novedades",
         "settings.about.update.update_now" => "Actualizar ahora",
         "settings.about.update.download" => "Descargar",
         "settings.about.update.downloading" => "Descargando\u{2026} {pct}%",
+        "settings.about.update.waits" => "En espera\u{2026}",
         "settings.about.update.installing" => "Instalando\u{2026}",
         "settings.about.project" => "Proyecto",
         "settings.about.troubleshooting" => "Solución de problemas",

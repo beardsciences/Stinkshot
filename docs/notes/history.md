@@ -3,9 +3,9 @@
 ## What was built
 
 `stinkshot-history` is complete: every `todo!()` is replaced. Code lives in
-`crates/history/src/lib.rs` (public types, unchanged) and `crates/history/src/store.rs`
-(`History` implementation plus 21 unit tests). `stinkshot_history::History` is re-exported
-from the crate root, so the public path is unchanged.
+`crates/history/src/lib.rs` (public types) and `store.rs` (items, search, stars, thumbnails),
+with `store/index.rs` (opening and repairing the index), `store/rescan.rs` (syncing with the
+folder), `store/retention.rs` (deleting old captures) and `store/tests.rs`.
 
 - Schema v1 (`PRAGMA user_version`): `items` table, `path` UNIQUE NOCASE, created stored as
   unix milliseconds. FTS5 external-content table `items_fts` over
@@ -21,17 +21,19 @@ from the crate root, so the public path is unchanged.
 - `add` on an already-indexed path updates that row (and clears OCR text) and returns the
   existing id. Dimensions come from the image header (no full decode); width/height given
   in `NewItem` are trusted when both nonzero. Videos have 0x0 unless provided.
-- `delete`: removes file (missing file is fine), core sidecar, thumbnail, row.
+- `delete`: removes file (missing file is fine), core sidecar, thumbnail, row. `delete_many` and
+  `set_starred_many` do a selection in one go.
 - `apply_retention`: age first (strictly older than N days), then oldest non-starred until
-  total bytes <= cap. The total counts starred items too; starred are never removed.
+  total bytes <= cap. The total counts starred items too; starred are never removed. Files the
+  app did not make are neither removed nor counted.
 - `rescan`: top level only, skips dotfiles and `.stinkshot`, extensions png/jpg/jpeg/webp/
-  mp4/gif (case-insensitive). Existing rows keep their metadata. Rows with vanished files
-  are dropped along with thumbnail and sidecar. Path comparison is case-insensitive.
+  mp4/gif (case-insensitive). Path comparison is case-insensitive. See "Files other programs
+  touch".
 - Thumbnails: `.stinkshot/thumbs/<id>.png`, regenerated when the source is newer, or when a
   larger size than cached is requested; never upscaled; atomic write. Videos only return a
   path after `store_thumbnail`.
-- Corrupt index: moved to `index.sqlite.corrupt` and recreated empty (caller should
-  `rescan`). An index with a newer schema version is an error and is left untouched.
+- Corrupt index: see "A damaged index". An index with a newer schema version is an error and is
+  left untouched.
 
 ## Deviations
 
@@ -61,7 +63,7 @@ None. Note for core: `cargo clippy -p stinkshot-core -- -D warnings` currently f
 - No MP4 header parsing, so video width/height stay 0 unless the caller passes them.
 - Subfolders are not scanned (spec: top level).
 - Size-cap accounting uses stored byte counts, which can lag if files are edited externally
-  until `touch`/rescan-after-delete.
+  until the next rescan.
 
 ## Manual verification checklist
 
@@ -75,7 +77,7 @@ None. Note for core: `cargo clippy -p stinkshot-core -- -D warnings` currently f
 ## Edit sidecars hold redacted pixels only
 
 `annotate::save_editable` writes the base with every destructive shape (Blur, Pixelate,
-Redact) already applied (`annotate::bake_destructive`). The flattened file and the sidecar
+Redact) already applied (`annotate::stored_form`). The flattened file and the sidecar
 base therefore both lack whatever a redaction hid; only the vector shapes stay editable.
 Covered by `annotate::tests::sidecar_base_has_redactions_baked_in`. Sidecars written by older
 builds still hold the unredacted base until the item is edited and saved again or deleted.
@@ -177,3 +179,35 @@ tooltips carry the key (`tip_key`), while the accessible name stays the bare nam
   same column, like the arrows.
 - Measured in a kittest probe before the change (150 cards): no jump or snap-back after a
   click, an arrow key, or the window regaining focus. Only the step size was off.
+
+## Files other programs touch (Dec 21 2026)
+
+- **Whose file it is.** Captures carry a mode; anything a rescan finds is `EXTERNAL_MODE`, and
+  retention never deletes those. 0.1.0 to 0.1.3 indexed found files without marking them, so
+  `extend` (once per index) marks every row without a mode that has no edit sidecar. The names of
+  external files and of starred ones are also kept in `external.json` and `starred.json` beside
+  the index, for a rebuild.
+- **Renamed** in Explorer: a row whose file is gone is pointed at the one new file with the same
+  kind, size and time, and the edit sidecar moves along (`annotate::move_editable`), so the star,
+  app, title, text and edits stay. Two files that look the same cannot be told apart and count as
+  new. A row whose file cannot be looked at (a drive waking up) stays.
+- **Edited** elsewhere: another size or time clears the recognized text and the thumbnail. The
+  same time with another size is the app's own recompression, which keeps the time.
+- `set_ocr_text(item, text)` stores nothing when the file changed since `item` was read, so words
+  that were redacted meanwhile do not come back into search. A file that could not be read is not
+  stored as "no text".
+- Removed text leaves the file: `secure_delete` for SQLite and FTS5, a checkpoint after deletes,
+  re-edits and retention, and `tidy()` (one rebuild and `VACUUM` of an index from an older build,
+  on a worker). A damaged copy moved aside is deleted once a rescan has filled the new index.
+- `pending_ocr` and the totals are answered from indexes (`items_unread`, `items_totals`), so
+  refreshing History no longer reads every row on the UI thread.
+- Retention takes the save lock per deletion, not for the whole pass, and looks at the star again
+  right before it deletes.
+
+## A damaged index (Dec 21 2026)
+
+`open` first tries to repair it (rebuild the search part, then `integrity_check`). When that does
+not help, it moves the file to `index.sqlite.corrupt`, copies over the rows that can still be read
+(`salvage`) and leaves the rest to `rescan`. Damage found by a later query is noted
+(`note_damage`, the file `index.damaged`) and dealt with by the next `open`. A locked or
+unreachable index is an error, not damage: it is tried three times and left alone.

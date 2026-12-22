@@ -2,12 +2,9 @@
 //! Every query is best effort: a fact Windows will not give is left empty, never an error.
 
 use windows::Win32::Devices::Display::{
-    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
-    DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
-    DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME, DisplayConfigGetDeviceInfo,
-    GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
+    DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    DISPLAYCONFIG_TARGET_DEVICE_NAME, DisplayConfigGetDeviceInfo,
 };
-use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND, IDXGIDevice,
     IDXGIFactory1,
@@ -148,51 +145,13 @@ fn connection_name(tech: i32) -> &'static str {
 /// Active display paths with their monitor model and connection (EnumDisplayDevices gets the
 /// model wrong when several monitors are attached).
 fn targets() -> Vec<Target> {
-    // SAFETY: buffers are sized by GetDisplayConfigBufferSizes; every info packet carries its
-    // own correct size in the header.
+    // SAFETY: every info packet carries its own correct size in the header.
     unsafe {
-        let (mut np, mut nm) = (0u32, 0u32);
-        let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> = Vec::new();
-        let mut ok = false;
-        // The topology can change between the two calls; retry a few times.
-        for _ in 0..3 {
-            if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm) != ERROR_SUCCESS
-            {
-                return Vec::new();
-            }
-            paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
-            let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
-            if QueryDisplayConfig(
-                QDC_ONLY_ACTIVE_PATHS,
-                &mut np,
-                paths.as_mut_ptr(),
-                &mut nm,
-                modes.as_mut_ptr(),
-                None,
-            ) == ERROR_SUCCESS
-            {
-                ok = true;
-                break;
-            }
-        }
-        if !ok {
-            return Vec::new();
-        }
-        paths.truncate(np as usize);
         let mut out = Vec::new();
-        for p in &paths {
-            let mut src = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
-                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
-                    r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
-                    size: std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
-                    adapterId: p.sourceInfo.adapterId,
-                    id: p.sourceInfo.id,
-                },
-                ..Default::default()
-            };
-            if DisplayConfigGetDeviceInfo(&mut src.header) != 0 {
+        for p in &crate::hdr::active_paths() {
+            let Some(gdi) = crate::hdr::path_device(p) else {
                 continue;
-            }
+            };
             let mut tgt = DISPLAYCONFIG_TARGET_DEVICE_NAME {
                 header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
                     r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
@@ -208,7 +167,7 @@ fn targets() -> Vec<Target> {
                 String::new()
             };
             out.push(Target {
-                gdi: from_wide(&src.viewGdiDeviceName),
+                gdi,
                 monitor,
                 connection: connection_name(p.targetInfo.outputTechnology.0),
             });

@@ -45,6 +45,8 @@ pub fn get(key: &str) -> Option<&'static str> {
         // Editor Window.
         "overlay.window.discard_title" => "¿Descartar los cambios?",
         "overlay.window.discard_body" => "Tus anotaciones no se han guardado.",
+        "overlay.window.discard_new_title" => "¿Descartar la captura?",
+        "overlay.window.discard_new_body" => "Aún no se ha guardado.",
         "overlay.window.keep" => "Seguir editando",
         "overlay.window.discard" => "Descartar",
         "overlay.tip.highlight_freehand" => "A mano alzada (mantén Shift para recuadro)",
@@ -161,6 +163,9 @@ pub fn get(key: &str) -> Option<&'static str> {
         "overlay.hint.adjust_region" => "Ajustar región",
         // Hint bar notices.
         "overlay.notice.discard_prompt" => "Presiona Esc o Cancelar otra vez para descartar",
+        "overlay.notice.region_prompt" => {
+            "Se omiten las anotaciones, presiona otra vez para continuar"
+        }
         "overlay.notice.pick_from_image" => "Toma un color de la imagen",
         "overlay.notice.pick_color_format" => "Toma un color \u{b7} {format}",
         "overlay.notice.copied_hex" => "{hex} copiado",
@@ -250,6 +255,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "overlay.keys.paste_shapes" => "Pegar formas o una imagen copiada",
         "overlay.keys.forward_backward" => "Adelante o atrás",
         "overlay.keys.front_back" => "Al frente o al fondo",
+        "overlay.keys.order_by_page" => "Lo mismo, sin las teclas de corchetes",
         "overlay.keys.zoom_cursor" => "Zoom en el puntero",
         "overlay.keys.zoom_in_out" => "Acercar o alejar",
         "overlay.keys.fit" => "Ajustar",

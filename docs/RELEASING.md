@@ -42,7 +42,9 @@ nothing installed system-wide), then on PATH:
 ### Release signing key (update manifest and SHA256SUMS)
 
 The minisign secret key is kept outside the repo, on the maintainer's PC only. `release.ps1`
-finds it on its own; `-SigningKey` points it at another location. Never commit it.
+uses the key in `%USERPROFILE%\.stinkshot-release` (`stinkshot-release.key` or
+`stinkshot-release-next.key`). It stops before the build when there is none, and when both are
+there: pass the right one with `-SigningKey`. Never commit it.
 
 The public key is committed as `crates/app/assets/release-key.pub` and compiled into the app.
 Key id `7E7AD6FEEB5DEDC4`, public key
@@ -74,11 +76,10 @@ verify 0.1.9 and have to be updated by hand once.
 
 Still open from that rotation:
 
-- The new secret key is still named `stinkshot-release-next.key`, and `release.ps1` looks
-  for `stinkshot-release.key`. Until you rename it yourself, pass
-  `-SigningKey $env:USERPROFILE\.stinkshot-release\stinkshot-release-next.key`. The two keys
+- Step 5: destroy the old secret key (`stinkshot-release.key`) and its backups. Until it is
+  gone, `release.ps1` needs
+  `-SigningKey $env:USERPROFILE\.stinkshot-release\stinkshot-release-next.key`; the two keys
   have different passwords.
-- Step 5: destroy the old secret key and its backups.
 
 The app trusts every key in `RELEASE_PUBLIC_KEYS` (`crates/app/src/update.rs`), so a new key
 can be introduced while the old one still signs:
@@ -124,10 +125,9 @@ certificate is added later, `release.ps1` still needs a way to take CI-signed fi
 (the hashes, SBOM and minisign signatures are made here, because the minisign key never
 leaves this PC).
 
-`release.ps1` also has `-Sign signpath` and `-Sign signtool -CertThumbprint <sha1>`. They sign
-a local build, which the policy above rules out for public releases; use them only for testing
-the signing path. The SignPath token goes in an environment variable, typed at a prompt, never
-pasted into a command:
+`release.ps1` also has `-Sign signpath` and `-Sign signtool -CertThumbprint <sha1>`. Neither
+has run for a real release yet: try them on a test build first. The SignPath token goes in an
+environment variable, typed at a prompt, never pasted into a command:
 
 ```
 $env:SIGNPATH_API_TOKEN = [Net.NetworkCredential]::new('', (Read-Host 'SignPath token' -AsSecureString)).Password

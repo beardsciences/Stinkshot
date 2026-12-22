@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 
 use stinkshot_core::Rgba;
 
-use crate::{PushResult, Stitcher, settle};
+use crate::settle::{self, Busy};
+use crate::{PushResult, Stitcher};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DriveControl {
@@ -28,7 +29,8 @@ pub struct DriveParams {
     /// Longest wait for a step to settle (frames stop changing and no loading
     /// placeholders are left). Zero captures once per step after `delay`.
     pub settle_max: Duration,
-    /// Captures of the same step that failed to match before the capture stops.
+    /// Captures of the same step that failed to match before the page is scrolled back a
+    /// little, and before the capture stops.
     pub retries: u32,
     /// Scroll to the top before the first frame, so a capture started mid-page still gets
     /// the whole page.
@@ -69,6 +71,10 @@ pub struct DriveOutcome {
     pub placeholder_waits: u32,
     /// Failed matches that a later capture of the same step fixed.
     pub retried: u32,
+    /// Times the page had moved too far to match and was scrolled back part of the way.
+    pub stepped_back: u32,
+    /// Settles that went by a video or the like, which kept playing.
+    pub busy_settles: u32,
     /// Captures taken in total.
     pub captures: u32,
 }
@@ -81,9 +87,19 @@ pub fn initial_notches(logical_height: f32) -> i32 {
 
 /// Interval between captures while waiting for a step to settle.
 const POLL: Duration = Duration::from_millis(40);
-/// After a step that did not move, wait at least this long before the next capture
-/// (infinite-scroll pages load more content at the bottom).
-const END_GRACE: Duration = Duration::from_millis(700);
+/// How long a page may take to answer a scroll step (a busy page, or one that loads more
+/// content at the bottom) before it is scrolled again.
+const ANSWER_MAX: Duration = Duration::from_millis(700);
+/// The same for a rewind step.
+const REWIND_ANSWER_MAX: Duration = Duration::from_millis(300);
+/// Smooth scrolling is over by this time after a step: what still changes plays by itself.
+const PLAYING_AFTER: Duration = Duration::from_millis(600);
+/// Polls in a row that see only the same parts change before the page counts as settled
+/// around them.
+const PLAYING_POLLS: u32 = 8;
+/// Smaller than this share of the region is a spinner or a caret, waited out as such; larger
+/// than the other is the page itself.
+const PLAYING_SHARE: std::ops::Range<f32> = 0.03..0.6;
 
 /// Wheel notches per rewind step (about 1,500 logical px in most apps).
 const REWIND_NOTCHES: i32 = 15;
@@ -107,11 +123,14 @@ struct SettledFrame {
     how: Settled,
     /// New rows looked like loading placeholders at some point.
     held: bool,
+    /// What kept changing while the rest stood still.
+    busy: Busy,
 }
 
 /// Captures until two consecutive frames match and the new rows do not look like loading
 /// placeholders, or `max` runs out. Small changing areas count as stable once the page has
-/// shown that it keeps a permanent animation (`ignore_small`).
+/// shown that it keeps a permanent animation (`ignore_small`); so does a video, once nothing
+/// but it has changed for a while.
 fn settle(
     stitcher: &Stitcher,
     max: Duration,
@@ -124,20 +143,22 @@ fn settle(
     out.captures += 1;
     let mut prev = capture()?;
     let mut held = false;
-    if max.is_zero() {
-        return Ok(SettledFrame {
-            frame: prev,
-            how: Settled::Stable,
+    let mut busy = Busy::default();
+    let mut playing = 0u32;
+    let done = |frame, how, held, busy| {
+        Ok(SettledFrame {
+            frame,
+            how,
             held,
-        });
+            busy,
+        })
+    };
+    if max.is_zero() {
+        return done(prev, Settled::Stable, held, busy);
     }
     loop {
         if control() != DriveControl::Run {
-            return Ok(SettledFrame {
-                frame: prev,
-                how: Settled::Stable,
-                held,
-            });
+            return done(prev, Settled::Stable, held, busy);
         }
         std::thread::sleep(POLL);
         out.captures += 1;
@@ -151,29 +172,61 @@ fn settle(
             if stitcher.assess(&cur).looks_unloaded() {
                 held = true;
             } else {
-                return Ok(SettledFrame {
-                    frame: cur,
-                    how: Settled::Stable,
-                    held,
-                });
+                return done(cur, Settled::Stable, held, busy);
+            }
+        } else if t0.elapsed() >= PLAYING_AFTER {
+            let now = Busy::between(&prev, &cur, 6);
+            if now.share() < PLAYING_SHARE.end {
+                busy.add(now);
+                playing += 1;
+            } else {
+                busy = Busy::default();
+                playing = 0;
+            }
+            if playing >= PLAYING_POLLS
+                && PLAYING_SHARE.contains(&busy.share())
+                && !stitcher.assess(&cur).looks_unloaded()
+            {
+                out.busy_settles += 1;
+                return done(cur, Settled::Stable, held, busy);
             }
         }
         if t0.elapsed() >= max {
-            return Ok(SettledFrame {
-                frame: cur,
-                how: Settled::Timeout {
-                    small: still || small,
-                },
-                held,
-            });
+            let small = still || small;
+            return done(cur, Settled::Timeout { small }, held, busy);
         }
         prev = cur;
     }
 }
 
-/// Scrolls up until a step leaves the frame as it was (the top), `REWIND_STEPS` runs out,
-/// or the capture is stopped. Changes in under 2% of the frame (a caret, a video) do not
-/// count as movement. Returns the rewind steps sent.
+/// Whether more than 2% of the frame changed: not a caret or a spinner.
+fn moved(before: &Rgba, now: &Rgba) -> bool {
+    settle::diff(before, now, 6)
+        .is_none_or(|c| c.pixels > 0 && c.bbox_area_share(now.width, now.height) > 0.02)
+}
+
+/// Waits until the page no longer looks like `frame`, for up to `max`: a slow one may only now
+/// be answering the last scroll step. False when it did not move.
+fn answers(
+    frame: &Rgba,
+    max: Duration,
+    capture: &mut impl FnMut() -> Result<Rgba, String>,
+    control: &mut impl FnMut() -> DriveControl,
+    out: &mut DriveOutcome,
+) -> Result<bool, String> {
+    let t0 = Instant::now();
+    while t0.elapsed() < max && control() == DriveControl::Run {
+        std::thread::sleep(POLL);
+        out.captures += 1;
+        if moved(frame, &capture()?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Scrolls up until two steps in a row leave the frame as it was (the top), `REWIND_STEPS`
+/// runs out, or the capture is stopped. Returns the rewind steps sent.
 fn rewind(
     params: &DriveParams,
     capture: &mut impl FnMut() -> Result<Rgba, String>,
@@ -184,6 +237,7 @@ fn rewind(
     out.captures += 1;
     let mut prev = capture()?;
     let wait = params.delay.max(REWIND_WAIT);
+    let mut still = 0;
     for step in 0..REWIND_STEPS {
         if control() != DriveControl::Run {
             return Ok(step);
@@ -193,12 +247,12 @@ fn rewind(
         std::thread::sleep(wait);
         out.captures += 1;
         let cur = capture()?;
-        let moved = match settle::diff(&prev, &cur, 6) {
-            Some(c) => c.pixels > 0 && c.bbox_area_share(cur.width, cur.height) > 0.02,
-            None => true,
-        };
-        if !moved {
+        if moved(&prev, &cur) {
+            still = 0;
+        } else if still == 1 {
             return Ok(step + 1);
+        } else if !answers(&cur, REWIND_ANSWER_MAX, capture, control, out)? {
+            still = 1;
         }
         prev = cur;
     }
@@ -208,9 +262,9 @@ fn rewind(
 /// Capture -> push -> scroll -> wait, until `End`, `Failed`, a capture error, `Stop`,
 /// `Cancel` or `max_steps`. Each step waits until the page settles (`settle_max`): frames
 /// stop changing (smooth scrolling, spinners) and the new rows hold no loading
-/// placeholders. A step that fails to match is captured again (`retries`) before giving
-/// up. The step size adapts: fewer notches when a step moved more than 85% of the frame
-/// (too little overlap), more when it moved less than 30%.
+/// placeholders. A step that fails to match is captured again (`retries`), then taken back
+/// in part, before giving up. The step size adapts: fewer notches when a step moved more than
+/// 85% of the frame (too little overlap), more when it moved less than 30%.
 pub fn drive(
     stitcher: &mut Stitcher,
     params: &DriveParams,
@@ -224,7 +278,8 @@ pub fn drive(
     // Consecutive steps that timed out with only a small area changing: the page has a
     // permanent animation (video, carousel), which then no longer holds steps back.
     let mut small_timeouts = 0u32;
-    let mut grace = false;
+    // Notches the page is ahead of the last frame that matched.
+    let mut ahead = 0;
     if params.from_top {
         match rewind(params, &mut capture, &mut scroll, &mut control, &mut out) {
             Ok(n) => log::debug!("scroll: rewound to the top in {n} steps"),
@@ -242,9 +297,6 @@ pub fn drive(
             }
             DriveControl::Stop => break,
             DriveControl::Run => {}
-        }
-        if grace {
-            std::thread::sleep(END_GRACE.saturating_sub(params.delay));
         }
         let mut attempt = 0;
         let (frame, result) = loop {
@@ -283,16 +335,26 @@ pub fn drive(
                 }
             }
             let first = stitcher.frames() == 0;
-            let r = stitcher.push(&s.frame);
-            if r == PushResult::Failed
-                && attempt < params.retries
-                && !first
-                && control() == DriveControl::Run
-            {
-                attempt += 1;
-                log::debug!("scroll: step did not match, capturing it again ({attempt})");
-                std::thread::sleep(POLL * 4 * attempt);
-                continue;
+            let r = stitcher.push_busy(&s.frame, &s.busy);
+            if r == PushResult::Failed && !first && control() == DriveControl::Run {
+                if attempt < params.retries {
+                    attempt += 1;
+                    log::debug!("scroll: step did not match, capturing it again ({attempt})");
+                    std::thread::sleep(POLL * 4 * attempt);
+                    continue;
+                }
+                // It may have moved out of reach: a wheel set to many lines per notch.
+                if ahead > 1 {
+                    let back = ahead / 2;
+                    log::debug!("scroll: no match {ahead} notches on, going back {back}");
+                    out.stepped_back += 1;
+                    scroll(back);
+                    out.scrolls.push(back);
+                    ahead -= back;
+                    notches = ahead;
+                    std::thread::sleep(params.delay);
+                    continue;
+                }
             }
             if attempt > 0 && r != PushResult::Failed {
                 out.retried += 1;
@@ -301,7 +363,6 @@ pub fn drive(
         };
         out.steps += 1;
         let first = stitcher.frames() == 1 && matches!(result, PushResult::Appended { .. });
-        grace = false;
         match result {
             PushResult::Appended { added_rows } => {
                 if !first {
@@ -312,8 +373,19 @@ pub fn drive(
                         notches += 1;
                     }
                 }
+                ahead = 0;
             }
-            PushResult::Unchanged => grace = true,
+            // Another step on top of one the page has yet to make could take it out of reach.
+            PushResult::Unchanged => {
+                match answers(&frame, ANSWER_MAX, &mut capture, &mut control, &mut out) {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(e) => {
+                        out.error = Some(e);
+                        break;
+                    }
+                }
+            }
             PushResult::End => break,
             PushResult::Failed => {
                 out.failed = true;
@@ -322,6 +394,7 @@ pub fn drive(
         }
         progress(stitcher, &frame);
         scroll(-notches);
+        ahead += notches;
         out.scrolls.push(-notches);
         std::thread::sleep(params.delay);
     }

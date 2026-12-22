@@ -100,7 +100,7 @@ fn isolate() -> anyhow::Result<PathBuf> {
 /// The start-up path; returns the number of Settings frames painted.
 fn start() -> anyhow::Result<u32> {
     let gpu = crate::gpu::start();
-    let config = Config::load();
+    let (config, _) = Config::load();
     crate::l10n::apply(&config.general.language);
     let fonts = Arc::new(Fonts::load_system().context("load system fonts")?);
     let history_dir = config.history_folder();
@@ -116,6 +116,7 @@ fn start() -> anyhow::Result<u32> {
         history,
         fonts,
         ocr: None,
+        deleting: Default::default(),
         outbox: Vec::new(),
         dark,
         accent,
@@ -147,7 +148,7 @@ fn start() -> anyhow::Result<u32> {
             theme::install(&cc.egui_ctx, &shared.fonts, dark, accent_color(accent));
             // `shell::drive` attaches screen-reader support to the countdown's window.
             crate::a11y::install(&cc.egui_ctx);
-            let settings = SettingsWindow::new(&shared);
+            let settings = SettingsWindow::new();
             Ok(Box::new(Smoke {
                 shared,
                 settings,

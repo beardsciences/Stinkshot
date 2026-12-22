@@ -628,61 +628,6 @@ pub fn wrap_with(
     out
 }
 
-pub(crate) fn dist_to_segment(p: PtF, a: PtF, b: PtF) -> f32 {
-    let (abx, aby) = (b.x - a.x, b.y - a.y);
-    let len2 = abx * abx + aby * aby;
-    let t = if len2 <= f32::EPSILON {
-        0.0
-    } else {
-        (((p.x - a.x) * abx + (p.y - a.y) * aby) / len2).clamp(0.0, 1.0)
-    };
-    let (cx, cy) = (a.x + abx * t, a.y + aby * t);
-    ((p.x - cx).powi(2) + (p.y - cy).powi(2)).sqrt()
-}
-
-fn dist_to_polyline(p: PtF, pts: &[PtF]) -> f32 {
-    match pts {
-        [] => f32::INFINITY,
-        [one] => ((p.x - one.x).powi(2) + (p.y - one.y).powi(2)).sqrt(),
-        _ => pts
-            .windows(2)
-            .map(|w| dist_to_segment(p, w[0], w[1]))
-            .fold(f32::INFINITY, f32::min),
-    }
-}
-
-/// Distance from `p` to the border of `r` (0 on the border, positive both inside and out).
-fn dist_to_rect_border(p: PtF, r: RectF) -> f32 {
-    let dx = (p.x - r.x).abs().min((p.x - (r.x + r.w)).abs());
-    let dy = (p.y - r.y).abs().min((p.y - (r.y + r.h)).abs());
-    let inside_x = p.x >= r.x && p.x <= r.x + r.w;
-    let inside_y = p.y >= r.y && p.y <= r.y + r.h;
-    match (inside_x, inside_y) {
-        (true, true) => dx.min(dy),
-        (true, false) => dy,
-        (false, true) => dx,
-        (false, false) => (dx * dx + dy * dy).sqrt(),
-    }
-}
-
-/// First-order distance from `p` to the ellipse inscribed in `r`.
-fn dist_to_ellipse_border(p: PtF, r: RectF) -> f32 {
-    let (a, b) = ((r.w / 2.0).max(0.5), (r.h / 2.0).max(0.5));
-    let c = r.center();
-    let (x, y) = (p.x - c.x, p.y - c.y);
-    let f = (x / a).powi(2) + (y / b).powi(2) - 1.0;
-    let gx = 2.0 * x / (a * a);
-    let gy = 2.0 * y / (b * b);
-    let g = (gx * gx + gy * gy).sqrt();
-    if g < 1e-6 { a.min(b) } else { f.abs() / g }
-}
-
-fn inside_ellipse(p: PtF, r: RectF, grow: f32) -> bool {
-    let (a, b) = ((r.w / 2.0 + grow).max(0.5), (r.h / 2.0 + grow).max(0.5));
-    let c = r.center();
-    ((p.x - c.x) / a).powi(2) + ((p.y - c.y) / b).powi(2) <= 1.0
-}
-
 /// Normalize a possibly negative-sized rect.
 fn norm(r: RectF) -> RectF {
     let x0 = r.x.min(r.x + r.w);
@@ -759,6 +704,38 @@ impl RectPad for RectF {
     }
 }
 
+/// Longest side a new magnifier inset gets, unless its source is nearly that large itself.
+const MAGNIFIER_MAX: f32 = 400.0;
+const MAGNIFIER_MIN: f32 = 48.0;
+
+/// The inset for magnifying `source`, centred at `at`: (its box, is it round). Twice the size,
+/// more for a tiny source and less for a large one, always with the source's proportions. A
+/// roughly square source gets a round lens, any other a rounded box that shows all of it.
+pub fn magnifier_inset(source: RectF, at: PtF) -> (RectF, bool) {
+    let (long, short) = (
+        source.w.max(source.h).max(1.0),
+        source.w.min(source.h).max(1.0),
+    );
+    let zoom = 2.0_f32
+        .max(MAGNIFIER_MIN / short)
+        .min(MAGNIFIER_MAX / long)
+        .max(1.25);
+    let round = long / short <= 1.2;
+    let (w, h) = if round {
+        (long * zoom, long * zoom)
+    } else {
+        (source.w * zoom, source.h * zoom)
+    };
+    (RectF::new(at.x - w / 2.0, at.y - h / 2.0, w, h), round)
+}
+
+/// The square a round magnifier fills inside its box.
+pub fn inscribed_square(r: RectF) -> RectF {
+    let side = r.w.min(r.h);
+    let c = r.center();
+    RectF::new(c.x - side / 2.0, c.y - side / 2.0, side, side)
+}
+
 /// A pointer shape for `image` with its top-left at `pos` (image px), drawn 1:1.
 pub fn cursor_shape(pos: PtF, image: CursorImage) -> (ShapeKind, Style) {
     let rect = RectF::new(pos.x, pos.y, image.width() as f32, image.height() as f32);
@@ -827,128 +804,11 @@ impl Doc {
             }
         }
     }
-    /// Topmost shape whose visual hit area contains `p` (tolerance in image px).
-    ///
-    /// Hit areas: strokes (line, arrow, pen, highlighter, unfilled rect/ellipse) hit within
-    /// half the stroke width plus the tolerance of the stroke; filled shapes, text, step
-    /// circles, redaction rects and magnifier insets hit anywhere inside. A spotlight only
-    /// hits near its border so it never swallows clicks on the shapes it frames.
-    pub fn hit_test(&self, p: PtF, tolerance: f32) -> Option<ShapeId> {
-        let tol = tolerance.max(0.0);
-        self.shapes
-            .iter()
-            .rev()
-            .find(|s| shape_hit(s, p, tol))
-            .map(|s| s.id)
-    }
     pub fn to_json(&self) -> anyhow::Result<String> {
         Ok(serde_json::to_string_pretty(self)?)
     }
     pub fn from_json(s: &str) -> anyhow::Result<Doc> {
         Ok(serde_json::from_str(s)?)
-    }
-}
-
-fn shape_hit(shape: &Shape, p: PtF, tol: f32) -> bool {
-    let half = shape.style.width.max(0.0) / 2.0;
-    match &shape.kind {
-        ShapeKind::Arrow {
-            from,
-            to,
-            ctrl,
-            double,
-            head,
-        } => {
-            if dist_to_polyline(p, &arrow_centerline(*from, *to, *ctrl)) <= half + tol {
-                return true;
-            }
-            arrow_parts(*from, *to, *ctrl, shape.style.width, *double, *head).is_some_and(|parts| {
-                parts
-                    .heads
-                    .iter()
-                    .any(|g| dist_to_segment(p, g.notch, g.tip) <= g.head_half_width * 0.7 + tol)
-            })
-        }
-        ShapeKind::Line { from, to } => dist_to_segment(p, *from, *to) <= half + tol,
-        ShapeKind::Pen { points } | ShapeKind::Highlighter { points } => {
-            dist_to_polyline(p, points) <= half + tol
-        }
-        ShapeKind::Rect { rect, .. } => {
-            let r = norm(*rect);
-            if shape.style.fill.is_some() {
-                r.expand(half + tol).contains(p)
-            } else {
-                dist_to_rect_border(p, r) <= half + tol
-            }
-        }
-        ShapeKind::Ellipse { rect } => {
-            let r = norm(*rect);
-            if shape.style.fill.is_some() {
-                inside_ellipse(p, r, half + tol)
-            } else {
-                dist_to_ellipse_border(p, r) <= half + tol
-            }
-        }
-        ShapeKind::Text {
-            pos,
-            text,
-            size,
-            background,
-            width,
-            ..
-        } => {
-            // Fonts are not available here; approximate with a conservative glyph box.
-            let glyph = size * 0.52;
-            let (w, lines) = match width {
-                Some(bw) => {
-                    let per_line = (bw / glyph).max(1.0);
-                    let lines: f32 = text
-                        .split('\n')
-                        .map(|l| (l.chars().count() as f32 / per_line).ceil().max(1.0))
-                        .sum();
-                    (*bw, lines)
-                }
-                None => {
-                    let longest = text
-                        .split('\n')
-                        .map(|l| l.chars().count())
-                        .max()
-                        .unwrap_or(0) as f32;
-                    (longest * glyph, text.split('\n').count().max(1) as f32)
-                }
-            };
-            let h = lines * size * crate::fonts::LINE_HEIGHT;
-            let mut r = RectF::new(pos.x, pos.y, w, h);
-            if background.is_some() {
-                r = r.pad(size * TEXT_PAD_X, size * TEXT_PAD_Y);
-            }
-            r.expand(tol).contains(p)
-        }
-        ShapeKind::Step { center, radius, .. } => {
-            ((p.x - center.x).powi(2) + (p.y - center.y).powi(2)).sqrt() <= radius + tol
-        }
-        ShapeKind::Blur { rect, .. }
-        | ShapeKind::Pixelate { rect, .. }
-        | ShapeKind::Redact { rect }
-        | ShapeKind::HighlightBox { rect } => norm(*rect).expand(tol).contains(p),
-        ShapeKind::Magnifier { dest, .. } => {
-            let d = norm(*dest);
-            let ring = half.max(2.0);
-            d.expand(ring + tol).contains(p)
-        }
-        ShapeKind::Callout { rect, tail, .. } => {
-            let r = norm(*rect);
-            if r.expand(half + tol).contains(p) {
-                return true;
-            }
-            // The tail: from where it leaves the bubble out to its tip.
-            let root = PtF::new(tail.x.clamp(r.x, r.x + r.w), tail.y.clamp(r.y, r.y + r.h));
-            dist_to_segment(p, root, *tail) <= 8.0 + tol
-        }
-        ShapeKind::Spotlight { rect, .. } => dist_to_rect_border(p, norm(*rect)) <= tol.max(6.0),
-        ShapeKind::Cursor { rect, .. } | ShapeKind::Image { rect, .. } => {
-            norm(*rect).expand(tol).contains(p)
-        }
     }
 }
 
@@ -1066,22 +926,47 @@ pub fn translate_shape(kind: &mut ShapeKind, dx: f32, dy: f32) {
 /// Flatten: base + all shapes -> new image of the same size.
 /// Order of operations (so redaction is real and can't be undone from the output):
 ///   1. Copy base.
-///   2. Apply destructive shapes (Blur, Pixelate, Redact) in z-order directly to pixels.
+///   2. Apply destructive shapes (Blur, Pixelate, Redact) in z-order directly to pixels. With a
+///      magnifier or spotlight, pasted pictures, the pointer and covering text that have
+///      nothing under them are drawn here too (see [`render_ground`]).
 ///   3. Draw Spotlight dimming.
 ///   4. Draw remaining vector shapes in z-order (anti-aliased, tiny-skia), text with ab_glyph.
 ///      Magnifier samples from the result of step 2 (so redactions stay redacted when magnified).
 pub fn render(base: &Rgba, doc: &Doc, fonts: &Fonts) -> Rgba {
     let shapes: Vec<&Shape> = doc.shapes.iter().collect();
-    render::render_shapes(base, &shapes, &doc.baked, fonts, false)
+    render::render_shapes(base, &shapes, &doc.baked, fonts)
+}
+
+/// Steps 1 and 2 of [`render`]: the picture the other shapes are drawn on.
+pub fn render_ground(base: &Rgba, doc: &Doc, fonts: &Fonts) -> Rgba {
+    let shapes: Vec<&Shape> = doc.shapes.iter().collect();
+    render::ground(base, &shapes, &doc.baked, fonts)
+}
+
+/// The shapes [`render_ground`] draws, back to front: the same list gives the same picture.
+pub fn ground_shapes(doc: &Doc, fonts: &Fonts) -> Vec<Shape> {
+    let shapes: Vec<&Shape> = doc.shapes.iter().collect();
+    let mask = render::ground_mask(&shapes, fonts);
+    shapes
+        .iter()
+        .zip(mask)
+        .filter(|(s, ground)| *ground || render::is_destructive(&s.kind))
+        .map(|(s, _)| (*s).clone())
+        .collect()
 }
 
 /// The part `region` (image px, clipped to the image) of `render(base, doc)`, drawn over
-/// `work`, which must be `bake_destructive(base, doc)` for the same doc. Vector shapes,
-/// spotlights and redact boxes are drawn; the destructive pixels come from `work`. The editor
-/// keeps `work` while only vector shapes change and re-renders just the area an edit touched.
-pub fn render_region(work: &Rgba, doc: &Doc, fonts: &Fonts, region: PxRect) -> Rgba {
+/// `ground`, which must be `render_ground(base, doc)` for the same doc. The editor keeps
+/// `ground` while its shapes stay the same and re-renders just the area an edit touched.
+pub fn render_region(ground: &Rgba, doc: &Doc, fonts: &Fonts, region: PxRect) -> Rgba {
     let shapes: Vec<&Shape> = doc.shapes.iter().collect();
-    render::render_over_region(work, &shapes, fonts, region)
+    render::render_over_region(ground, &shapes, fonts, region)
+}
+
+/// All a shape can paint (image px): its bounds with room for the drop shadow, anti-aliasing
+/// and glyph overhang.
+pub fn shape_reach(shape: &Shape, fonts: &Fonts) -> PxRect {
+    render::reach(shape, fonts)
 }
 
 /// One non-destructive shape (text, callout, arrow...) alone on a transparent canvas just
@@ -1090,14 +975,6 @@ pub fn render_region(work: &Rgba, doc: &Doc, fonts: &Fonts, region: PxRect) -> R
 /// magnifiers and spotlights (they need the image) or degenerate shapes.
 pub fn render_shape_patch(shape: &Shape, fonts: &Fonts) -> Option<(PxRect, Rgba)> {
     render::render_patch(shape, fonts)
-}
-
-/// Render only shapes in `ids` order onto a transparent canvas the size of the base
-/// (used by the editor to preview a dragged shape cheaply). Destructive shapes render
-/// their effect using `base` pixels.
-pub fn render_subset(base: &Rgba, doc: &Doc, ids: &[ShapeId], fonts: &Fonts) -> Rgba {
-    let shapes: Vec<&Shape> = ids.iter().filter_map(|id| doc.get(*id)).collect();
-    render::render_shapes(base, &shapes, &doc.baked, fonts, true)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1183,7 +1060,7 @@ fn sidecar_is_stale(flat_path: &Path, json_path: &Path) -> bool {
 /// capture pixels a redaction hides never reach the disk. The shapes stay in the doc as
 /// editable objects; moving or deleting one later leaves its old spot redacted. An edit
 /// sidecar stores this, or more when a redaction covers another shape (see `stored_form`).
-pub fn bake_destructive(base: &Rgba, doc: &Doc) -> Rgba {
+fn bake_destructive(base: &Rgba, doc: &Doc) -> Rgba {
     let mut out = base.clone();
     let shapes: Vec<&Shape> = doc.shapes.iter().collect();
     render::apply_destructive(&mut out, &shapes, &doc.baked);
@@ -1252,7 +1129,7 @@ fn stored_form(base: &Rgba, doc: &Doc) -> anyhow::Result<(Rgba, Doc)> {
                 .filter(|(i, s)| *i > cut && !matches!(s.kind, ShapeKind::Spotlight { .. }))
                 .map(|(_, s)| s.clone())
                 .collect();
-            render::render_shapes(base, &flat, &doc.baked, fonts, false)
+            render::render_shapes(base, &flat, &doc.baked, fonts)
         }
     };
     // The stored base now holds every destructive shape; say so, or the next save would
@@ -1270,18 +1147,18 @@ fn stored_form(base: &Rgba, doc: &Doc) -> anyhow::Result<(Rgba, Doc)> {
 /// [`stored_form`] gives them. A redacted, blurred or pixelated secret is not recoverable
 /// from the history folder, whether it was in the capture or in a shape (pasted picture,
 /// pointer, text) under the redaction. Shapes that nothing covers are stored as they are.
-/// When that form cannot be made, no sidecar is left for this file at all.
+/// When it cannot be made or written, no sidecar is left for this file at all: an earlier one
+/// does not match the picture any more, and may hold what was redacted since.
 pub fn save_editable(flat_path: &Path, base: &Rgba, doc: &Doc) -> anyhow::Result<()> {
+    write_editable(flat_path, base, doc).inspect_err(|_| {
+        let _ = delete_editable(flat_path);
+    })
+}
+
+fn write_editable(flat_path: &Path, base: &Rgba, doc: &Doc) -> anyhow::Result<()> {
     let (json_path, base_path) = sidecar_paths(flat_path)
         .with_context(|| format!("bad capture path {}", flat_path.display()))?;
-    let (stored_base, stored) = match stored_form(base, doc) {
-        Ok(v) => v,
-        Err(e) => {
-            // An earlier sidecar of this file would not match the picture any more.
-            let _ = delete_editable(flat_path);
-            return Err(e);
-        }
-    };
+    let (stored_base, stored) = stored_form(base, doc)?;
     let png = stored_base.to_png().context("encoding base image")?;
     let json = stored.to_json().context("serializing annotations")?;
     // Base first: a doc without its base is useless, a base without a doc is ignored.
@@ -1304,15 +1181,12 @@ pub fn load_editable(flat_path: &Path) -> anyhow::Result<Option<(Rgba, Doc)>> {
     }
     if !json_path.is_file() || !base_path.is_file() {
         if json_path.is_file() != base_path.is_file() {
-            log::warn!("incomplete edit sidecar for {}", flat_path.display());
+            log::warn!("a capture has only half of its edit sidecar; ignoring it");
         }
         return Ok(None);
     }
     if sidecar_is_stale(flat_path, &json_path) {
-        log::warn!(
-            "edit sidecar for {} is older than the file, ignoring it",
-            flat_path.display()
-        );
+        log::warn!("the edit sidecar of a capture is older than the file; ignoring it");
         return Ok(None);
     }
     let json = std::fs::read_to_string(&json_path)
@@ -1329,15 +1203,39 @@ pub fn load_editable(flat_path: &Path) -> anyhow::Result<Option<(Rgba, Doc)>> {
     Ok(Some((base, doc)))
 }
 
+/// Every file is tried, also after one that could not be deleted.
 pub fn delete_editable(flat_path: &Path) -> anyhow::Result<()> {
+    let mut done = Ok(());
     for p in editable_files(flat_path) {
         match std::fs::remove_file(&p) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e).with_context(|| format!("deleting {}", p.display())),
+            Err(e) => done = Err(e).with_context(|| format!("deleting {}", p.display())),
         }
     }
-    Ok(())
+    done
+}
+
+/// The flat file was renamed within its folder: its sidecar follows. One that is already
+/// there under the new name is kept.
+pub fn move_editable(from: &Path, to: &Path) -> anyhow::Result<()> {
+    let Some((to_json, to_base)) = sidecar_paths(to) else {
+        return Ok(());
+    };
+    if to_json.exists() || to_base.exists() {
+        return Ok(());
+    }
+    let legacy = if stem_shared(from) {
+        None
+    } else {
+        legacy_sidecar_paths(from)
+    };
+    let mut layouts = [sidecar_paths(from), legacy].into_iter().flatten();
+    let Some((json, base)) = layouts.find(|(j, b)| j.is_file() && b.is_file()) else {
+        return Ok(());
+    };
+    std::fs::rename(&base, &to_base).context("moving the edit base")?;
+    std::fs::rename(&json, &to_json).context("moving the edit document")
 }
 
 pub fn has_editable(flat_path: &Path) -> bool {

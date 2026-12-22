@@ -556,8 +556,10 @@ fn system_single_instance_and_ipc() {
         system::acquire_single_instance().is_none(),
         "second acquire must fail while held"
     );
-    assert!(
-        !system::send_to_running_instance(&["x".into()]),
+    use system::Forwarded;
+    assert_eq!(
+        system::send_to_running_instance(&["x".into()]),
+        Forwarded::NoAnswer,
         "no listener yet"
     );
     let (tx, rx) = std::sync::mpsc::channel();
@@ -567,17 +569,20 @@ fn system_single_instance_and_ipc() {
         "--delay".to_string(),
         "\u{00e9} 3".to_string(),
     ];
-    assert!(system::send_to_running_instance(&args));
+    assert_eq!(system::send_to_running_instance(&args), Forwarded::Taken);
     assert_eq!(
         rx.recv_timeout(Duration::from_secs(3)).expect("payload"),
         args
     );
-    assert!(system::send_to_running_instance(&[]));
+    assert_eq!(system::send_to_running_instance(&[]), Forwarded::Taken);
     assert!(
         rx.recv_timeout(Duration::from_secs(3))
             .expect("empty payload")
             .is_empty()
     );
+    system::refuse_forwarded();
+    assert_eq!(system::send_to_running_instance(&args), Forwarded::Closing);
+    assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
     drop(g);
     assert!(
         system::acquire_single_instance().is_some(),

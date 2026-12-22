@@ -17,7 +17,7 @@ use stinkshot_core::PxPoint;
 use stinkshot_platform::capture::Frozen;
 
 use super::*;
-use crate::state::EditorRequest;
+use crate::state::{Changed, EditorRequest};
 use crate::toast::ui_common as uc;
 
 /// Space around the picture, in points: sides, top (hint bar and size chip above the
@@ -119,14 +119,21 @@ pub fn base_title(name: Option<&str>) -> String {
 }
 
 /// Whether finishing with `action` keeps the editor open: only an Editor Window saving back
-/// to the history item it edits (Ctrl+S / Save); everything else closes it, like the
-/// full-screen editor.
+/// to the history item it edits (Ctrl+S / Save), or reading text from changes that are not
+/// saved. Everything else closes it, like the full-screen editor.
 pub(super) fn stays_open(
     windowed: bool,
     action: FinishAction,
     editing: Option<stinkshot_history::ItemId>,
+    changed: Changed,
 ) -> bool {
-    windowed && editing.is_some() && action == FinishAction::Save
+    windowed
+        && editing.is_some()
+        && match action {
+            FinishAction::Save => true,
+            FinishAction::CopyText => changed != Changed::Nothing,
+            _ => false,
+        }
 }
 
 /// `rect` (outer, px) centred in `work`, kept inside it.
@@ -165,12 +172,8 @@ impl EditorWindow {
             source,
             name: _,
             rect,
+            undo,
         } = req;
-        let carried = editing.is_none()
-            && doc
-                .shapes
-                .iter()
-                .any(|s| !matches!(s.kind, ShapeKind::Cursor { .. }));
         let img = (base.width, base.height);
         let cursor = stinkshot_platform::input::cursor_pos();
         let mons = monitors::list();
@@ -212,10 +215,10 @@ impl EditorWindow {
         let mut ov = Overlay::new(req, shared);
         ov.windowed = true;
         ov.fixed_rect = rect;
-        if !carried {
-            ov.mark_clean();
-        }
-        ov.carried_edits = carried;
+        ov.undo = undo;
+        ov.mark_clean();
+        // An empty canvas is nothing to lose.
+        ov.unsaved_capture = editing.is_none() && !(ov.is_canvas() && ov.doc.shapes.is_empty());
         ov.bar_origin = None;
         let bars = bars_height_pt(f32::INFINITY, ov.bar_sizes.0, ov.bar_sizes.1);
         let min_w = min_width_pt(ov.bar_sizes.0, ov.bar_sizes.1);
@@ -240,10 +243,15 @@ impl EditorWindow {
         self.item
     }
 
-    /// Annotations that closing the window now would lose (what the Discard Changes prompt
-    /// asks about).
+    /// What closing the window now would lose (the Discard prompt asks about it): changed
+    /// annotations, or a capture that History does not have.
     pub fn has_unsaved_edits(&self) -> bool {
         !self.ov.closed && self.ov.has_unsaved_edits()
+    }
+
+    /// `Overlay::keep_unsaved`.
+    pub fn keep_unsaved(&mut self) -> Option<super::Unsaved> {
+        self.ov.keep_unsaved()
     }
 
     /// The History folder changed under this window: stop editing its item, so Save adds a
@@ -252,6 +260,20 @@ impl EditorWindow {
         self.item = None;
         if let Some(meta) = &mut self.ov.annotate_meta {
             meta.1 = None;
+        }
+    }
+
+    /// A save from this window that left it open is done: `item` holds it now, None when it
+    /// failed.
+    pub fn save_done(&mut self, item: Option<stinkshot_history::ItemId>) {
+        let Some(id) = item else {
+            self.ov.save_failed();
+            return;
+        };
+        // Another item when the old one was deleted in the meantime.
+        self.item = Some(id);
+        if let Some(meta) = &mut self.ov.annotate_meta {
+            meta.1 = Some(id);
         }
     }
 
@@ -347,16 +369,27 @@ impl EditorWindow {
             shared.accent[2],
             255,
         );
+        let (title, body) = if self.ov.unsaved_capture {
+            (
+                tr!("overlay.window.discard_new_title"),
+                tr!("overlay.window.discard_new_body"),
+            )
+        } else {
+            (
+                tr!("overlay.window.discard_title"),
+                tr!("overlay.window.discard_body"),
+            )
+        };
         let modal = egui::Modal::new(egui::Id::unique("editor_window_discard")).show(ctx, |ui| {
             ui.set_width(340.0);
             ui.label(
-                RichText::new(tr!("overlay.window.discard_title"))
+                RichText::new(title)
                     .font(theme::semibold(15.0))
                     .color(p.text),
             );
             ui.add_space(4.0);
             ui.label(
-                RichText::new(tr!("overlay.window.discard_body"))
+                RichText::new(body)
                     .size(crate::theme::pt(ui.ctx(), 12.0))
                     .color(p.text_secondary),
             );
@@ -424,6 +457,7 @@ impl Surface for EditorWindow {
 
     fn on_created(&mut self, hwnd: Hwnd, shared: &Shared) {
         self.hwnd = Some(hwnd);
+        self.ov.on_screen = true;
         window_util::apply_mica(hwnd, shared.dark);
         crate::sysutil::set_cloaked(hwnd, true);
         crate::sysutil::show_window(hwnd);
@@ -501,6 +535,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn undo_still_works_after_edit_in_window() {
+        use super::super::editor_tests::{overlay, redact, white};
+        let dir = crate::ui_tests::scratch("edit-in-window");
+        let mut shared = crate::ui_tests::shared(&dir);
+        let mut o = overlay(white());
+        redact(&mut o, 10.0);
+        redact(&mut o, 60.0);
+        o.open_in_window(&mut shared);
+        let req = shared.outbox.drain(..).find_map(|c| match c {
+            Command::OpenEditor(req) => Some(*req),
+            _ => None,
+        });
+        let mut w = EditorWindow::new(req.unwrap(), "t".into(), &shared);
+        assert_eq!(w.ov.doc.shapes.len(), 2);
+        w.ov.do_undo();
+        assert_eq!(w.ov.doc.shapes.len(), 1);
+        w.ov.do_redo();
+        assert_eq!(w.ov.doc.shapes.len(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn small_pictures_stay_at_100_percent_and_centred() {
         let (s, (x, y)) = fit((400, 300), (1600, 1000), 1.0, 70.0);
         assert_eq!(s, 1.0);
@@ -576,9 +632,13 @@ mod tests {
 
     #[test]
     fn only_save_back_to_the_item_keeps_the_window_open() {
-        assert!(stays_open(true, FinishAction::Save, Some(3)));
-        assert!(!stays_open(false, FinishAction::Save, Some(3)));
-        assert!(!stays_open(true, FinishAction::Save, None));
+        let same = Changed::Nothing;
+        assert!(stays_open(true, FinishAction::Save, Some(3), same));
+        assert!(!stays_open(false, FinishAction::Save, Some(3), same));
+        assert!(!stays_open(true, FinishAction::Save, None, same));
+        // Copy Text does not save: changes would be gone with the window.
+        let text = |c| stays_open(true, FinishAction::CopyText, Some(3), c);
+        assert!(text(Changed::Annotations) && text(Changed::Crop));
         for a in [
             FinishAction::SaveCopy,
             FinishAction::SaveAs,
@@ -586,7 +646,7 @@ mod tests {
             FinishAction::Pin,
             FinishAction::CopyText,
         ] {
-            assert!(!stays_open(true, a, Some(3)), "{a:?}");
+            assert!(!stays_open(true, a, Some(3), same), "{a:?}");
         }
     }
 

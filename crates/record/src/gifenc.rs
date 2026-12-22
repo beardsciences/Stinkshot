@@ -11,9 +11,8 @@ use imagequant::RGBA;
 
 use crate::GifOptions;
 use crate::convert::{fit_within, scale_4ch};
-use crate::media::bgra_to_rgba;
+use crate::frames::{FrameReader, RawFrame};
 use crate::mf::duration_to_hns;
-use crate::mfread::{Reader, VideoFrame};
 
 /// Per-channel difference above which a pixel counts as changed.
 pub fn change_tolerance(quality: u8) -> u8 {
@@ -72,18 +71,15 @@ pub fn to_gif(
     opts: &GifOptions,
     progress: &dyn Fn(f32),
 ) -> Result<()> {
-    let mut rd = Reader::open(input, true, false)?;
-    if !rd.has_video {
-        bail!("{} has no video stream", input.display());
-    }
-    let (sw, sh) = (rd.width, rd.height);
+    let mut rd = FrameReader::open(input)?;
+    let (sw, sh) = rd.size();
     let (gw, gh) = fit_within(sw, sh, opts.max_width, 0);
     if gw > u16::MAX as u32 || gh > u16::MAX as u32 {
         bail!("GIF dimensions too large");
     }
     let fps = opts.fps.clamp(1, 60);
     let start_h = duration_to_hns(opts.start);
-    let dur_h = rd.duration_hns;
+    let dur_h = rd.duration_hns();
     let end_h = match opts.end {
         Some(e) => duration_to_hns(e).min(if dur_h > 0 { dur_h } else { i64::MAX }),
         None => {
@@ -120,9 +116,11 @@ pub fn to_gif(
         if start_h > 0 {
             rd.seek(start_h)?;
         }
-        let mut next_src: Option<VideoFrame> = rd.read_video()?;
-        let mut cur_src: Option<VideoFrame> = None;
-        let mut cur_serial = 0u64; // identifies cur_src
+        // The frame on screen and the one after it.
+        let mut cur_src = RawFrame::default();
+        let mut next_src = RawFrame::default();
+        let mut has_next = rd.read(&mut next_src, |_, _| true)?.is_some();
+        let mut cur_serial = 0u64; // identifies cur_src (0: none yet)
         let mut last_used_serial = u64::MAX;
         let mut reference: Vec<u8> = Vec::new(); // RGBA: source value at each pixel's last update
         let mut pending: Option<Pending> = None;
@@ -135,25 +133,16 @@ pub fn to_gif(
             if t >= end_h {
                 break;
             }
-            // advance the decoder so cur_src is the latest frame with pts <= t
-            loop {
-                let advance = match &next_src {
-                    Some(n) => n.pts_hns <= t || cur_src.is_none(),
-                    None => false,
-                };
-                if !advance {
-                    break;
-                }
-                cur_src = next_src.take();
+            // advance the decoder so cur_src is the latest frame that starts by t
+            while has_next && (next_src.start <= t || cur_serial == 0) {
+                std::mem::swap(&mut cur_src, &mut next_src);
                 cur_serial += 1;
-                next_src = rd.read_video()?;
+                has_next = rd.read(&mut next_src, |_, _| true)?.is_some();
             }
-            let Some(src) = &cur_src else { break };
-            if k > 0
-                && next_src.is_none()
-                && src.pts_hns + src.dur_hns.max(1) <= t
-                && total_frames == u64::MAX
-            {
+            if cur_serial == 0 {
+                break;
+            }
+            if k > 0 && !has_next && cur_src.end <= t && total_frames == u64::MAX {
                 break; // ran past the end of an unbounded range
             }
             let delay = delay_cs(k, fps);
@@ -167,19 +156,13 @@ pub fn to_gif(
             }
             last_used_serial = cur_serial;
 
-            let scaled = if (gw, gh) == (sw, sh) {
-                src.bgra.clone()
-            } else {
-                scale_4ch(
-                    &src.bgra,
-                    sw as usize,
-                    sh as usize,
-                    gw as usize,
-                    gh as usize,
-                )
-            };
-            let cur = bgra_to_rgba(scaled);
             let (gwu, ghu) = (gw as usize, gh as usize);
+            // At full size first: the scaler counts every pixel, which `rgba` does not when
+            // it shrinks.
+            let mut cur = rd.rgba(&cur_src, sw, sh);
+            if (gw, gh) != (sw, sh) {
+                cur = scale_4ch(&cur, sw as usize, sh as usize, gwu, ghu);
+            }
 
             let frame = if reference.is_empty() {
                 reference.clone_from(&cur);

@@ -19,19 +19,8 @@ pub fn hns_to_duration(h: i64) -> std::time::Duration {
     std::time::Duration::from_nanos((h.max(0) as u64).saturating_mul(100))
 }
 
-/// Precise sleep: coarse sleep then a short spin. Windows' default timer granularity is
-/// ~15 ms, so callers also hold a `TimerResolution`.
+/// Sleep until `deadline`. The standard library uses Windows' high-resolution timers: about
+/// 0.3 ms late (measured Dec 2026), as good as spinning for the last millisecond.
 pub fn sleep_until(deadline: std::time::Instant) {
-    loop {
-        let now = std::time::Instant::now();
-        if now >= deadline {
-            return;
-        }
-        let left = deadline - now;
-        if left > std::time::Duration::from_millis(2) {
-            std::thread::sleep(left - std::time::Duration::from_millis(1));
-        } else {
-            std::thread::yield_now();
-        }
-    }
+    std::thread::sleep(deadline.saturating_duration_since(std::time::Instant::now()));
 }

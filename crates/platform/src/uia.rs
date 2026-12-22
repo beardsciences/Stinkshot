@@ -16,10 +16,11 @@ use stinkshot_core::{PxPoint, PxRect};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement,
+    CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement,
     IUIAutomationTreeWalker, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
     UIA_IsOffscreenPropertyId, UIA_NamePropertyId,
 };
+use windows::core::Interface;
 
 use crate::Hwnd;
 pub use crate::portable::uia::*;
@@ -29,8 +30,13 @@ pub const SUPPORTED: bool = true;
 
 /// Deepest element chain followed from the window root.
 const MAX_DEPTH: usize = 32;
-/// Cap on children inspected per node (pathological lists/grids).
+/// Cap on children kept per node (pathological lists/grids).
 const MAX_CHILDREN: usize = 600;
+/// Cap on children looked at per node: a long list can have thousands scrolled out of view.
+const MAX_VISITED: usize = 2_000;
+/// UIA transaction timeout, ms: a program that does not answer must not hold up the highlight
+/// over the next one.
+const TIMEOUT_MS: u32 = 700;
 /// Minimum element edge reported, in px.
 const MIN_EDGE: i32 = 4;
 
@@ -121,6 +127,10 @@ impl Ctx {
         unsafe {
             let automation: IUIAutomation =
                 CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+            if let Ok(a2) = automation.cast::<IUIAutomation2>() {
+                let _ = a2.SetTransactionTimeout(TIMEOUT_MS);
+                let _ = a2.SetConnectionTimeout(TIMEOUT_MS);
+            }
             let walker = automation.ControlViewWalker()?;
             let cache = automation.CreateCacheRequest()?;
             cache.AddProperty(UIA_BoundingRectanglePropertyId)?;
@@ -178,8 +188,10 @@ impl Ctx {
                 .walker
                 .GetFirstChildElementBuildCache(&parent, &self.cache)
                 .ok();
+            let mut visited = 0;
             while let Some(e) = cur {
-                if kids.len() >= MAX_CHILDREN {
+                visited += 1;
+                if kids.len() >= MAX_CHILDREN || visited > MAX_VISITED {
                     break;
                 }
                 let offscreen = e.CachedIsOffscreen().map(|b| b.as_bool()).unwrap_or(false);

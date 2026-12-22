@@ -20,7 +20,7 @@ pub fn system_dpi() -> u32 {
 }
 
 /// No trash support yet: an error, so the file is kept.
-pub fn recycle(_path: &std::path::Path) -> anyhow::Result<()> {
+pub fn recycle(_paths: &[std::path::PathBuf]) -> anyhow::Result<()> {
     Err(stinkshot_platform::unsupported("moving files to the trash"))
 }
 

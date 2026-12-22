@@ -53,8 +53,8 @@ const EMPTY_SECS: Duration = Duration::from_millis(2500);
 const PAD_FRACTION: f32 = 0.15;
 
 pub struct SmartRedact {
-    /// The image that was scanned; findings are dropped when the editor's base changes.
-    base: Arc<Rgba>,
+    /// The image that was scanned; findings are dropped when the picture shows another one.
+    read: Arc<Rgba>,
     phase: Phase,
 }
 
@@ -198,17 +198,16 @@ impl Overlay {
             self.commit_text();
             self.popup = None;
             self.smart = Some(SmartRedact {
-                base: self.ensure_base(),
+                read: self.readable_image(),
                 phase: Phase::NoOcr,
             });
             return;
         };
         self.commit_text();
         self.popup = None;
-        let base = self.ensure_base();
         let (tx, rx) = channel();
-        // Read what the picture shows, pasted pictures included.
-        let (img, ctx2) = (self.content_image(), ctx.clone());
+        let read = self.readable_image();
+        let (img, ctx2) = (read.clone(), ctx.clone());
         let spawned = std::thread::Builder::new()
             .name("smart-redact".into())
             .spawn(move || {
@@ -222,7 +221,7 @@ impl Overlay {
         match spawned {
             Ok(_) => {
                 self.smart = Some(SmartRedact {
-                    base,
+                    read,
                     phase: Phase::Scanning(rx),
                 })
             }
@@ -233,11 +232,15 @@ impl Overlay {
         }
     }
 
-    /// Pick up scan results; drop everything when the scanned image is no longer the base
-    /// (the selection moved or resized).
+    /// Pick up scan results; drop everything when the picture shows something else than what
+    /// was scanned (the selection moved or resized, a picture was pasted or moved).
     pub(super) fn poll_smart_redact(&mut self, shared: &Shared) {
+        let readable = self
+            .smart
+            .as_ref()
+            .is_some_and(|s| self.still_readable(&s.read));
         let Some(s) = self.smart.as_mut() else { return };
-        if !self.base.as_ref().is_some_and(|b| Arc::ptr_eq(b, &s.base)) {
+        if !readable {
             self.smart = None;
             return;
         }

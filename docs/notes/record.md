@@ -14,10 +14,12 @@ Modules (all private except the re-exports in `lib.rs`):
 | `capture` | WGC per monitor (free-threaded pools, polled), DXGI Desktop Duplication fallback, region crop into one staging texture |
 | `convert` | BGRA -> NV12 (BT.709 limited, multi-threaded bands), box/bilinear scaler |
 | `overlay` | tiny-skia click ripples, key chip (ab_glyph), webcam circle with white 2 px ring |
+| `compose` | the NV12 frame: screen picture + pointer and overlays, converting only the parts that changed |
 | `encoder` | `IMFSinkWriter` MP4: H.264 (hardware MFT first, software fallback) + AAC 192 kbps |
 | `audio`, `dsp` | WASAPI loopback + mic capture threads, sinc resampler to 48 kHz stereo, mixer, PCM16 |
 | `webcam` | `MFEnumDeviceSources`, `IMFSourceReader` thread keeping the latest frame |
 | `mfread`, `media` | source-reader decoding; probe / thumbnails / frame_at / trim |
+| `frames`, `yuv` | video frames for everything shown or exported: read as NV12, converted only when used |
 | `gifenc` | MP4 -> GIF: per-frame imagequant palette + dithering, frame-diff transparency |
 
 ## Design decisions
@@ -26,9 +28,9 @@ Modules (all private except the re-exports in `lib.rs`):
   region; several monitors are composited by copying each intersection; GDI grabs and HDR
   conversions go through a per-monitor upload texture) -> canvas copied into one of two
   read-back textures a few ms before the frame is due -> map at the deadline -> CPU BGRA->NV12
-  straight into a reused encoder buffer -> sink writer takes NV12. Click/key/webcam overlays
-  are drawn on a tiny-skia pixmap only while visible; the pointer (Desktop Duplication) is
-  drawn and converted over its own small area only. While the screen is static a frame is a
+  straight into a reused encoder buffer -> sink writer takes NV12. The pointer
+  (Desktop Duplication) and the click/key/webcam overlays are drawn on a tiny-skia pixmap over
+  their own small areas, and only those are converted (`compose.rs`). While the screen is static a frame is a
   new sample around the previous frame's buffer (no map, no convert, no copy). See
   "Recording performance (Nov 26 2026)".
 - **tiny-skia channel order**: the overlay pixmap holds BGRA bytes; every colour is passed with
@@ -37,11 +39,23 @@ Modules (all private except the re-exports in `lib.rs`):
   the last picture when WGC delivers nothing. Audio is produced by a mixer thread pulling from
   per-source queues at the same recording clock (silence fills gaps, so a quiet loopback device
   that delivers no packets stays in sync). A source that runs ahead by > 100 ms is trimmed.
+  `SourceQueue` keeps 7.5 ms at its emptiest moment (Dec 21 2026): blocks up to 10 % short are
+  stretched, and a clock difference is evened out at 0.5 % at most. Before that the queue
+  could run dry at every hand-over and put in small gaps (about 35 a minute, simulated).
+- **Audio device changes** (Dec 21 2026): a WASAPI stream stays on its device, and goes on
+  silently when Windows switches to another. The capture threads and the player look once a
+  second whether the default device changed and then open the new one; a microphone chosen by
+  name is switched back to when it returns. `Status::mic_lost` / `system_audio_lost` say that
+  a source has no device now (the recording bar shows it). The audio threads run as MMCSS
+  "Audio" (`AudioPriority`).
 - **Pause**: the timeline freezes; both threads stop writing; audio queues are cleared so resume
   starts clean. Held keys are released in the overlay on pause.
 - **Mute** writes silence for that source (queue is still drained to keep sync).
 - **Temp file**: `<stem>.recording.tmp.mp4` next to the output, renamed on stop; deleted on cancel,
   on drop without stop/cancel, and when no frame was captured.
+- **Colours** are BT.709, limited range, at every size, and since Dec 21 2026 the H.264 stream
+  says so (matrix, range, primaries and transfer on the output type). Without that players guess
+  BT.601 for small video. An encoder that refuses the attributes is opened again without them.
 - **Encoder name** comes from the real MFT behind the writer (`MFT_FRIENDLY_NAME_Attribute`), with
   "(hardware)" when it is async / has a hardware URL. On the dev box: "NVIDIA H.264 Encoder MFT
   (hardware)".
@@ -60,7 +74,8 @@ Modules (all private except the re-exports in `lib.rs`):
 - **trim** decodes to NV12 (the decoder's own format; before Nov 26 2026 RGB32 through the
   video processor and back to NV12) and copies the planes into the encoder's buffer; audio is decoded
   to 48 kHz PCM16 and re-encoded to AAC, head/tail trimmed on sample boundaries. Output bitrate is
-  the source's average bitrate clamped to 2..60 Mbps.
+  the source's average bitrate, but at least 0.05 bits per pixel (2 to 30 Mbps) and at most
+  60 Mbps: a mostly still recording has a low average that ruins the busy part it is cut to.
 - **to_gif**: target-fps sampling of the decoded stream; unchanged frames are merged into the
   previous frame's delay (cumulative centisecond rounding, no drift); a changed frame is cropped to
   the bounding box of changed pixels, unchanged pixels inside it become transparent, and the crop is
@@ -268,20 +283,48 @@ repeated runs.
   0.37-0.44. `sample_to_bgra` and the NV12 copy check every row against the buffer's real size
   (`IMF2DBuffer2::Lock2DSize`) before reading.
 
+### Dec 21 2026
+
+- **Webcam, clicks and keys** cost only the parts they cover (`compose.rs`): before, any of them
+  made every frame a full copy, a full draw and a full conversion. 4K with the webcam,
+  `bench_compose`: 13.5 ms -> 6.7 ms a frame, and 4.4 ms on a still screen.
+  `partial_frames_equal_full_ones` checks that the result is the same to the byte.
+- **Scaling** (`scale_4ch`: webcam, GIF export, previews) works row by row with the same result
+  (`scaling_matches_the_reference`), about 2.5 times as fast.
+- **HDR pictures** are converted once per video frame, and not at all while paused (before: at
+  every poll, about 100 times a second).
+- **Still screens** (Desktop Duplication): the GDI cross-check is for displays that are off. With
+  them on it runs every 5 s instead of twice a second, and a moving pointer counts as life.
+- **Sleeping** no longer spins for the last 2 ms: Windows' high-resolution timers are about 0.3 ms
+  late, the same as spinning.
+
 Not done: GPU-side BGRA -> NV12 and handing D3D11 surfaces to NVENC (zero copy). With the
 converter at about 4 ms for a 4K frame on a loaded CPU it is no longer the bottleneck; worth
 revisiting only if 4K at 120 FPS still drops frames.
 
 ## Playback (Dec 2026)
 
-- `playback.rs` `Player` plays a GIF or MP4 for History. `open` never blocks: a
+- `playback.rs` `Player` plays a GIF or MP4 for History and the Trim window. `open` never blocks: a
   `player-video` thread decodes (GIF through `gifdec.rs`, video through `mfread` as NV12 and
   `yuv::nv12_to_rgba`, with a BGRA fallback), scales each frame to fit the size asked for and
   stays at most three frames ahead. A `player-sound` thread feeds WASAPI (`audio_out.rs`,
   48 kHz stereo s16, the device converts) and publishes its position. The clock follows the
-  sound: it snaps when 200 ms off, else eases 1/16 of the gap per frame.
+  sound: it eases 1/16 of the gap per frame. It waits up to 700 ms for the sound device to
+  open, and sound more than 200 ms behind is moved to the picture (every 3 s at most).
+- Frames that are already over are not converted; after eight in a row one is shown. More than
+  3 s behind (a window that was hidden), the decoder jumps to the clock.
 - Seeks carry an epoch. The clock holds at the target until the seek's first frame arrives,
   so a replay starts on frame 0. Scrubbing keeps one seek in flight and the latest pending.
+  A seek past the last picture (sound can be longer) shows that picture.
+- **Small steps forward** (Dec 21 2026): recordings have a key frame every 2 s, so a seek decodes
+  about a second to get to its place. A place up to 1 s further on is read on to instead, and a
+  still picture has one frame decoded after it, not a full queue. CPU time per picture on a
+  2560x1440 60 fps clip (`bench_scrub`): 0.1 s forward 106 ms, 0.1 s back 579, anywhere 851;
+  opening the file for each, as the Trim window did, 912.
+- `media.rs` `thumbnails` (the filmstrip) takes any picture of each part, not the one in its
+  middle: the first after a key frame in a long file, one pass through a short one. 267 ms a
+  picture against 912 on the same clip.
+- A paused picture is decoded again when the window becomes larger than it was made for.
 - GIFs always loop. Video stops at its end unless `looping` is set (card previews).
 - `yuv.rs` reads BT.709 limited unless the stream says BT.601 or full range. Stinkshot
   records BT.709 at every size; guessing BT.601 for small video shifted the test colours.
@@ -291,7 +334,8 @@ revisiting only if 4K at 120 FPS still drops frames.
 - Tests: `playback::tests` (GIF order, looping, paused seeks, scaling, missing file),
   `playback::video_tests` (writes a 160x96, 30-frame clip with a tone: silent looping
   preview, play to the end and restart on frame 0, paused seeks), `yuv::tests`,
-  `gifdec::tests`.
+  `gifdec::tests`. `testing.rs` writes the clips; the app's tests get it with the `testing`
+  feature. Clips the app plays must have a silent sound track.
 
 Software-encoded files start one frame in (found Dec 15 2026, on CI): the Microsoft software
 H.264 encoder uses B-frames, the MP4 gets a `ctts` table and no edit list, so the first frame's
@@ -299,8 +343,8 @@ time is one frame (33 ms at 30 fps) instead of 0. A hardware encoder (NVENC here
 that and starts at 0. The player is right either way (it shows the frame whose span holds the
 clock), but tests must not assume frame `i` is at `i / fps`: count from the first frame's time
 (`video_tests::seeking_a_paused_video_shows_that_frame`). The picture is 33 ms behind the sound
-in such files; not corrected. To reproduce on a PC with a GPU, call `Encoder::create_with(..,
-false)` in the test's `clip`.
+in such files; not corrected. To reproduce on a PC with a GPU, run the tests with
+`STINKSHOT_SOFTWARE_ENCODER=1`.
 
 ## Contract changes (additive)
 

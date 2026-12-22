@@ -17,6 +17,7 @@ use tiny_skia::{
 use stinkshot_platform::input::{KeyRole, key_role};
 
 use crate::Corner;
+use crate::compose::{Area, area};
 use crate::convert::scale_4ch_crop;
 
 pub const RIPPLE_LIFE: Duration = Duration::from_millis(400);
@@ -185,12 +186,7 @@ impl OverlayState {
 
     /// True when something is (or just was) drawn, so unchanged frames can be reused.
     pub fn is_active(&self, now: Duration, clicks: bool, keys: bool) -> bool {
-        (clicks
-            && self
-                .ripples
-                .iter()
-                .any(|r| now.saturating_sub(r.born) < RIPPLE_LIFE))
-            || (keys && self.chip_alpha(now) > 0.0)
+        (clicks && self.live_ripples(now).next().is_some()) || (keys && self.chip_alpha(now) > 0.0)
     }
 
     /// Opacity (0..=1) of the key chip at `now`.
@@ -226,6 +222,48 @@ impl OverlayState {
         }
     }
 
+    /// Add the parts of a `w` x `h` frame that `render` draws on.
+    #[allow(clippy::too_many_arguments)]
+    pub fn areas(
+        &self,
+        out: &mut Vec<Area>,
+        now: Duration,
+        clicks: bool,
+        keys: bool,
+        fonts: Option<&OverlayFonts>,
+        w: usize,
+        h: usize,
+    ) {
+        let s = ui_scale(h as u32);
+        let around = |x0: f32, y0: f32, x1: f32, y1: f32| {
+            // One px more: edges are smoothed.
+            let (x0, y0) = (x0.floor() as i32 - 1, y0.floor() as i32 - 1);
+            area(x0, y0, x1.ceil() as i32 + 1, y1.ceil() as i32 + 1, w, h)
+        };
+        if clicks {
+            for (r, t) in self.live_ripples(now) {
+                let reach = ripple_metrics(t, s, r.small).0 + ring_width(r.button, s) / 2.0;
+                out.extend(around(r.x - reach, r.y - reach, r.x + reach, r.y + reach));
+            }
+        }
+        if keys
+            && self.chip_alpha(now) > 0.0
+            && let Some(f) = fonts
+        {
+            let size = chip_text_size(&self.shown_label, f, s);
+            let (x, y, cw, ch) = chip_rect(size.0, size.1, w as f32, h as f32, s);
+            out.extend(around(x - s, y - s, x + cw + s, y + ch + s));
+        }
+    }
+
+    /// The click rings that show at `now`, and how far along each is (0..1).
+    fn live_ripples(&self, now: Duration) -> impl Iterator<Item = (&Ripple, f32)> {
+        self.ripples.iter().filter_map(move |r| {
+            let age = now.saturating_sub(r.born);
+            (age < RIPPLE_LIFE).then(|| (r, age.as_secs_f32() / RIPPLE_LIFE.as_secs_f32()))
+        })
+    }
+
     /// Draw everything that is currently live.
     pub fn render(
         &self,
@@ -238,12 +276,7 @@ impl OverlayState {
     ) {
         let s = ui_scale(pix.height());
         if clicks {
-            for r in &self.ripples {
-                let age = now.saturating_sub(r.born);
-                if age >= RIPPLE_LIFE {
-                    continue;
-                }
-                let t = age.as_secs_f32() / RIPPLE_LIFE.as_secs_f32();
+            for (r, t) in self.live_ripples(now) {
                 draw_ripple(pix, r, t, accent, s);
             }
         }
@@ -285,6 +318,10 @@ pub fn ripple_metrics(t: f32, s: f32, small: bool) -> (f32, f32, f32) {
     let fade = 1.0 - t;
     let k = if small { 0.6 } else { 1.0 };
     (radius, 0.9 * fade * k, 0.3 * fade * k)
+}
+
+fn ring_width(button: Button, s: f32) -> f32 {
+    (if button == Button::Right { 5.0 } else { 3.0 }) * s
 }
 
 /// Chip rectangle (x, y, w, h) centered at the bottom of the frame.
@@ -354,7 +391,7 @@ fn draw_ripple(pix: &mut Pixmap, r: &Ripple, t: f32, accent: [u8; 4], s: f32) {
         );
     }
     let stroke = Stroke {
-        width: (if r.button == Button::Right { 5.0 } else { 3.0 }) * s,
+        width: ring_width(r.button, s),
         ..Stroke::default()
     };
     pix.stroke_path(
@@ -403,12 +440,26 @@ pub fn text_width(font: &FontArc, text: &str, size: f32) -> f32 {
     w
 }
 
+/// Font size of the key chip.
+fn chip_font(s: f32) -> f32 {
+    22.0 * s
+}
+
+/// Width and height of the key chip's text.
+fn chip_text_size(text: &str, fonts: &OverlayFonts, s: f32) -> (f32, f32) {
+    let size = chip_font(s);
+    let sf = fonts.bold.as_scaled(PxScale::from(size));
+    (
+        text_width(&fonts.bold, text, size),
+        sf.ascent() - sf.descent(),
+    )
+}
+
 fn draw_chip(pix: &mut Pixmap, text: &str, alpha: f32, fonts: &OverlayFonts, s: f32) {
-    let size = 22.0 * s;
+    let size = chip_font(s);
     let font = &fonts.bold;
     let sf = font.as_scaled(PxScale::from(size));
-    let tw = text_width(font, text, size);
-    let th = sf.ascent() - sf.descent();
+    let (tw, th) = chip_text_size(text, fonts, s);
     let (fw, fh) = (pix.width() as f32, pix.height() as f32);
     let (x, y, w, h) = chip_rect(tw, th, fw, fh, s);
     if let Some(path) = rounded_rect_path(x, y, w, h, 10.0 * s) {
@@ -473,6 +524,13 @@ pub struct WebcamFrame {
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
+}
+
+/// The part of a `w` x `h` frame that `draw_webcam_bubble` draws on.
+pub fn webcam_area(x: i32, y: i32, d: u32, w: usize, h: usize) -> Option<Area> {
+    let d = d as i32;
+    // One px more: edges are smoothed.
+    area(x - 1, y - 1, x + d + 1, y + d + 1, w, h)
 }
 
 /// Draw `frame` as a circle of diameter `d` with its top-left at (`x`,`y`), plus a white 2 px ring.

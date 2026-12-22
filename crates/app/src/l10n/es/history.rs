@@ -53,6 +53,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "history.act.pin" => "Fijar en pantalla",
         "history.act.add_to_canvas" => "Agregar al lienzo",
         "history.act.copy_image" => "Copiar imagen",
+        "history.act.copy_file" => "Copiar archivo",
         "history.act.copy_text" => "Copiar texto",
         "history.act.open" => "Abrir",
         "history.act.play" => "Reproducir",

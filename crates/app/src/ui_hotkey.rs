@@ -247,56 +247,13 @@ pub fn scan(
     Captured::Nothing
 }
 
-fn friendly_part(part: &str) -> String {
-    match part {
-        "Control" | "Ctrl" => "Ctrl".into(),
-        "Super" | "Meta" | "Cmd" | "Command" => "Win".into(),
-        "PrintScreen" => "Print Screen".into(),
-        "ArrowUp" => "Up".into(),
-        "ArrowDown" => "Down".into(),
-        "ArrowLeft" => "Left".into(),
-        "ArrowRight" => "Right".into(),
-        "PageUp" => "PgUp".into(),
-        "PageDown" => "PgDn".into(),
-        "Backquote" => "`".into(),
-        "Minus" => "-".into(),
-        "Equal" => "=".into(),
-        "BracketLeft" => "[".into(),
-        "BracketRight" => "]".into(),
-        "Backslash" => "\\".into(),
-        "Semicolon" => ";".into(),
-        "Quote" => "'".into(),
-        "Comma" => ",".into(),
-        "Period" => ".".into(),
-        "Slash" => "/".into(),
-        "ScrollLock" => "ScrLk".into(),
-        "Escape" => "Esc".into(),
-        p => {
-            if let Some(rest) = p.strip_prefix("Key")
-                && rest.len() == 1
-            {
-                return rest.to_string();
-            }
-            if let Some(rest) = p.strip_prefix("Digit")
-                && rest.len() == 1
-            {
-                return rest.to_string();
-            }
-            p.to_string()
-        }
-    }
-}
-
 /// "Control+Shift+KeyS" -> "Ctrl+Shift+S"; "" -> tr!("shell.hotkey.not_set").
 pub fn display(hotkey: &str) -> String {
     let t = hotkey.trim();
     if t.is_empty() {
         return tr!("shell.hotkey.not_set").into();
     }
-    t.split('+')
-        .map(|p| friendly_part(p.trim()))
-        .collect::<Vec<_>>()
-        .join("+")
+    crate::hotkeys::display(t)
 }
 
 /// Two hotkey strings that bind the same combination (case-insensitive, modifier-order

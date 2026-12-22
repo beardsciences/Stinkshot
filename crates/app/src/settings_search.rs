@@ -5,7 +5,7 @@
 //! while `searching()` is true.
 //!
 //! Matching is on the strings as shown, so it works in whatever language the UI is in. Every
-//! word of the query must be found, case-insensitively, in the row's title, its description,
+//! word of the query must be found, in any case and with or without its accents, in the row's title, its description,
 //! its section's name, or the section's synonyms (`settings.search.kw.*`, also translated, so
 //! "shortcut" finds Hotkeys).
 
@@ -31,8 +31,8 @@ impl Query {
     }
 }
 
-/// Lowercased text with, for each of its bytes, the byte range of the source char it came
-/// from (lowercasing can change byte lengths, so hits are mapped back through this).
+/// Lowercased text without accents and, for each of its bytes, the byte range of the source
+/// char it came from (folding can change byte lengths, so hits are mapped back through this).
 struct Folded {
     text: String,
     src: Vec<Range<usize>>,
@@ -43,7 +43,7 @@ fn fold(s: &str) -> Folded {
     let mut src = Vec::with_capacity(s.len());
     for (i, c) in s.char_indices() {
         let r = i..i + c.len_utf8();
-        for l in c.to_lowercase() {
+        for l in c.to_lowercase().map(crate::toast::ui_common::unaccent) {
             text.push(l);
             src.extend(std::iter::repeat_n(r.clone(), l.len_utf8()));
         }

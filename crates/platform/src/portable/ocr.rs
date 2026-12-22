@@ -38,8 +38,11 @@ pub trait OcrEngine: Send + Sync {
     fn recognize(&self, img: &Rgba) -> anyhow::Result<OcrResult>;
 }
 
-/// Images whose longest side is below this get the 2x upscale.
+/// Images whose longest side is below this get the 2x upscale. A long page is read in tiles,
+/// so there only its width counts.
 const UPSCALE_BELOW: u32 = 1600;
+/// Longer pages stay at 1x: this many recognized pixels take a few seconds.
+const UPSCALE_MAX_PIXELS: u64 = 40_000_000;
 /// Windows OCR needs at least this many pixels per side.
 const MIN_SIDE: u32 = 48;
 /// Vertical overlap between tiles, in recognized-image pixels.
@@ -60,8 +63,13 @@ pub(crate) fn to_opaque_bgra(img: &Rgba) -> Vec<u8> {
 
 /// Scale (in [1/16, 2]) applied before recognition so the result fits the engine limits.
 pub(crate) fn choose_scale(w: u32, h: u32, max_dim: u32) -> f32 {
-    let longest = w.max(h);
-    let mut s = if longest < UPSCALE_BELOW { 2.0 } else { 1.0 };
+    let side = if h > TILE_TARGET { w } else { w.max(h) };
+    let fits = u64::from(w) * u64::from(h) * 4 <= UPSCALE_MAX_PIXELS;
+    let mut s = if side < UPSCALE_BELOW && fits {
+        2.0
+    } else {
+        1.0
+    };
     // The width cannot be tiled, so it bounds the scale.
     if (w as f32 * s) > max_dim as f32 {
         s = max_dim as f32 / w as f32;
@@ -128,6 +136,10 @@ mod tests {
     fn scale_rules() {
         assert_eq!(choose_scale(400, 300, 10000), 2.0);
         assert_eq!(choose_scale(2000, 1000, 10000), 1.0);
+        assert_eq!(choose_scale(1200, 2000, 10000), 1.0);
+        // A long page is small text too, up to a point.
+        assert_eq!(choose_scale(1200, 8000, 10000), 2.0);
+        assert_eq!(choose_scale(1200, 30_000, 10000), 1.0);
         // wide image whose 2x width would exceed the engine limit stays within it
         let s = choose_scale(1500, 200, 2000);
         assert!(1500.0 * s <= 2000.0 + 0.5);

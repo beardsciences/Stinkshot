@@ -51,7 +51,8 @@ pub fn cover_px(w: u32, h: u32, bw: u32, bh: u32) -> (u32, u32) {
     (cw as u32, ch as u32)
 }
 
-fn waker(ctx: &egui::Context) -> impl Fn() + Send + Sync + 'static {
+/// Asks for a frame when a player has something new.
+pub(crate) fn waker(ctx: &egui::Context) -> impl Fn() + Send + Sync + 'static {
     let ctx = ctx.clone();
     move || ctx.request_repaint()
 }
@@ -59,7 +60,7 @@ fn waker(ctx: &egui::Context) -> impl Fn() + Send + Sync + 'static {
 /// Upload `f` into `tex` (made on first use). Video frames are opaque, so their bytes are
 /// already `Color32`: the frame's buffer becomes the image as is, with no premultiply pass
 /// and no copy.
-fn upload(
+pub(crate) fn upload(
     ctx: &egui::Context,
     tex: &mut Option<egui::TextureHandle>,
     name: &str,
@@ -221,7 +222,7 @@ pub fn seek_step(total: Duration) -> Duration {
 }
 
 /// A tooltip that names the key: "Pause (Space)".
-fn tip_key(name: &str, key: &str) -> String {
+pub(crate) fn tip_key(name: &str, key: &str) -> String {
     tr!("overlay.mode.tip_key", name = name, key = key)
 }
 
@@ -327,7 +328,8 @@ impl Viewer {
             .backdrop_color(BG)
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
-                let (_, bg) = ui.allocate_exact_size(screen.size(), Sense::click());
+                // Not a Tab stop: Space plays from anywhere.
+                let (_, bg) = ui.allocate_exact_size(screen.size(), Sense::CLICK);
                 self.draw(ui, screen, bg, has_sound, dur, &mut action, accent);
             });
         action
@@ -372,17 +374,13 @@ impl Viewer {
         );
         let open_r = close_r.translate(vec2(-44.0, 0.0));
         let text_w = (open_r.left() - screen.left() - 32.0).max(40.0);
-        let mut job = egui::text::LayoutJob::single_section(
+        let g = uc::one_line(
+            &painter,
             title,
-            egui::TextFormat::simple(crate::theme::semibold(14.0), Color32::WHITE),
+            crate::theme::semibold(14.0),
+            Color32::WHITE,
+            text_w,
         );
-        job.wrap = egui::text::TextWrapping {
-            max_width: text_w,
-            max_rows: 1,
-            break_anywhere: true,
-            overflow_character: Some('\u{2026}'),
-        };
-        let g = painter.layout_job(job);
         painter.galley(
             pos2(screen.left() + 20.0, top.top() + 10.0),
             g,
@@ -395,9 +393,16 @@ impl Viewer {
         };
         let mut details = vec![kind.to_string()];
         if !dur.is_zero() {
-            details.push(fmt_time(dur));
+            details.push(fmt_time_in(dur, dur));
         }
-        details.push(format!("{} \u{00d7} {}", self.meta.width, self.meta.height));
+        // The file knows its size; History does not when a rescan found it.
+        let (w, h) = self
+            .player
+            .info()
+            .map_or((self.meta.width, self.meta.height), |i| (i.width, i.height));
+        if w > 0 && h > 0 {
+            details.push(format!("{w} \u{00d7} {h}"));
+        }
         details.push(uc::fmt_bytes(self.meta.bytes));
         painter.text(
             pos2(

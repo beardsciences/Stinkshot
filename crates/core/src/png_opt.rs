@@ -23,6 +23,10 @@ use anyhow::{Context, bail};
 
 const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
+/// Larger images are left alone (a long scrolling capture): the trials hold about 13 bytes for
+/// every pixel, which this keeps to half a gigabyte.
+const MAX_PIXELS: u64 = 40_000_000;
+
 /// How hard the final deflate tries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effort {
@@ -40,7 +44,7 @@ pub enum Outcome {
     Smaller(Vec<u8>),
     /// Nothing smaller was found; keep the original.
     NotSmaller,
-    /// The file was left alone (why: 16-bit, animated, unknown critical chunk, ...).
+    /// The file was left alone (why: 16-bit, animated, too large, ...).
     Skipped(&'static str),
 }
 
@@ -444,6 +448,12 @@ pub fn optimize(original: &[u8], effort: Effort) -> anyhow::Result<(Outcome, Rep
         if c.ty[0].is_ascii_uppercase() && !regenerated(&c.ty) {
             return Ok((Outcome::Skipped("unknown critical chunk"), report));
         }
+        if let (b"IHDR", [size @ .., _, _, _, _, _]) = (&c.ty, c.data)
+            && let ([w, h], []) = size.as_chunks::<4>()
+            && u64::from(u32::from_be_bytes(*w)) * u64::from(u32::from_be_bytes(*h)) > MAX_PIXELS
+        {
+            return Ok((Outcome::Skipped("too large"), report));
+        }
         has_iccp |= &c.ty == b"iCCP";
     }
     let Some((w, h, rgba)) = decode_rgba8(original)? else {
@@ -648,6 +658,15 @@ mod tests {
             optimize(&anim, Effort::Miniz).unwrap().0,
             Outcome::Skipped(_)
         ));
+    }
+
+    #[test]
+    fn leaves_very_large_images_alone() {
+        let mut png = fast_png(&noisy(8, 8, false, false));
+        // Judged by the header, before any pixel is decoded.
+        png[16..24].copy_from_slice(&[0, 0, 8, 0, 0, 0, 80, 0]);
+        let (outcome, _) = optimize(&png, Effort::Miniz).unwrap();
+        assert!(matches!(outcome, Outcome::Skipped("too large")));
     }
 
     #[test]

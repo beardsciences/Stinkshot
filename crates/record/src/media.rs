@@ -6,10 +6,11 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use stinkshot_core::Rgba;
 
-use crate::convert::{fit_within, scale_4ch};
+use crate::convert::fit_within;
 use crate::encoder::{Encoder, VideoParams};
+use crate::frames::{FrameReader, RawFrame};
 use crate::mf::{MfSession, duration_to_hns, hns_to_duration};
-use crate::mfread::{AudioChunk, Reader, VideoFrame, VideoOut};
+use crate::mfread::{AudioChunk, Reader, VideoOut};
 use crate::{MediaInfo, timeline::pts_hns};
 
 pub fn probe(input: &Path) -> Result<MediaInfo> {
@@ -33,83 +34,77 @@ pub fn bgra_to_rgba(mut v: Vec<u8>) -> Vec<u8> {
     v
 }
 
-/// Decode the frame that is on screen at `hns` (the last frame whose span covers it).
-pub(crate) fn decode_frame_at(rd: &mut Reader, hns: i64) -> Result<(VideoFrame, u32, u32)> {
-    rd.seek(hns)?;
-    let mut last: Option<VideoFrame> = None;
-    let mut size = (rd.width, rd.height);
-    for _ in 0..2000 {
-        match rd.read_video()? {
-            Some(f) => {
-                size = (rd.width, rd.height);
-                let covers = f.pts_hns + f.dur_hns.max(1) > hns;
-                last = Some(f);
-                if covers {
-                    break;
-                }
-            }
-            None => break,
-        }
-    }
-    match last {
-        Some(f) => Ok((f, size.0, size.1)),
-        None => bail!("no video frame at {}", hns_to_duration(hns).as_secs_f32()),
-    }
+/// The picture on screen at `hns`, at most `max_height` tall (0 = full size).
+fn picture_at(rd: &mut FrameReader, hns: i64, max_height: u32, raw: &mut RawFrame) -> Result<Rgba> {
+    rd.read_at(hns, raw)?;
+    let (w, h) = rd.size();
+    let (w, h) = fit_within(w, h, 0, max_height);
+    Ok(Rgba::from_raw(w, h, rd.rgba(raw, w, h)))
 }
 
-fn to_rgba_scaled(frame: VideoFrame, w: u32, h: u32, target_h: u32) -> Rgba {
-    let (dw, dh) = fit_within(w, h, 0, target_h);
-    let data = if (dw, dh) == (w, h) {
-        frame.bgra
-    } else {
-        scale_4ch(
-            &frame.bgra,
-            w as usize,
-            h as usize,
-            dw as usize,
-            dh as usize,
-        )
-    };
-    Rgba::from_raw(dw, dh, bgra_to_rgba(data))
-}
+/// Filmstrip cells up to this long (100 ns) are read one after the other: going back to a key
+/// frame for each would decode more.
+const READ_THROUGH_HNS: i64 = 7_000_000;
 
-/// `count` evenly spaced frames scaled to `height` px tall.
+/// A filmstrip: `count` pictures, `height` px tall, one from each equal part of the file.
+///
+/// Recordings have a key frame every 2 s, so the picture in the middle of a part costs about
+/// a second of decoding. Any picture of the part will do: in a long file the first one after
+/// the key frame is taken, a short file is read through once.
 pub fn thumbnails(input: &Path, count: usize, height: u32) -> Result<Vec<Rgba>> {
     if count == 0 {
         return Ok(Vec::new());
     }
-    let mut rd = Reader::open(input, true, false)?;
-    if !rd.has_video {
-        bail!("{} has no video stream", input.display());
-    }
-    let dur = rd.duration_hns.max(1);
+    let mut rd = FrameReader::open(input)?;
+    let (w, h) = rd.size();
+    let (w, h) = fit_within(w, h, 0, height);
+    let mut raw = RawFrame::default();
+    // `raw` has a picture, not only the times of one that was passed over.
+    let mut have = false;
+    let dur = rd.duration_hns().max(1);
+    let part = dur / count as i64;
     let mut out = Vec::with_capacity(count);
-    for i in 0..count {
-        let t = dur * (2 * i as i64 + 1) / (2 * count as i64);
-        let (frame, w, h) = decode_frame_at(&mut rd, t)?;
-        out.push(to_rgba_scaled(frame, w, h, height));
+    for i in 0..count as i64 {
+        let middle = dur * (2 * i + 1) / (2 * count as i64);
+        let from = if part <= READ_THROUGH_HNS {
+            middle
+        } else {
+            rd.seek(middle)?;
+            have = false;
+            middle - part / 2
+        };
+        while !have || raw.end <= from {
+            match rd.read(&mut raw, |_, end| end > from)? {
+                Some(wanted) => have = wanted,
+                // The sound can go on after the last picture.
+                None => {
+                    rd.read_at(middle, &mut raw)?;
+                    have = true;
+                    break;
+                }
+            }
+        }
+        out.push(Rgba::from_raw(w, h, rd.rgba(&raw, w, h)));
     }
     Ok(out)
 }
 
 /// Single frame at `at`.
 pub fn frame_at(input: &Path, at: Duration, max_height: u32) -> Result<Rgba> {
-    let mut rd = Reader::open(input, true, false)?;
-    if !rd.has_video {
-        bail!("{} has no video stream", input.display());
-    }
-    let mut t = duration_to_hns(at);
-    if rd.duration_hns > 0 {
-        // never ask for the very end: step back one frame so a picture exists
-        let one_frame = if rd.fps > 0.0 {
-            (1e7 / rd.fps as f64) as i64
-        } else {
-            333_333
-        };
-        t = t.min((rd.duration_hns - one_frame).max(0));
-    }
-    let (frame, w, h) = decode_frame_at(&mut rd, t)?;
-    Ok(to_rgba_scaled(frame, w, h, max_height))
+    let mut rd = FrameReader::open(input)?;
+    let raw = &mut RawFrame::default();
+    picture_at(&mut rd, duration_to_hns(at), max_height, raw)
+}
+
+/// Bitrate for the trimmed copy of a `size` byte file: what the original needed, but enough
+/// for the picture. A mostly still recording is small because its frames repeat; at its
+/// average rate the moment something moves would turn to mush.
+fn trim_bitrate_kbps(size: u64, duration_hns: i64, (w, h, fps): (u32, u32, u32)) -> u32 {
+    let secs = (duration_hns as f64 / 1e7).max(1.0);
+    let source = (size as f64 * 8.0 / secs / 1000.0) as u32;
+    // 0.05 bits per pixel: 3 Mbit/s for 1080p at 30 fps, 12.4 for 4K.
+    let floor = (f64::from(w) * f64::from(h) * f64::from(fps) * 0.05 / 1000.0) as u32;
+    source.clamp(floor.clamp(2000, 30_000), 60_000)
 }
 
 fn temp_for(output: &Path) -> PathBuf {
@@ -156,9 +151,7 @@ pub fn trim(
     }
     .clamp(1, 120);
     let size = std::fs::metadata(input).map(|m| m.len()).unwrap_or(0);
-    let dur_s = (rd.duration_hns as f64 / 1e7).max(1.0);
-    let src_kbps = (size as f64 * 8.0 / dur_s / 1000.0) as u32;
-    let bitrate_kbps = src_kbps.clamp(2000, 60_000);
+    let bitrate_kbps = trim_bitrate_kbps(size, rd.duration_hns, (w, h, fps));
 
     if let Some(p) = output.parent()
         && !p.as_os_str().is_empty()

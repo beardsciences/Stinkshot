@@ -38,20 +38,20 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, anyhow};
 use egui::Color32;
 use stinkshot_core::annotate::Doc;
-use stinkshot_core::config::{Config, VideoFormat, parse_hex_color};
+use stinkshot_core::config::{Config, LoadProblem, VideoFormat, parse_hex_color};
 use stinkshot_core::fonts::Fonts;
 use stinkshot_core::{PxRect, Rgba};
 use stinkshot_history::{History, ItemId, ItemKind};
 use stinkshot_platform::capture::{self, Frozen};
 use stinkshot_platform::ocr::{OcrEngine, WindowsOcr};
 use stinkshot_platform::quick_overlay::{self, QuickOverlay};
-use stinkshot_platform::system::{self, InstanceGuard};
+use stinkshot_platform::system::{self, Forwarded, InstanceGuard};
 use stinkshot_platform::{Hwnd, window_util, windows_enum};
 use stinkshot_record::{Corner, RecordOptions, Recorder, WebcamOptions};
 
 use crate::capture_ops;
 use crate::cli::{self, CliAction};
-use crate::errors::{self, report, report_str, report_str_with, report_with};
+use crate::errors::{self, report, report_str, report_str_with};
 use crate::history_ui::HistoryWindow;
 use crate::hotkeys::Hotkeys;
 use crate::l10n::tr;
@@ -68,22 +68,28 @@ use crate::toast::{Toast, ToastKind};
 use crate::tray::Tray;
 use crate::update::Release;
 use crate::workers::{
-    self, AfterDiscard, BgConfig, BgKick, Env, SCROLL_CANCEL, SCROLL_RUN, SCROLL_STOP, WorkerMsg,
+    self, BgConfig, BgKick, Env, SCROLL_CANCEL, SCROLL_RUN, SCROLL_STOP, WorkerMsg,
 };
 use crate::{logger, sysutil, timing, wake};
 
+mod config;
+mod exit;
+mod recording;
 pub(crate) mod smoke;
 #[cfg(feature = "soak")]
 pub(crate) mod soak;
+mod updates;
+
+use config::*;
+use exit::*;
+use recording::*;
 
 const ROOT_TITLE: &str = "StinkShot.Root";
 const MAX_TOASTS: usize = 6;
 /// Longest edge of the picture that rides under the pointer during a drag out, in pixels.
 const DRAG_IMAGE_MAX: u32 = 220;
-/// How long Quit waits for recordings, exports and saves in flight before closing anyway.
 /// Shortest Scrolling Capture region, in logical px (see `region_chosen`).
 const SCROLL_MIN_HEIGHT_PT: f32 = 160.0;
-const QUIT_GRACE: Duration = Duration::from_secs(30);
 /// How long after a tray click a double click may still cancel the overlay it opened.
 const TRAY_DOUBLE_CLICK_GRACE: Duration = Duration::from_millis(900);
 /// How long after startup (or after a capture or recording) the About logo's loop may be
@@ -114,123 +120,11 @@ const SHADOW_IDLE: Duration = Duration::from_secs(30);
 /// `STINKSHOT_TRIM_IDLE_SECS` overrides it (0 turns trimming off) in test builds, for
 /// measurements (`stinkshot_core::devhooks`).
 const TRIM_IDLE: Duration = Duration::from_secs(60);
-/// How long a restart after a GPU device loss waits for jobs in flight (`wait_for_jobs`).
-const GPU_RESTART_GRACE: Duration = Duration::from_secs(15);
-/// How long the end of the Windows session (shutdown, restart, sign-out) waits for a
-/// recording to be finalized and for saves in flight.
-const END_SESSION_GRACE: Duration = Duration::from_secs(15);
-/// How long it waits for the UI thread to take the request up before going by job count.
-const END_SESSION_UI_WAIT: Duration = Duration::from_secs(3);
 /// How often an unavailable custom History folder is tried again.
 const HISTORY_RETRY_EVERY: Duration = Duration::from_secs(60);
-
-const END_IDLE: u8 = 0;
-/// Windows asked to end the session; the UI thread has not acted on it yet.
-const END_REQUESTED: u8 = 1;
-/// The UI thread stopped the recording (its finalizing is now a job in flight).
-const END_HANDLED: u8 = 2;
-/// End-of-session hand-over between the session watcher thread and the UI thread.
-static END_SESSION: AtomicU8 = AtomicU8::new(END_IDLE);
-/// A recording is starting, running or stopping (kept current by the UI thread).
-static RECORDING_LIVE: AtomicBool = AtomicBool::new(false);
-
-/// Runs on the session watcher's thread when Windows ends the session
-/// (`system::set_end_session_handler`). The process dies without `quit`, so the exit work
-/// that must not be lost happens here: PrintScreen goes back to Windows (start-up takes it
-/// over again), and a recording is stopped so its file is finalized.
-fn on_end_session(phase: system::EndSessionPhase) -> bool {
-    use system::EndSessionPhase as Phase;
-    match phase {
-        Phase::Query => {
-            let busy = RECORDING_LIVE.load(Ordering::SeqCst) || workers::jobs_in_flight() > 0;
-            END_SESSION.store(END_REQUESTED, Ordering::SeqCst);
-            wake::wake();
-            if busy {
-                // Windows waits while the reason stands; lift it as soon as the work is done.
-                let _ = std::thread::Builder::new()
-                    .name("end-session-wait".into())
-                    .spawn(|| {
-                        end_session_wait();
-                        system::end_session_work_done();
-                    });
-            }
-            busy
-        }
-        Phase::End => {
-            log::info!("Windows is ending the session");
-            if system::PRINTSCREEN_SUPPORTED
-                && let Err(e) = system::take_over_printscreen(false)
-            {
-                log::warn!("could not restore PrintScreen setting: {e:#}");
-            }
-            // No query came first (forced shutdown): ask the UI thread now.
-            if END_SESSION
-                .compare_exchange(END_IDLE, END_REQUESTED, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
-            {
-                wake::wake();
-            }
-            end_session_wait();
-            log::logger().flush();
-            false
-        }
-        Phase::Cancelled => {
-            END_SESSION.store(END_IDLE, Ordering::SeqCst);
-            false
-        }
-    }
-}
-
-/// Block until the UI thread has stopped the recording and jobs in flight (its finalizing,
-/// saves, exports) are done, or `END_SESSION_GRACE` has passed.
-fn end_session_wait() {
-    let start = Instant::now();
-    while END_SESSION.load(Ordering::SeqCst) == END_REQUESTED
-        && start.elapsed() < END_SESSION_UI_WAIT
-    {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    loop {
-        let busy = workers::jobs_in_flight();
-        if busy == 0 {
-            return;
-        }
-        if start.elapsed() >= END_SESSION_GRACE {
-            log::warn!("session ending with {busy} job(s) still running");
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-/// End the process after a failure the UI could not survive. When no new instance took
-/// over, say so: the tray icon is gone and nothing else would tell the user.
-fn exit_after_failure(relaunched: bool) -> ! {
-    log::logger().flush();
-    if relaunched {
-        std::process::exit(0);
-    }
-    let log = logger::path().display().to_string();
-    sysutil::fatal_box("Stinkshot", &tr!("shell.crash.body", log = log));
-    std::process::exit(1);
-}
-
-/// Block until worker jobs in flight (saves, exports, a recording's stop) have finished or
-/// `max` has passed. For exits that bypass `quit` (the GPU-loss restart).
-fn wait_for_jobs(max: Duration) {
-    let deadline = Instant::now() + max;
-    loop {
-        let busy = workers::jobs_in_flight();
-        if busy == 0 {
-            return;
-        }
-        if Instant::now() >= deadline {
-            log::warn!("restarting with {busy} job(s) still running");
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
+/// How long start-up waits for a custom History folder: a share that is gone can take most of
+/// a minute to say so, and a disk that spins up is found again by the retries.
+const HISTORY_OPEN_WAIT: Duration = Duration::from_secs(5);
 
 // ---------------------------------------------------------------------------- entry
 
@@ -266,23 +160,12 @@ pub fn run() -> anyhow::Result<()> {
 
     // A restart after a GPU device loss waits for the old process to let go of the mutex.
     crate::gpu::wait_for_predecessor();
-    let Some(guard) = system::acquire_single_instance() else {
-        timing::point(format_args!("another instance holds the mutex; forwarding"));
-        if forward_args.is_empty() {
-            return Ok(());
-        }
-        for attempt in 0..30 {
-            if system::send_to_running_instance(&forward_args) {
-                timing::point(format_args!(
-                    "forwarded to the running instance (attempt {attempt})"
-                ));
-                return Ok(());
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        log::error!("another instance owns the mutex but did not answer IPC");
-        eprintln!("stinkshot: another instance is running but did not respond");
-        std::process::exit(1);
+    let guard = match system::acquire_single_instance() {
+        Some(guard) => guard,
+        None => match forward(&forward_args) {
+            Some(guard) => guard,
+            None => return Ok(()),
+        },
     };
 
     // A plain launch (not `--tray`, no subcommand) that started a fresh instance: the user
@@ -320,42 +203,30 @@ pub fn run() -> anyhow::Result<()> {
     }
 }
 
-/// `stinkshot quit`: ask the instance of this profile to exit, then wait until its mutex is
-/// free (it finishes recordings and saves first, up to `QUIT_GRACE`). Exit code 0 when no
-/// instance is left, 1 when it did not answer or did not exit. The installer runs this before
-/// replacing or removing the exe, so a quit restores PrintScreen like a normal exit does.
-fn quit_running() -> anyhow::Result<()> {
-    if let Some(guard) = system::acquire_single_instance() {
-        drop(guard);
-        return Ok(());
-    }
-    let process = sysutil::running_instance();
-    let args = vec!["quit".to_string()];
-    if !(0..30).any(|_| {
-        system::send_to_running_instance(&args) || {
-            std::thread::sleep(Duration::from_millis(100));
-            false
-        }
-    }) {
-        eprintln!("stinkshot: the running instance did not respond");
-        std::process::exit(1);
-    }
-    let deadline = Instant::now() + QUIT_GRACE + Duration::from_secs(5);
-    while Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(200));
-        if let Some(guard) = system::acquire_single_instance() {
-            drop(guard);
-            // The mutex goes before the process has unloaded (GPU and COM teardown), and the
-            // exe stays locked until it has.
-            let left = deadline.saturating_duration_since(Instant::now());
-            if process.as_ref().is_some_and(|p| !p.wait(left)) {
-                break;
+/// Another instance holds the mutex: hand it the command line. One that is closing (Quit can
+/// take a while to save a recording) does not take it, so this process waits and carries on
+/// in its place, with the guard returned here.
+fn forward(args: &[String]) -> Option<InstanceGuard> {
+    timing::point(format_args!("another instance holds the mutex; forwarding"));
+    let started = Instant::now();
+    let mut patience = Duration::from_secs(3);
+    while started.elapsed() < patience {
+        match system::send_to_running_instance(args) {
+            Forwarded::Taken => {
+                timing::point(format_args!("forwarded to the running instance"));
+                return None;
             }
-            log::info!("quit: the running instance exited");
-            return Ok(());
+            Forwarded::Closing => patience = QUIT_GRACE + Duration::from_secs(5),
+            Forwarded::NoAnswer => {}
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        if let Some(guard) = system::acquire_single_instance() {
+            timing::point(format_args!("the other instance is gone; taking over"));
+            return Some(guard);
         }
     }
-    eprintln!("stinkshot: the running instance did not exit");
+    log::error!("another instance owns the mutex but did not answer IPC");
+    eprintln!("stinkshot: another instance is running but did not respond");
     std::process::exit(1);
 }
 
@@ -555,6 +426,7 @@ struct Boot {
     early_args: Vec<Vec<String>>,
     early_freeze: Option<EarlyFreeze>,
     config: Config,
+    config_problem: Option<LoadProblem>,
     fonts: Arc<Fonts>,
     history: Arc<History>,
     ocr: Option<Arc<dyn OcrEngine>>,
@@ -579,6 +451,41 @@ fn welcome_body(region_hotkey: &str) -> String {
     }
 }
 
+/// The History to start with, and the History Folder setting when that folder cannot be used
+/// right now. A custom folder on a drive or share that is not there must not keep the app
+/// from starting: the default folder stands in for this run. The setting stays as it is
+/// (clearing it here would be saved with the next settings change and lose it for good), and
+/// the configured folder is tried again while the app runs.
+fn open_history(config: &Config) -> anyhow::Result<(History, Option<String>)> {
+    let dir = config.history_folder();
+    if config.history.folder.trim().is_empty() {
+        let h = History::open(&dir)
+            .with_context(|| format!("open history folder {}", dir.display()))?;
+        return Ok((h, None));
+    }
+    let (tx, rx) = channel();
+    let custom = dir.clone();
+    std::thread::Builder::new()
+        .name("history-open".into())
+        .spawn(move || {
+            let _ = tx.send(History::open(&custom));
+        })
+        .context("start opening the history folder")?;
+    let why = match rx.recv_timeout(HISTORY_OPEN_WAIT) {
+        Ok(Ok(h)) => return Ok((h, None)),
+        Ok(Err(e)) => format!("{e:#}"),
+        Err(e) => e.to_string(),
+    };
+    log::error!(
+        "history folder {} could not be opened, using the default: {why}",
+        dir.display()
+    );
+    let dir = Config::default().history_folder();
+    let h =
+        History::open(&dir).with_context(|| format!("open history folder {}", dir.display()))?;
+    Ok((h, Some(config.history.folder.clone())))
+}
+
 fn run_app(
     initial: Option<Command>,
     welcome: bool,
@@ -586,15 +493,12 @@ fn run_app(
     ipc_rx: Receiver<Vec<String>>,
     gpu: Option<std::thread::JoinHandle<Option<eframe::egui_wgpu::WgpuSetupExisting>>>,
 ) -> anyhow::Result<()> {
-    let first_run = !Config::path().exists();
-    let mut config = Config::load();
-    if first_run && !config.general.start_with_windows && system::autostart_enabled() {
-        // The installer's Start With Windows task wrote the Run value before any config
-        // existed. Keep that choice instead of deleting the value below.
-        config.general.start_with_windows = true;
-        if let Err(e) = config.save() {
-            log::warn!("could not save config: {e:#}");
-        }
+    let (mut config, config_problem) = Config::load();
+    if !Config::is_unread()
+        && keep_autostart_choice(&mut config)
+        && let Err(e) = config.save()
+    {
+        log::warn!("could not save config: {e:#}");
     }
     crate::l10n::apply(&config.general.language);
     apply_detailed_logging(config.general.detailed_logging_until);
@@ -625,33 +529,10 @@ fn run_app(
 
     let fonts = Arc::new(Fonts::load_system().context("load system fonts")?);
     timing::point(format_args!("fonts loaded"));
-    let mut history_dir = config.history_folder();
-    let mut history_fallback = None;
-    let history = match History::open(&history_dir) {
-        Ok(h) => h,
-        // A custom folder on a drive or share that is not there right now must not keep the
-        // app from starting: use the default folder for this run and say so.
-        Err(e) if !config.history.folder.trim().is_empty() => {
-            log::error!(
-                "history folder {} could not be opened, using the default: {e:#}",
-                history_dir.display()
-            );
-            // The setting stays as it is (clearing it here would be saved with the next
-            // settings change and lose it for good): the default folder is a stand-in for
-            // this run only, and the configured one is tried again while the app runs.
-            history_fallback = Some(config.history.folder.clone());
-            history_dir = Config::default().history_folder();
-            History::open(&history_dir)
-                .with_context(|| format!("open history folder {}", history_dir.display()))?
-        }
-        Err(e) => {
-            return Err(e)
-                .with_context(|| format!("open history folder {}", history_dir.display()));
-        }
-    };
+    let (history, history_fallback) = open_history(&config)?;
     let history = Arc::new(history);
     timing::point(format_args!("history opened"));
-    crate::recompress::clean_up(&history_dir);
+    crate::recompress::clean_up(history.folder());
 
     let accent = resolve_theme(&config).1;
     let (early_args, early_freeze) = prefreeze_while_gpu_starts(
@@ -679,6 +560,7 @@ fn run_app(
         early_args,
         early_freeze,
         config,
+        config_problem,
         fonts,
         history,
         ocr,
@@ -712,7 +594,11 @@ fn run_app(
         )
     }));
     match run {
-        Ok(r) => r.map_err(|e| anyhow!("{e}")),
+        Ok(r) => {
+            // Settings changed in the last frame are still being written.
+            wait_for_jobs(GPU_RESTART_GRACE);
+            r.map_err(|e| anyhow!("{e}"))
+        }
         Err(payload) if crate::gpu::lost() || crate::gpu::is_device_panic(payload.as_ref()) => {
             // The shell is gone (dropped while unwinding; `Drop for Shell` kept a recording),
             // but saves and exports run on worker threads: let them finish first.
@@ -1046,44 +932,6 @@ fn drive_opt<T: Surface>(
 
 // ---------------------------------------------------------------------------- state
 
-#[derive(Clone)]
-struct PendingRecord {
-    rect: PxRect,
-}
-
-/// The recorder opened during the countdown (`Recorder::prepare`).
-enum Prep {
-    /// Still opening on a worker.
-    Waiting,
-    Ready(Box<Recorder>),
-}
-
-enum Rec {
-    Idle,
-    /// The countdown shows while the recorder opens its devices; it begins recording when the
-    /// countdown has closed (`begin_at`).
-    Countdown {
-        pending: PendingRecord,
-        prep: Prep,
-        /// Set when the countdown window has closed: recording begins at this time.
-        begin_at: Option<Instant>,
-    },
-    /// Recorder is being created on a worker.
-    Starting {
-        pending: PendingRecord,
-        cancel: bool,
-    },
-    Active {
-        rec: Box<Recorder>,
-    },
-    /// `stop()` is running on a worker.
-    Stopping,
-    Trim {
-        source: PathBuf,
-        done_issued: bool,
-    },
-}
-
 struct ScrollFlow {
     control: Arc<AtomicU8>,
 }
@@ -1092,6 +940,9 @@ struct Shell {
     ctx: egui::Context,
     shared: Shared,
     applied: Config,
+    /// The settings file could not be read yet: `shared.config` started from the defaults and
+    /// is not saved.
+    unread: Option<UnreadConfig>,
     tray: Option<Tray>,
     hotkeys: Hotkeys,
     hotkey_errors: Vec<String>,
@@ -1147,8 +998,10 @@ struct Shell {
     a11y_prefs: crate::a11y::Prefs,
     last_theme_check: Instant,
     update_release: Option<Release>,
-    /// Update Now is downloading or the installer was started: ignore further clicks.
+    /// Update Now is under way, from the download to the installer: ignore further clicks.
     update_installing: bool,
+    /// Update Now has the installer and waits for a good moment (`tick_update`).
+    update_ready: Option<updates::ReadyUpdate>,
     /// `stinkshot update` is waiting for its check to install what it finds.
     install_after_check: bool,
     update_inflight: bool,
@@ -1156,14 +1009,16 @@ struct Shell {
     update_forced: bool,
     update_retry_at: Instant,
     /// The History Folder setting that cannot be opened right now: `shared.history` is the
-    /// default folder meanwhile, and the configured one is retried (`retry_history_folder`).
+    /// default folder meanwhile, and the configured one is retried (`open_history_folder`).
     history_fallback: Option<String>,
+    /// A newly picked History folder is being opened: the setting to go back to if it fails.
+    history_from: Option<String>,
     history_retry_at: Instant,
     history_retry_inflight: bool,
     /// The queued `Command::Quit` came over IPC (`stinkshot quit`): nobody to ask.
     forwarded_quit: bool,
-    /// The question about unsaved Editor Window edits is on screen (`ask_discard`).
-    discard_asking: bool,
+    /// The question about unsaved Editor Window edits is on screen (`workers::ask_quit`).
+    quit_asking: bool,
     last_housekeeping: Instant,
     /// Since when nothing has been open or running (`trim_when_idle`), and whether the
     /// working set was trimmed in this quiet spell.
@@ -1180,6 +1035,8 @@ struct Shell {
     quitting: bool,
     /// Set by `quit()`; the window closes when in-flight jobs finish or this passes.
     quit_deadline: Option<Instant>,
+    /// No job was running when worker messages were last read.
+    jobs_done: bool,
     /// Diagnostics (`STINKSHOT_TEST_GPU_LOSS`): the device, and the overlay number whose paint
     /// destroys it.
     test_gpu_loss: Option<(eframe::wgpu::Device, u32)>,
@@ -1213,36 +1070,6 @@ fn accent_color(a: [u8; 4]) -> Color32 {
     Color32::from_rgb(a[0], a[1], a[2])
 }
 
-/// Body of the toast for a saved recording: "00:42 · 1600 × 1000 · 5.0 MB", in the same
-/// formats as the recording bar and History.
-fn recording_body(duration: Duration, width: u32, height: u32, bytes: u64) -> String {
-    use crate::toast::ui_common as uc;
-    format!(
-        "{} \u{b7} {} \u{b7} {}",
-        uc::fmt_clock(duration),
-        uc::fmt_dims(width, height),
-        uc::fmt_bytes(bytes)
-    )
-}
-
-/// Capture frame rate of a recording. Every recording is captured as MP4 at the video frame
-/// rate, whatever it is saved as: a GIF is sampled down to `gif_fps` on export.
-fn record_fps(rc: &stinkshot_core::config::Recording) -> u32 {
-    rc.fps.clamp(5, 120)
-}
-
-/// HUD summary line: frame rate and audio sources. No format: MP4 or GIF is picked when
-/// saving.
-fn record_summary(rc: &stinkshot_core::config::Recording, fps: u32) -> String {
-    let audio = match (rc.microphone, rc.system_audio) {
-        (true, true) => tr!("shell.hud.mic_system"),
-        (true, false) => tr!("shell.hud.mic"),
-        (false, true) => tr!("shell.hud.system_audio"),
-        (false, false) => tr!("shell.hud.no_audio"),
-    };
-    tr!("shell.hud.summary", fps = fps, audio = audio)
-}
-
 /// Title of the toast for a finished capture, by what actually happened to it. None when
 /// it was neither saved nor copied: "Saved to History" must never be shown for that.
 fn capture_title(s: &workers::CaptureSaved) -> Option<String> {
@@ -1256,7 +1083,7 @@ fn capture_title(s: &workers::CaptureSaved) -> Option<String> {
         )
     } else if s.action == FinishAction::SaveCopy && s.item.is_some() {
         tr!("shell.saved.copy").to_string()
-    } else if s.editing {
+    } else if s.updated {
         tr!("shell.saved.updated").to_string()
     } else if s.action == FinishAction::Pin {
         tr!("shell.saved.pinned").to_string()
@@ -1284,6 +1111,7 @@ impl Shell {
             early_args,
             early_freeze,
             config,
+            config_problem,
             fonts,
             history,
             ocr,
@@ -1311,9 +1139,8 @@ impl Shell {
             ocr.clone(),
         )));
         let bg_kick = workers::start_background(bg_cfg.clone(), worker_tx.clone());
-        // Listed now, before this run can record anything of its own.
-        let leftover_recordings = workers::leftover_recordings(&history);
-
+        let unread =
+            (config_problem == Some(LoadProblem::Unread)).then(|| UnreadConfig::new(&config));
         let mut shell = Shell {
             ctx,
             shared: Shared {
@@ -1322,6 +1149,7 @@ impl Shell {
                 history,
                 fonts,
                 ocr,
+                deleting: Default::default(),
                 outbox: Vec::new(),
                 dark: resolved_theme.0,
                 accent: resolved_theme.1,
@@ -1329,6 +1157,7 @@ impl Shell {
                 update_check_failed: false,
             },
             applied: config,
+            unread,
             tray,
             hotkeys,
             hotkey_errors,
@@ -1370,25 +1199,31 @@ impl Shell {
             last_theme_check: Instant::now(),
             update_release: None,
             update_installing: false,
+            update_ready: None,
             install_after_check: false,
             update_inflight: false,
             update_forced: false,
             update_retry_at: Instant::now(),
             history_fallback: history_fallback.clone(),
+            history_from: None,
             history_retry_at: Instant::now() + HISTORY_RETRY_EVERY,
             history_retry_inflight: false,
             forwarded_quit: false,
-            discard_asking: false,
+            quit_asking: false,
             last_housekeeping: Instant::now(),
             quiet_since: Instant::now(),
             trimmed: false,
-            idle_watch: crate::idle_watch::IdleWatch::new(Instant::now()),
+            idle_watch: crate::idle_watch::IdleWatch::new(
+                Instant::now(),
+                system::thread_cpu_time(),
+            ),
             logo_prewarm_at: Some(Instant::now() + LOGO_PREWARM_DELAY),
             root_setup_tries: 0,
             first_frame_seen: false,
             needs_repaint: false,
             quitting: false,
             quit_deadline: None,
+            jobs_done: false,
             test_gpu_loss: None,
             overlays_opened: 0,
             early_freeze,
@@ -1413,12 +1248,14 @@ impl Shell {
         for args in early_args {
             shell.queue_forwarded(&args);
         }
-        shell.apply_autostart();
         window_util::set_hide_from_capture(shell.shared.config.general.hide_from_captures);
         stinkshot_platform::clipboard::set_allow_history(
             shell.shared.config.privacy.clipboard_history,
         );
-        workers::recover_recordings(&shell.env(), leftover_recordings);
+        shell.recover_leftovers();
+        if workers::take_kept_edits(&shell.shared.history) {
+            shell.notify(tr!("shell.edits.kept"), tr!("shell.edits.kept.body"), false);
+        }
         if !shell.hotkey_errors.is_empty() {
             let body = shell.hotkey_errors.join("\n");
             shell.pending.push_back(Command::Notify {
@@ -1453,11 +1290,13 @@ impl Shell {
         // First run: the short tour, once (it sets `general.tour_seen` when closed). Only on a
         // plain launch: not over a capture the launch asked for, and not from `--tray`
         // (autostart, silent upgrades, scripts), which stays silent.
-        if welcome && !shell.shared.config.general.tour_seen {
+        if welcome && !shell.shared.config.general.tour_seen && shell.unread.is_none() {
             shell.pending.push_back(Command::OpenTour);
         }
         // Also after `--tray`: a silent upgrade from Update Now relaunches that way.
-        shell.note_version();
+        if shell.unread.is_none() {
+            shell.start_with_settings(config_problem);
+        }
         shell.maybe_check_updates(false);
         shell.ctx.request_repaint();
         timing::point(format_args!("Shell::new done"));
@@ -1561,49 +1400,12 @@ impl Shell {
         }
     }
 
-    fn unsaved_editors(&self) -> bool {
-        self.editors.iter().any(|e| e.s.has_unsaved_edits())
-    }
-
-    /// Before something that closes every Editor Window (Quit, Update Now): when one has
-    /// unsaved edits, ask first. True when the question is up; `then` runs on Yes
-    /// (`WorkerMsg::DiscardAnswer`).
-    fn ask_discard(&mut self, then: AfterDiscard) -> bool {
-        if !self.unsaved_editors() {
-            return false;
-        }
-        if !self.discard_asking {
-            self.discard_asking = true;
-            let message = match then {
-                AfterDiscard::Quit => tr!("shell.discard.quit"),
-                AfterDiscard::InstallUpdate => tr!("shell.discard.update"),
-            };
-            workers::ask_discard(self.worker_tx.clone(), then, message.to_string());
-        }
-        true
-    }
-
-    /// Quit from the tray (`interactive`) or from `stinkshot quit` (the installer, scripts),
-    /// which cannot wait for an answer.
-    fn request_quit(&mut self, interactive: bool) {
-        if self.quitting {
-            return;
-        }
-        if interactive {
-            if self.ask_discard(AfterDiscard::Quit) {
-                return;
-            }
-        } else if self.unsaved_editors() {
-            log::warn!("quit from the command line: unsaved Editor Window edits are discarded");
-        }
-        self.quit();
-    }
-
     /// The History folder in use changed: ids held by open windows belong to the old
     /// folder's index, and the same id can be another item in the new one. Editor Windows
     /// keep their picture and save it as a new item; pins keep theirs without item actions;
     /// toasts with item buttons close.
     fn forget_history_items(&mut self) {
+        self.shared.deleting.clear();
         for e in &mut self.editors {
             e.s.forget_item();
         }
@@ -1627,19 +1429,53 @@ impl Shell {
         }
         let _ = self.bg_kick.send(BgKick::Full);
         self.invalidate_history();
+        self.recover_leftovers();
     }
 
-    /// The outcome of a retry of the unavailable History folder (`history` is None when it
-    /// still cannot be opened): switch back to it once it is there.
-    fn history_folder_retried(&mut self, folder: String, history: Option<Arc<History>>) {
+    /// The History Folder setting's folder was opened (or not) on a worker: one the user just
+    /// picked (`history_from` is the setting before it), or the unavailable one being retried.
+    fn history_folder_opened(&mut self, folder: String, result: Result<Arc<History>, String>) {
         self.history_retry_inflight = false;
         self.history_retry_at = Instant::now() + HISTORY_RETRY_EVERY;
-        // The setting may have changed while the retry ran, and a recording keeps its
-        // files in the folder it started in: the next retry switches.
-        let current = self.history_fallback.as_deref() == Some(folder.as_str())
-            && self.shared.config.history.folder == folder;
-        let Some(history) = history else { return };
-        if !current || self.quitting || !matches!(self.rec, Rec::Idle) || self.exporting {
+        // The setting changed again while this ran: that folder's own answer is on its way.
+        if self.shared.config.history.folder != folder || self.quitting {
+            return;
+        }
+        if let Some(from) = self.history_from.take() {
+            match result {
+                Ok(history) => {
+                    let old_dir = self.shared.history.folder().display().to_string();
+                    // The user picked a folder that opens: no stand-in any more.
+                    self.history_fallback = None;
+                    self.use_history(history);
+                    // Said once, when it happens, instead of under the setting for good.
+                    self.notify(
+                        tr!("shell.history_dir.changed"),
+                        tr!("shell.history_dir.changed.body", dir = old_dir),
+                        false,
+                    );
+                }
+                Err(e) => {
+                    let body = report_str_with(
+                        "open the picked history folder",
+                        &e,
+                        tr!("shell.history_dir.failed.body"),
+                        tr!("shell.history_dir.failed.tail"),
+                    );
+                    self.notify(tr!("shell.history_dir.failed"), body, true);
+                    self.shared.config.history.folder = from.clone();
+                    self.applied.history.folder = from;
+                    self.shared.config_dirty = true;
+                }
+            }
+            return;
+        }
+        let Ok(history) = result else { return };
+        // A recording keeps its files in the folder it started in: the next retry switches.
+        if self.history_fallback.as_deref() != Some(folder.as_str())
+            || !matches!(self.rec, Rec::Idle)
+            || self.exporting
+        {
             return;
         }
         log::info!("the configured history folder is available again; switching to it");
@@ -1650,45 +1486,6 @@ impl Shell {
             tr!("shell.history_dir.back"),
             tr!("shell.history_dir.back.body", dir = dir),
             false,
-        );
-    }
-
-    /// Windows is ending the session (`on_end_session`): stop a recording now so its file
-    /// is finalized and kept, like Quit does, but stay up in case the shutdown is cancelled.
-    fn end_session_begin(&mut self) {
-        match &self.rec {
-            Rec::Active { .. } => {
-                if let Rec::Active { rec, .. } = std::mem::replace(&mut self.rec, Rec::Idle) {
-                    log::info!("session ending: finishing the recording");
-                    self.record_frame = None;
-                    self.record_hud = None;
-                    // Counted before the hand-over below, so `end_session_wait` sees it.
-                    let in_flight = workers::InFlight::begin();
-                    let env = self.env();
-                    std::thread::spawn(move || {
-                        let _in_flight = in_flight;
-                        match rec.stop() {
-                            Ok(res) => {
-                                // Cut off here, the next start still finds the finished file.
-                                if let Err(e) = workers::keep_raw_recording(&env, &res.path) {
-                                    log::warn!("keeping the recording failed: {e:#}");
-                                }
-                            }
-                            Err(e) => log::warn!("stop at session end failed: {e:#}"),
-                        }
-                    });
-                    self.touch();
-                }
-            }
-            // Not recording yet: do not start under the shutdown.
-            Rec::Countdown { .. } | Rec::Starting { .. } => self.record_cancel(),
-            _ => {}
-        }
-        let _ = END_SESSION.compare_exchange(
-            END_REQUESTED,
-            END_HANDLED,
-            Ordering::SeqCst,
-            Ordering::SeqCst,
         );
     }
 
@@ -1778,32 +1575,8 @@ impl Shell {
             source: SourceInfo::default(),
             name: Some(tr!("shell.canvas.name").to_string()),
             rect: None,
+            undo: Default::default(),
         });
-    }
-
-    fn apply_autostart(&self) {
-        // The setting is hidden where autostart is not supported yet: nothing to apply.
-        if !system::AUTOSTART_SUPPORTED {
-            return;
-        }
-        let enabled = self.shared.config.general.start_with_windows;
-        let exe = match std::env::current_exe() {
-            Ok(e) => e,
-            Err(e) => {
-                log::warn!("cannot resolve exe path for autostart: {e}");
-                return;
-            }
-        };
-        let result = if enabled {
-            system::set_autostart(true, &exe)
-        } else if system::autostart_enabled() {
-            system::set_autostart(false, &exe)
-        } else {
-            Ok(())
-        };
-        if let Err(e) = result {
-            log::warn!("autostart update failed: {e:#}");
-        }
     }
 
     /// A recording is counting down, starting, running or finalizing. In the Trim window and
@@ -1862,7 +1635,7 @@ impl Shell {
             Command::OpenSettings => self.open_settings(None),
             Command::OpenSettingsAt(section) => self.open_settings(Some(section)),
             Command::OpenTour => self.open_tour(),
-            Command::SaveDiagnostics => self.save_diagnostics(),
+            Command::SaveDiagnostics => workers::save_diagnostics(&self.env()),
             Command::RetryHotkeys => {
                 self.hotkeys.retry_now();
                 self.tick_hotkeys(true);
@@ -1927,17 +1700,30 @@ impl Shell {
                     h.s.play(id);
                 }
             }
-            Command::DeleteItem(id) => workers::delete_item(&self.env(), id),
-            Command::StarItem(id, starred) => {
-                if let Err(e) = self.shared.history.set_starred(id, starred) {
+            Command::DeleteItems(ids) => {
+                self.shared.deleting.extend(&ids);
+                workers::delete_items(&self.env(), ids);
+            }
+            Command::StarItems(ids, starred) => {
+                if let Err(e) = self.shared.history.set_starred_many(&ids, starred) {
                     let body = report("set starred", &e, tr!("shell.star.failed.body"));
                     self.notify(tr!("shell.star.failed"), body, true);
                 }
                 self.invalidate_history();
             }
-            Command::Notify { title, body, error } => {
-                self.push_toast(ToastKind::Message { title, body, error })
-            }
+            Command::Notify { title, body, error } => self.push_toast(ToastKind::Message {
+                title,
+                body,
+                error,
+                file: None,
+            }),
+            Command::NotifyFile { title, body, file } => self.push_toast(ToastKind::Message {
+                title,
+                body,
+                error: true,
+                file: Some(file),
+            }),
+            Command::RevealFile(path) => workers::reveal_file(&self.env(), path),
             Command::CheckForUpdates => self.maybe_check_updates(true),
             Command::InstallUpdate => self.install_update(),
             Command::Quit => {
@@ -2053,7 +1839,8 @@ impl Shell {
 
     /// Opens a capture that finished while the overlay slot was taken.
     fn open_queued_annotate(&mut self) {
-        if self.queued_annotate.is_none() || self.annotate_block_reason().is_some() {
+        if self.queued_annotate.is_none() || self.quitting || self.annotate_block_reason().is_some()
+        {
             return;
         }
         let Some(mode) = self.queued_annotate.take() else {
@@ -2086,6 +1873,7 @@ impl Shell {
                         source,
                         name: None,
                         rect: None,
+                        undo: Default::default(),
                     });
                 }
             }
@@ -2311,6 +2099,7 @@ impl Shell {
             source,
             mode: "region",
             editing: None,
+            changed: Default::default(),
         };
         self.capture_done(out);
     }
@@ -2408,6 +2197,7 @@ impl Shell {
             source,
             mode,
             editing: None,
+            changed: Default::default(),
         };
         self.capture_done(out);
     }
@@ -2438,33 +2228,6 @@ impl Shell {
         self.touch();
     }
 
-    fn save_diagnostics(&mut self) {
-        match crate::diagnostics::save(&self.shared.config) {
-            Ok(path) => {
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                if let Err(e) = stinkshot_platform::system::reveal_in_explorer(&path) {
-                    log::debug!("show diagnostics file: {e:#}");
-                }
-                self.notify(
-                    tr!("shell.diagnostics.saved"),
-                    tr!("shell.diagnostics.saved.body").replace("{name}", &name),
-                    false,
-                );
-            }
-            Err(e) => {
-                let body = report(
-                    "saving diagnostics",
-                    &e,
-                    tr!("shell.diagnostics.failed.body"),
-                );
-                self.notify(tr!("shell.diagnostics.failed"), body, true);
-            }
-        }
-    }
-
     fn open_tour(&mut self) {
         if let Some(t) = &self.tour {
             // By its window handle: the title is translated.
@@ -2489,7 +2252,7 @@ impl Shell {
         // A key another program held may be free by now: check before showing it as taken.
         self.hotkeys.retry_now();
         self.tick_hotkeys(false);
-        let mut w = SettingsWindow::new(&self.shared);
+        let mut w = SettingsWindow::new();
         w.set_hotkey_errors(self.hotkey_errors.clone());
         w.set_snip_status(self.hotkeys.snip_status());
         if let Some(sec) = section {
@@ -2497,117 +2260,6 @@ impl Shell {
         }
         self.settings = Some(Slot::new(w));
         self.touch();
-    }
-
-    /// The wgpu device is gone (`gpu.rs`): no surface can paint again, and egui-wgpu panics
-    /// on the next mesh upload. Hand over to a fresh instance before this frame paints.
-    fn restart_after_gpu_loss(&mut self) -> ! {
-        if let Rec::Active { .. } = &self.rec
-            && let Rec::Active { rec, .. } = std::mem::replace(&mut self.rec, Rec::Idle)
-            && let Err(e) = rec.stop()
-        {
-            // The recorder does not use wgpu; finish its file so the recording is kept.
-            log::warn!("stop before restart failed: {e:#}");
-        }
-        self.hotkeys.shutdown();
-        self.tray = None;
-        // Saves, exports and a recording's stop worker must not be cut off by the exit.
-        wait_for_jobs(GPU_RESTART_GRACE);
-        exit_after_failure(crate::gpu::relaunch("GPU device loss"));
-    }
-
-    fn quit(&mut self) {
-        if self.quitting {
-            return;
-        }
-        self.quitting = true;
-        log::info!("quitting");
-        match std::mem::replace(&mut self.rec, Rec::Idle) {
-            Rec::Active { rec, .. } => {
-                // The frame and HUD go now: the file can take seconds to finish, and a frozen
-                // HUD with a dead Stop button would look like a hung recording.
-                self.record_frame = None;
-                self.record_hud = None;
-                // Finish the file and save it to history untrimmed, so a recording in
-                // progress is not lost. The window closes only once this (and every other
-                // tracked job) is done, see `finish_quit`. If it does not get that far, the
-                // next start picks the file up (`workers::recover_recordings`).
-                let in_flight = workers::InFlight::begin();
-                let env = self.env();
-                std::thread::spawn(move || {
-                    let _in_flight = in_flight;
-                    match rec.stop() {
-                        Ok(res) => {
-                            if let Err(e) = workers::keep_raw_recording(&env, &res.path) {
-                                log::warn!("keeping the recording on quit failed: {e:#}");
-                            }
-                        }
-                        Err(e) => log::warn!("stop on quit failed: {e:#}"),
-                    }
-                });
-            }
-            // Still in the Trim window with no choice made: keep it untrimmed.
-            Rec::Trim {
-                source,
-                done_issued: false,
-                ..
-            } if !self.exporting => {
-                let in_flight = workers::InFlight::begin();
-                let env = self.env();
-                std::thread::spawn(move || {
-                    let _in_flight = in_flight;
-                    if let Err(e) = workers::keep_raw_recording(&env, &source) {
-                        log::warn!("keeping the recording on quit failed: {e:#}");
-                    }
-                });
-            }
-            // A recording that has not begun must not begin under the exit.
-            Rec::Countdown { pending, prep, .. } => {
-                self.countdown = None;
-                match prep {
-                    Prep::Ready(rec) => workers::cancel_recorder(&self.env(), *rec),
-                    // Cancelled when it arrives (`recorder_started`).
-                    Prep::Waiting => {
-                        self.rec = Rec::Starting {
-                            pending,
-                            cancel: true,
-                        }
-                    }
-                }
-            }
-            Rec::Starting { pending, .. } => {
-                self.rec = Rec::Starting {
-                    pending,
-                    cancel: true,
-                }
-            }
-            other => self.rec = other,
-        }
-        if let Some(s) = &self.scroll {
-            s.control.store(SCROLL_CANCEL, Ordering::Relaxed);
-        }
-        self.hotkeys.shutdown();
-        self.tray = None;
-        self.quit_deadline = Some(Instant::now() + QUIT_GRACE);
-        self.ctx.request_repaint();
-    }
-
-    /// Closes the app once recordings, exports and saves in flight have finished (or the
-    /// grace period ran out), so the process does not exit under them.
-    fn finish_quit(&mut self) {
-        let Some(deadline) = self.quit_deadline else {
-            return;
-        };
-        let busy = workers::jobs_in_flight();
-        if busy == 0 || Instant::now() >= deadline {
-            if busy > 0 {
-                log::warn!("quitting with {busy} job(s) still running");
-            }
-            self.quit_deadline = None;
-            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        } else {
-            self.ctx.request_repaint_after(Duration::from_millis(100));
-        }
     }
 
     // ------------------------------------------------------- region follow-ups
@@ -2711,211 +2363,6 @@ impl Shell {
         }
     }
 
-    // ------------------------------------------------------------------ recording
-
-    /// The Record or Scrolling command while the capture overlay has a region selected:
-    /// that region is recorded or scroll-captured, like the action bar's buttons.
-    fn region_hotkey(&mut self, purpose: RegionPurpose) -> bool {
-        let taken = self
-            .overlay
-            .as_mut()
-            .is_some_and(|o| o.s.region_hotkey(purpose));
-        if taken {
-            self.touch();
-        }
-        taken
-    }
-
-    /// Hotkey/CLI/tray "record": start selecting, or stop/cancel the running one.
-    fn record_command(&mut self) {
-        match &self.rec {
-            Rec::Idle => {
-                if self.region_hotkey(RegionPurpose::Record)
-                    || self.overlay.is_some()
-                    || self.window_capture_pending
-                    || self.scroll.is_some()
-                {
-                    return;
-                }
-                self.begin_overlay(OverlayMode::SelectRegion(RegionPurpose::Record));
-            }
-            Rec::Countdown { .. } => self.record_cancel(),
-            Rec::Active { .. } => self.record_stop(),
-            _ => self.notify(
-                tr!("shell.busy.recording"),
-                tr!("shell.busy.recording.record"),
-                false,
-            ),
-        }
-    }
-
-    /// Start recording right away (no countdown).
-    fn begin_recording(&mut self, pending: PendingRecord) {
-        let Some(opts) = self.record_options(&pending) else {
-            return;
-        };
-        self.rec = Rec::Starting {
-            pending,
-            cancel: false,
-        };
-        workers::start_recorder(&self.env(), opts);
-    }
-
-    /// Recorder options for `pending` from the settings; None (after telling the user) when
-    /// there is nowhere to write the recording.
-    fn record_options(&mut self, pending: &PendingRecord) -> Option<RecordOptions> {
-        let rc = self.shared.config.recording.clone();
-        let output = match workers::temp_recording_path(&self.shared.history) {
-            Ok(p) => p,
-            Err(e) => {
-                let body = report(
-                    "temp recording path",
-                    &e,
-                    tr!("shell.record.temp_failed.body"),
-                );
-                self.notify(tr!("shell.record.start_failed"), body, true);
-                self.rec = Rec::Idle;
-                return None;
-            }
-        };
-        Some(RecordOptions {
-            region: pending.rect,
-            output,
-            fps: record_fps(&rc),
-            bitrate_kbps: rc.bitrate_kbps.max(500),
-            system_audio: rc.system_audio,
-            microphone: rc.microphone,
-            mic_device: (!rc.mic_device.is_empty()).then(|| rc.mic_device.clone()),
-            webcam: rc.webcam.then(|| WebcamOptions {
-                device: (!rc.webcam_device.is_empty()).then(|| rc.webcam_device.clone()),
-                diameter: rc.webcam_diameter.clamp(64, 480),
-                corner: Corner::BottomRight,
-            }),
-            show_clicks: rc.show_clicks,
-            show_keys: rc.show_keys,
-            include_cursor: self.shared.config.capture.include_cursor,
-            accent: self.shared.accent,
-        })
-    }
-
-    fn record_summary(&self, fps: u32) -> String {
-        record_summary(&self.shared.config.recording, fps)
-    }
-
-    fn record_stop(&mut self) {
-        if !matches!(self.rec, Rec::Active { .. }) {
-            return;
-        }
-        if let Rec::Active { rec, .. } = std::mem::replace(&mut self.rec, Rec::Idle) {
-            self.record_frame = None;
-            self.record_hud = None;
-            self.rec = Rec::Stopping;
-            workers::stop_recorder(&self.env(), *rec);
-            self.touch();
-        }
-    }
-
-    fn record_cancel(&mut self) {
-        match std::mem::replace(&mut self.rec, Rec::Idle) {
-            Rec::Countdown { pending, prep, .. } => {
-                self.countdown = None;
-                match prep {
-                    // Nothing was written yet: cancelling deletes the empty file.
-                    Prep::Ready(rec) => workers::cancel_recorder(&self.env(), *rec),
-                    // Still opening: cancelled when it arrives (`recorder_started`).
-                    Prep::Waiting => {
-                        self.rec = Rec::Starting {
-                            pending,
-                            cancel: true,
-                        }
-                    }
-                }
-                self.touch();
-            }
-            Rec::Starting { pending, .. } => {
-                self.rec = Rec::Starting {
-                    pending,
-                    cancel: true,
-                };
-            }
-            Rec::Active { rec, .. } => {
-                self.record_frame = None;
-                self.record_hud = None;
-                workers::cancel_recorder(&self.env(), *rec);
-                self.touch();
-            }
-            Rec::Trim { source, .. } => {
-                // The Trim window's Discard: drop the raw recording. The window goes first so
-                // its preview readers start letting go of the file.
-                self.trim = None;
-                workers::remove_recording(&source);
-                self.touch();
-            }
-            other => self.rec = other,
-        }
-    }
-
-    fn trim_done(&mut self, start: Duration, end: Duration, as_gif: bool, as_mp4: bool) {
-        let Rec::Trim {
-            source,
-            done_issued,
-        } = &mut self.rec
-        else {
-            return;
-        };
-        let source = source.clone();
-        *done_issued = true;
-        if !as_gif && !as_mp4 {
-            self.rec = Rec::Idle;
-            self.trim = None;
-            workers::remove_recording(&source);
-            self.touch();
-            return;
-        }
-        // One format picked: once saved, it is the Trim window's primary choice next time.
-        self.export_format = (as_gif != as_mp4).then_some(if as_gif {
-            VideoFormat::Gif
-        } else {
-            VideoFormat::Mp4
-        });
-        self.exporting = true;
-        if let Some(t) = &mut self.trim {
-            t.s.set_progress(Some(0.0));
-        }
-        workers::export_recording(&self.env(), source, start, end, as_gif, as_mp4);
-    }
-
-    /// After an export that wrote nothing: put the trim window back in its idle state (reopening
-    /// it if the user had closed it) so the raw recording can be saved again. False when the
-    /// raw file is gone or cannot be read.
-    fn keep_trim_for_retry(&mut self) -> bool {
-        let Rec::Trim {
-            source,
-            done_issued,
-        } = &mut self.rec
-        else {
-            return false;
-        };
-        if !source.exists() {
-            return false;
-        }
-        *done_issued = false;
-        if let Some(t) = &mut self.trim {
-            t.s.set_progress(None);
-            return true;
-        }
-        match stinkshot_record::probe(source) {
-            Ok(info) => {
-                self.trim = Some(Slot::new(TrimWindow::new(source.clone(), info)));
-                true
-            }
-            Err(e) => {
-                log::warn!("reopen trim window for {}: {e:#}", source.display());
-                false
-            }
-        }
-    }
-
     /// Region After Delay: start (or restart) the countdown.
     fn start_delay(&mut self, secs: Option<u32>) {
         // Refused now, like the other captures, not after a countdown that ends in nothing.
@@ -2953,148 +2400,18 @@ impl Shell {
         }
     }
 
-    fn tick_recording(&mut self) {
-        self.tick_delay();
-        // Countdown -> close it -> begin.
-        if let Rec::Countdown { begin_at, .. } = &mut self.rec
-            && begin_at.is_none()
-        {
-            let done = self
-                .countdown
-                .as_ref()
-                .map(|c| c.s.finished())
-                .unwrap_or(true);
-            if done {
-                self.countdown = None;
-                // A countdown hidden from captures cannot be in the recording; otherwise
-                // give its window time to leave the screen (the recorder then waits for a
-                // picture captured after `begin`).
-                let gap = if self.shared.config.general.hide_from_captures {
-                    Duration::ZERO
-                } else {
-                    DELAY_CLOSE_GAP
-                };
-                *begin_at = Some(Instant::now() + gap);
-                self.touch();
-            } else {
-                wake::wake_after(Duration::from_millis(100));
-            }
-        }
-        if let Rec::Countdown {
-            begin_at: Some(at), ..
-        } = &self.rec
-        {
-            let at = *at;
-            if Instant::now() < at {
-                wake::wake_after(at.saturating_duration_since(Instant::now()));
-            } else if let Rec::Countdown { pending, prep, .. } =
-                std::mem::replace(&mut self.rec, Rec::Idle)
-            {
-                match prep {
-                    Prep::Ready(rec) => self.activate_recording(*rec, pending),
-                    // Still opening: it begins when it arrives (`recorder_started`).
-                    Prep::Waiting => {
-                        self.rec = Rec::Starting {
-                            pending,
-                            cancel: false,
-                        }
-                    }
-                }
-            }
-        }
-        // Live recorder: status, toggles.
-        let mut stop_with_error: Option<String> = None;
-        let mut mic_failed: Option<String> = None;
-        let mut disk_low = false;
-        if let Rec::Active { rec, .. } = &mut self.rec {
-            let status = rec.status();
-            if let Some(err) = status.error.clone() {
-                stop_with_error = Some(err);
-            } else {
-                disk_low = rec.low_disk();
-            }
-            if let Some(hud) = &mut self.record_hud {
-                hud.s.update_status(status);
-                if let Some(t) = hud.s.take_toggle_changes() {
-                    if t.mic && !rec.mic_open() {
-                        let rc = &self.shared.config.recording;
-                        let dev = (!rc.mic_device.is_empty()).then(|| rc.mic_device.clone());
-                        if let Err(e) = rec.start_mic(dev) {
-                            log::warn!("microphone mid-recording: {e:#}");
-                            hud.s.set_mic_off();
-                            mic_failed = Some(format!("{e:#}"));
-                        }
-                    }
-                    rec.set_mic_muted(!t.mic);
-                    rec.set_system_muted(!t.system);
-                    rec.set_webcam_visible(t.webcam);
-                    // The HUD's one switch covers the overlays Settings turned on; with none
-                    // turned on there, it shows both.
-                    let rc = &self.shared.config.recording;
-                    let any = rc.show_clicks || rc.show_keys;
-                    rec.set_overlays(
-                        t.overlays && (rc.show_clicks || !any),
-                        t.overlays && (rc.show_keys || !any),
-                    );
-                }
-            }
-            wake::wake_after(Duration::from_millis(200));
-        }
-        if let Some(err) = mic_failed {
-            let body = report_str("microphone", &err, tr!("shell.record.mic_failed.body"));
-            self.notify(tr!("shell.record.mic_failed"), body, true);
-        }
-        if let Some(err) = stop_with_error {
-            let body = report_str_with(
-                "recorder reported an error",
-                &err,
-                tr!("shell.record.problem.body"),
-                tr!("shell.record.problem.tail"),
-            );
-            self.notify(tr!("shell.record.problem"), body, true);
-            self.record_stop();
-        }
-        // Stop while there is still room to finish the file.
-        if disk_low {
-            log::warn!("recording stopped: the output disk is almost full");
-            self.notify(
-                tr!("shell.record.disk_low"),
-                tr!("shell.record.disk_low.body"),
-                true,
-            );
-            self.record_stop();
-        }
-        // Trim window closed without a choice: keep the untrimmed recording.
-        if self.trim_closed_by_user {
-            self.trim_closed_by_user = false;
-            if let Rec::Trim {
-                source,
-                done_issued: false,
-            } = &self.rec
-                && !self.exporting
-            {
-                let source = source.clone();
-                // The format saved last (MP4 until a GIF is saved).
-                let gif = self.shared.config.recording.last_format == VideoFormat::Gif;
-                self.exporting = true;
-                workers::export_recording(
-                    &self.env(),
-                    source,
-                    Duration::ZERO,
-                    Duration::ZERO,
-                    gif,
-                    !gif,
-                );
-            }
-        }
-    }
-
     // ------------------------------------------------------------------- workers
 
     fn handle_worker_msg(&mut self, msg: WorkerMsg) {
         match msg {
             WorkerMsg::Cmd(cmd) => self.pending.push_back(cmd),
             WorkerMsg::HistoryChanged => self.invalidate_history(),
+            WorkerMsg::ItemsDeleted(ids) => {
+                for id in &ids {
+                    self.shared.deleting.remove(id);
+                }
+                self.invalidate_history();
+            }
             WorkerMsg::CaptureSaved(saved) => self.capture_saved(*saved),
             WorkerMsg::WindowCaptured {
                 frozen,
@@ -3103,7 +2420,11 @@ impl Shell {
             } => {
                 self.window_capture_pending = false;
                 match result {
-                    Ok((base, source)) if !self.shared.config.capture.open_editor_after_capture => {
+                    // Without the editor, by setting or because the app is closing.
+                    Ok((base, source))
+                        if self.quitting
+                            || !self.shared.config.capture.open_editor_after_capture =>
+                    {
                         let rect = PxRect::new(0, 0, base.width as i32, base.height as i32);
                         self.finish_quick(base, rect, source, "window");
                     }
@@ -3177,6 +2498,7 @@ impl Shell {
                     source,
                     name,
                     rect: None,
+                    undo: Default::default(),
                 });
             }
             WorkerMsg::CanvasPicture(img) => self.add_to_canvas(img),
@@ -3252,30 +2574,7 @@ impl Shell {
                 }
             }
             WorkerMsg::RecorderStarted(result) => self.recorder_started(result),
-            WorkerMsg::RecordStopped(result) => {
-                match (std::mem::replace(&mut self.rec, Rec::Idle), result) {
-                    (Rec::Stopping, Ok((res, info))) => {
-                        log::info!(
-                            "recording stopped: {} ({:?}, {})",
-                            res.path.display(),
-                            res.duration,
-                            res.encoder
-                        );
-                        self.trim = Some(Slot::new(TrimWindow::new(res.path.clone(), info)));
-                        self.rec = Rec::Trim {
-                            source: res.path,
-                            done_issued: false,
-                        };
-                        self.touch();
-                    }
-                    (_, Err(e)) => {
-                        let body =
-                            report_str("recorder stop", &e, tr!("shell.record.finish_failed.body"));
-                        self.notify(tr!("shell.record.finish_failed"), body, true)
-                    }
-                    (other, Ok(_)) => self.rec = other,
-                }
-            }
+            WorkerMsg::RecordStopped(result) => self.record_stopped(result),
             WorkerMsg::ExportProgress(p) => {
                 if let Some(t) = &mut self.trim {
                     t.s.set_progress(Some(p));
@@ -3293,176 +2592,17 @@ impl Shell {
             }
             WorkerMsg::UpdateDownloaded(result) => self.update_downloaded(result),
             WorkerMsg::InstallerExited(code) => self.installer_exited(code),
-            WorkerMsg::HistoryFolderRetried { folder, history } => {
-                self.history_folder_retried(folder, history)
+            WorkerMsg::ConfigRead(config, problem) => self.config_read(*config, problem),
+            WorkerMsg::HistoryFolderOpened { folder, result } => {
+                self.history_folder_opened(folder, result)
             }
-            WorkerMsg::DiscardAnswer { then, yes } => {
-                self.discard_asking = false;
+            WorkerMsg::QuitAnswer(yes) => {
+                self.quit_asking = false;
                 if yes {
-                    match then {
-                        AfterDiscard::Quit => self.quit(),
-                        AfterDiscard::InstallUpdate => self.install_update_confirmed(true),
-                    }
+                    self.quit();
                 }
             }
         }
-    }
-
-    fn recorder_started(&mut self, result: Result<Recorder, String>) {
-        let (pending, cancel) = match std::mem::replace(&mut self.rec, Rec::Idle) {
-            Rec::Starting { pending, cancel } => (pending, cancel),
-            // Opened during the countdown: it begins once the countdown has closed.
-            Rec::Countdown {
-                pending,
-                prep: Prep::Waiting,
-                begin_at,
-            } => {
-                match result {
-                    Ok(rec) => {
-                        self.rec = Rec::Countdown {
-                            pending,
-                            prep: Prep::Ready(Box::new(rec)),
-                            begin_at,
-                        };
-                        // `tick_recording` may be waiting for it already.
-                        self.touch();
-                    }
-                    Err(e) => {
-                        // No point counting down to a recording that cannot start.
-                        self.countdown = None;
-                        let body =
-                            report_str("recorder start", &e, tr!("shell.record.start_failed.body"));
-                        self.notify(tr!("shell.record.start_failed"), body, true);
-                        self.touch();
-                    }
-                }
-                return;
-            }
-            other => {
-                self.rec = other;
-                if let Ok(rec) = result {
-                    workers::cancel_recorder(&self.env(), rec);
-                }
-                return;
-            }
-        };
-        match result {
-            Ok(rec) if cancel => workers::cancel_recorder(&self.env(), rec),
-            Ok(rec) => self.activate_recording(rec, pending),
-            Err(e) => {
-                let body = report_str("recorder start", &e, tr!("shell.record.start_failed.body"));
-                if !cancel {
-                    self.notify(tr!("shell.record.start_failed"), body, true);
-                }
-            }
-        }
-    }
-
-    /// Begin recording with `rec` (a no-op for one that began already) and show the frame
-    /// and HUD.
-    fn activate_recording(&mut self, rec: Recorder, pending: PendingRecord) {
-        rec.begin();
-        let rc = &self.shared.config.recording;
-        let toggles = HudToggles {
-            mic: rc.microphone,
-            system: rc.system_audio,
-            webcam: rc.webcam,
-            overlays: rc.show_clicks || rc.show_keys,
-        };
-        let summary = self.record_summary(rec.fps());
-        let wanted_fps = rc.fps;
-        if rec.fps() < wanted_fps {
-            self.notify(
-                tr!("shell.record.at_60"),
-                tr!("shell.record.needs_hw", fps = wanted_fps),
-                false,
-            );
-        }
-        let stop_key = crate::hotkeys::display(&self.shared.config.hotkeys.record);
-        self.record_frame = Some(Slot::new(RecordFrame::new(pending.rect)));
-        let mut hud = RecordHud::new(pending.rect, summary, toggles);
-        // Sources off at start were never opened; the HUD must not offer them. The
-        // microphone is the exception: with an audio track it can join mid-recording.
-        let available = HudToggles {
-            overlays: true,
-            mic: toggles.mic || rec.can_add_mic(),
-            ..toggles
-        };
-        hud.set_context(available, stop_key);
-        self.record_hud = Some(Slot::new(hud));
-        self.rec = Rec::Active { rec: Box::new(rec) };
-        self.touch();
-    }
-
-    fn exported(&mut self, x: workers::Exported) {
-        self.exporting = false;
-        self.touch();
-        let format = self.export_format.take();
-        if let Some(format) = format.filter(|_| !x.items.is_empty()) {
-            let rc = &mut self.shared.config.recording;
-            if rc.last_format != format {
-                rc.last_format = format;
-                self.shared.config_dirty = true;
-            }
-        }
-        // Nothing written: the raw recording is still on disk, so keep (or reopen) the trim
-        // window and let Save be retried rather than strand the file.
-        if let Some(err) = &x.error
-            && x.items.is_empty()
-            && self.keep_trim_for_retry()
-        {
-            let body = report_str_with(
-                "export",
-                err,
-                tr!("shell.export.failed.body"),
-                tr!("shell.export.failed.tail"),
-            );
-            self.notify(tr!("shell.export.failed"), body, true);
-            return;
-        }
-        self.trim = None;
-        self.rec = Rec::Idle;
-        if let Some(err) = &x.error {
-            let body = if x.items.is_empty() {
-                report_str("export", err, tr!("shell.export.failed.body"))
-            } else {
-                report_str_with(
-                    "export",
-                    err,
-                    tr!("shell.export.partial.body"),
-                    tr!("shell.export.partial.tail"),
-                )
-            };
-            self.notify(tr!("shell.export.failed"), body, true);
-        }
-        if !x.items.is_empty()
-            && let Some(t) = &mut self.tray
-        {
-            t.flash_capture();
-        }
-        let Some((id, path, kind)) = x.items.first().cloned() else {
-            return;
-        };
-        if !self.shared.config.general.show_toast {
-            return;
-        }
-        let gif_only = x.items.iter().all(|(_, _, k)| *k == ItemKind::Gif);
-        let title = if x.items.len() > 1 {
-            tr!("shell.saved.mp4_gif").to_string()
-        } else if gif_only {
-            tr!("shell.saved.gif").to_string()
-        } else {
-            tr!("shell.saved.recording").to_string()
-        };
-        let body = recording_body(x.duration, x.width, x.height, x.bytes);
-        let _ = kind;
-        let item = self.in_history(&path).then_some(id);
-        self.push_toast(ToastKind::Recording {
-            thumb: x.thumb.map(|t| t.thumbnail(360, 220)),
-            title,
-            body,
-            item,
-        });
     }
 
     /// Whether the item whose file is `path` belongs to the History in use: a job that
@@ -3476,7 +2616,14 @@ impl Shell {
     fn capture_saved(&mut self, mut s: workers::CaptureSaved) {
         if s.item.is_some() && !s.path.as_deref().is_some_and(|p| self.in_history(p)) {
             s.item = None;
-            s.editing = false;
+            s.updated = false;
+        }
+        // The Editor Window it came from stayed open.
+        if s.action == FinishAction::Save
+            && let Some(id) = s.editing
+            && let Some(e) = self.editors.iter_mut().find(|e| e.s.item() == Some(id))
+        {
+            e.s.save_done(s.item);
         }
         if let Some(t) = &mut self.tray {
             t.flash_capture();
@@ -3525,351 +2672,6 @@ impl Shell {
         });
     }
 
-    // -------------------------------------------------------------------- updates
-
-    fn maybe_check_updates(&mut self, force: bool) {
-        if crate::update::store_build() {
-            return;
-        }
-        if !self.shared.config.privacy.check_for_updates {
-            if force {
-                self.notify(tr!("shell.update.off"), tr!("shell.update.off.body"), false);
-            }
-            return;
-        }
-        if self.update_inflight || (!force && Instant::now() < self.update_retry_at) {
-            return;
-        }
-        let due = match self.shared.config.privacy.last_update_check {
-            Some(t) => chrono::Utc::now().signed_duration_since(t) >= chrono::Duration::hours(24),
-            None => true,
-        };
-        if !due && !force {
-            return;
-        }
-        self.update_inflight = true;
-        self.update_forced = force;
-        workers::check_updates(self.worker_tx.clone());
-    }
-
-    fn update_checked(&mut self, result: Result<Option<Release>, String>) {
-        self.update_inflight = false;
-        let forced = std::mem::take(&mut self.update_forced);
-        let install = std::mem::take(&mut self.install_after_check);
-        // Check for Updates was turned off while this check ran: drop its answer.
-        if !self.shared.config.privacy.check_for_updates {
-            return;
-        }
-        match result {
-            Ok(release) => {
-                self.shared.update_check_failed = false;
-                self.shared.config.privacy.last_update_check = Some(chrono::Utc::now());
-                self.shared.config_dirty = true;
-                if let Some(r) = release {
-                    let first = self
-                        .update_release
-                        .as_ref()
-                        .map(|u| u.tag != r.tag)
-                        .unwrap_or(true);
-                    let self_update = r.installer.is_some() && crate::update::can_self_update();
-                    if (first || forced) && !self.update_installing && !install {
-                        self.push_toast(ToastKind::Update {
-                            title: tr!("shell.update.available", tag = r.tag),
-                            body: if self_update {
-                                tr!("shell.update.available.install").to_string()
-                            } else {
-                                tr!("shell.update.available.body").to_string()
-                            },
-                            self_update,
-                        });
-                    }
-                    if let Some(t) = &mut self.tray {
-                        t.set_update(Some(&r));
-                    }
-                    if !self.update_installing {
-                        self.shared.update = crate::state::UpdateState::Available {
-                            tag: r.tag.clone(),
-                            self_update,
-                        };
-                    }
-                    self.update_release = Some(r);
-                    if install {
-                        self.install_update();
-                    }
-                } else if forced {
-                    self.notify(
-                        tr!("shell.update.current"),
-                        tr!("shell.update.current.body", v = env!("CARGO_PKG_VERSION")),
-                        false,
-                    );
-                }
-            }
-            Err(e) => {
-                let body = if e.starts_with(crate::update::UNTRUSTED) {
-                    log::warn!("update check: {e}");
-                    tr!("shell.update.untrusted").to_string()
-                } else if e.starts_with(crate::update::UNSIGNED) {
-                    log::info!("update check: {e}");
-                    tr!("shell.update.unsigned").to_string()
-                } else {
-                    errors::report_network_str("update check", &e, tr!("shell.update.no_answer"))
-                };
-                if forced {
-                    self.notify(tr!("shell.update.failed"), body, true);
-                }
-                self.shared.update_check_failed = true;
-                self.update_retry_at = Instant::now() + Duration::from_secs(3600);
-            }
-        }
-    }
-
-    /// First start of a newer version: say so once, and remember this version. A config
-    /// from before 0.1.3 has no `last_version`; one that finished the tour was used by an
-    /// older version, so that counts as an update too.
-    fn note_version(&mut self) {
-        let current = env!("CARGO_PKG_VERSION");
-        let g = &self.shared.config.general;
-        if g.last_version == current {
-            return;
-        }
-        let updated = if g.last_version.is_empty() {
-            g.tour_seen
-        } else {
-            crate::update::is_newer(current, &g.last_version)
-        };
-        self.shared.config.general.last_version = current.to_string();
-        self.shared.config_dirty = true;
-        // The setup.exe that installed this version is still in %TEMP%.
-        workers::remove_update_download();
-        if updated && self.shared.config.general.show_toast {
-            self.push_toast(ToastKind::Updated {
-                title: tr!("shell.update.updated", v = current),
-                body: String::new(),
-            });
-        }
-    }
-
-    /// Update Now: download, verify and run the installer, or open the release page when
-    /// this copy cannot update itself (portable, dev build, no installer listed).
-    fn install_update(&mut self) {
-        self.install_update_confirmed(false);
-    }
-
-    /// `install_update`; `discard_ok`: the user already agreed to lose unsaved Editor
-    /// Window edits (the installer closes this copy without asking).
-    fn install_update_confirmed(&mut self, discard_ok: bool) {
-        if crate::update::store_build() {
-            return;
-        }
-        let Some(r) = self.update_release.clone() else {
-            return;
-        };
-        if self.update_installing {
-            return;
-        }
-        let inst = match &r.installer {
-            Some(i) if crate::update::can_self_update() => i.clone(),
-            _ => {
-                self.pending.push_back(Command::OpenUrl(r.url.clone()));
-                return;
-            }
-        };
-        if !discard_ok && self.ask_discard(AfterDiscard::InstallUpdate) {
-            return;
-        }
-        log::info!("update: downloading {} ({} bytes)", inst.name, inst.size);
-        self.update_installing = true;
-        self.shared.update = crate::state::UpdateState::Downloading {
-            tag: r.tag.clone(),
-            percent: 0,
-        };
-        self.notify(
-            &tr!("shell.update.downloading", tag = r.tag),
-            tr!("shell.update.downloading.body"),
-            false,
-        );
-        workers::download_update(self.worker_tx.clone(), inst);
-    }
-
-    fn update_downloaded(&mut self, result: Result<PathBuf, String>) {
-        let Some(r) = self.update_release.clone() else {
-            self.update_installing = false;
-            return;
-        };
-        let started = result.and_then(|path| {
-            let Some(inst) = r.installer.as_ref() else {
-                return Err("the release lists no installer".to_string());
-            };
-            crate::update::run_installer(&path, inst)
-                .map(|child| {
-                    workers::watch_installer(self.worker_tx.clone(), child);
-                    path
-                })
-                .map_err(|e| format!("{e:#}"))
-        });
-        match started {
-            Ok(path) => {
-                log::info!("update: started installer {}", path.display());
-                self.shared.update = crate::state::UpdateState::Installing { tag: r.tag };
-                // The installer asks this copy to quit (`stinkshot quit`) and starts the new
-                // version afterwards; nothing else to do here.
-            }
-            Err(e) => {
-                self.update_installing = false;
-                let self_update = r.installer.is_some();
-                self.shared.update = crate::state::UpdateState::Available {
-                    tag: r.tag.clone(),
-                    self_update,
-                };
-                let why = if e.starts_with(crate::update::UNTRUSTED) {
-                    log::warn!("update: {e}");
-                    tr!("shell.update.install_untrusted").to_string()
-                } else {
-                    errors::report_network_str(
-                        "update download",
-                        &e,
-                        tr!("shell.update.install_failed.body"),
-                    )
-                };
-                self.notify(
-                    tr!("shell.update.install_failed"),
-                    format!("{why} {}", tr!("shell.update.opening_page")),
-                    true,
-                );
-                self.pending.push_back(Command::OpenUrl(r.url));
-            }
-        }
-    }
-
-    /// The installer ended and this copy is still running: it was cancelled or failed before
-    /// it asked us to quit. Offer the update again instead of showing Installing forever.
-    fn installer_exited(&mut self, code: Option<i32>) {
-        if !self.update_installing {
-            return;
-        }
-        log::warn!("update: the installer exited with {code:?} without replacing this copy");
-        self.update_installing = false;
-        if let Some(r) = self.update_release.clone() {
-            self.shared.update = crate::state::UpdateState::Available {
-                tag: r.tag,
-                self_update: r.installer.is_some(),
-            };
-        }
-        self.notify(
-            tr!("shell.update.install_failed"),
-            tr!("shell.update.install_stopped"),
-            true,
-        );
-    }
-
-    // ------------------------------------------------------------- config apply
-
-    fn apply_config(&mut self) {
-        if !self.shared.config_dirty {
-            return;
-        }
-        self.shared.config_dirty = false;
-        let new = self.shared.config.clone();
-        if let Err(e) = new.save() {
-            let body = report_with(
-                "saving config",
-                &e,
-                tr!("shell.config.save_failed.body"),
-                tr!("shell.config.save_failed.tail"),
-            );
-            self.notify(tr!("shell.config.save_failed"), body, true);
-        }
-        let old = std::mem::replace(&mut self.applied, new.clone());
-
-        if old.general.theme != new.general.theme || old.general.accent != new.general.accent {
-            self.refresh_theme(true);
-        }
-        if old.general.start_with_windows != new.general.start_with_windows {
-            self.apply_autostart();
-        }
-        if old.general.detailed_logging_until != new.general.detailed_logging_until {
-            apply_detailed_logging(new.general.detailed_logging_until);
-            if new.general.detailed_logging_until.is_none() {
-                log::info!("detailed logging off");
-            }
-        }
-        window_util::set_hide_from_capture(new.general.hide_from_captures);
-        stinkshot_platform::clipboard::set_allow_history(new.privacy.clipboard_history);
-        if old.hotkeys != new.hotkeys {
-            self.hotkey_errors = self.hotkeys.reload(&new.hotkeys);
-            if let Some(s) = &mut self.settings {
-                s.s.set_hotkey_errors(self.hotkey_errors.clone());
-                s.s.set_snip_status(self.hotkeys.snip_status());
-            }
-            if let Some(t) = &mut self.tray {
-                t.update_labels(&new);
-            }
-        } else if (old.general.accent != new.general.accent
-            || old.general.language != new.general.language
-            || old.privacy.check_for_updates != new.privacy.check_for_updates)
-            && let Some(t) = &mut self.tray
-        {
-            t.update_labels(&new);
-        }
-        if old.history.folder != new.history.folder {
-            let dir = new.history_folder();
-            match History::open(&dir) {
-                Ok(h) => {
-                    self.shared.history = Arc::new(h);
-                    // The user picked a folder that opens: no stand-in any more.
-                    self.history_fallback = None;
-                    self.forget_history_items();
-                    let _ = self.bg_kick.send(BgKick::Full);
-                    self.invalidate_history();
-                    // Said once, when it happens, instead of under the setting for good.
-                    let old_dir = old.history_folder();
-                    self.notify(
-                        tr!("shell.history_dir.changed"),
-                        tr!("shell.history_dir.changed.body", dir = old_dir.display()),
-                        false,
-                    );
-                }
-                Err(e) => {
-                    let body = report_with(
-                        &format!("open history folder {}", dir.display()),
-                        &e,
-                        tr!("shell.history_dir.failed.body"),
-                        tr!("shell.history_dir.failed.tail"),
-                    );
-                    self.notify(tr!("shell.history_dir.failed"), body, true);
-                    self.shared.config.history.folder = old.history.folder.clone();
-                    self.applied.history.folder = old.history.folder.clone();
-                    self.shared.config_dirty = true;
-                }
-            }
-        }
-        if let Ok(mut g) = self.bg_cfg.lock() {
-            *g = BgConfig::from(&new, self.shared.history.clone(), self.shared.ocr.clone());
-        }
-        if old.history.ocr_index != new.history.ocr_index
-            || old.history.keep_days != new.history.keep_days
-            || old.history.max_gb != new.history.max_gb
-        {
-            let _ = self.bg_kick.send(BgKick::Full);
-        }
-        if !old.privacy.check_for_updates && new.privacy.check_for_updates {
-            self.maybe_check_updates(false);
-        }
-        // Off: drop the offer everywhere, unless Update Now is already under way (it
-        // finishes; the release is still needed to run the installer).
-        if old.privacy.check_for_updates
-            && !new.privacy.check_for_updates
-            && !self.update_installing
-        {
-            self.update_release = None;
-            self.shared.update = crate::state::UpdateState::None;
-            self.toasts.retain(|t| !t.update);
-            if let Some(t) = &mut self.tray {
-                t.set_update(None);
-            }
-        }
-    }
-
     fn refresh_theme(&mut self, force: bool) {
         let resolved = resolve_theme(&self.shared.config);
         // Contrast theme or Text size changed in Windows settings (`theme::install` reads them).
@@ -3906,13 +2708,11 @@ impl Shell {
 
     fn poll_inputs(&mut self) {
         let recording = matches!(self.rec, Rec::Active { .. });
-        RECORDING_LIVE.store(
-            matches!(
-                self.rec,
-                Rec::Starting { .. } | Rec::Active { .. } | Rec::Stopping
-            ),
-            Ordering::SeqCst,
+        let live = matches!(
+            self.rec,
+            Rec::Starting { .. } | Rec::Active { .. } | Rec::Stopping
         );
+        WORK_AT_RISK.store(live || self.unsaved_edits(), Ordering::SeqCst);
         if let Some(t) = &mut self.tray {
             t.set_recording(recording);
             self.pending.extend(t.poll());
@@ -3923,6 +2723,9 @@ impl Shell {
             timing::point(format_args!("ipc: command taken by the shell"));
             self.queue_forwarded(&args);
         }
+        // A job posts its message before it stops counting, so after this look nothing is left
+        // unread below of the jobs that are done (`finish_quit`).
+        self.jobs_done = workers::jobs_in_flight() == 0;
         while let Ok(msg) = self.worker_rx.try_recv() {
             self.handle_worker_msg(msg);
         }
@@ -3950,11 +2753,14 @@ impl Shell {
     }
 
     fn process_pending(&mut self) {
-        let mut guard = 0;
+        // Commands may queue more commands; this catches a set that never settles. What is
+        // already waiting always runs.
+        let limit = self.pending.len() + 200;
+        let mut handled = 0;
         while let Some(cmd) = self.pending.pop_front() {
             self.handle(cmd);
-            guard += 1;
-            if guard > 200 {
+            handled += 1;
+            if handled > limit {
                 log::error!(
                     "command loop did not settle; dropping {} commands",
                     self.pending.len()
@@ -3984,13 +2790,15 @@ impl Shell {
             self.last_theme_check = Instant::now();
             self.refresh_theme(false);
         }
+        self.reread_config();
         if let Some(folder) = &self.history_fallback
             && !self.history_retry_inflight
+            && self.history_from.is_none()
             && Instant::now() >= self.history_retry_at
             && !self.quitting
         {
             self.history_retry_inflight = true;
-            workers::retry_history_folder(
+            workers::open_history_folder(
                 self.worker_tx.clone(),
                 folder.clone(),
                 self.shared.config.history_folder(),
@@ -4076,7 +2884,8 @@ impl Shell {
                 .map(|c| format!("{}:{} {}", c.file, c.line, c.reason))
                 .collect()
         };
-        if let Some(report) = self.idle_watch.frame(Instant::now(), busy, causes) {
+        let cpu = system::thread_cpu_time();
+        if let Some(report) = self.idle_watch.frame(Instant::now(), busy, cpu, causes) {
             log::info!("{report}");
         }
     }
@@ -4195,26 +3004,6 @@ impl Shell {
     }
 }
 
-impl Drop for Shell {
-    /// A panic out of the event loop (a GPU device loss inside a paint ends this way, see
-    /// `run_app`) drops the shell while unwinding. Dropping an active `Recorder` aborts it
-    /// and deletes the file; finish it instead so the recording is kept. Normal exits stop
-    /// recordings in `quit`.
-    fn drop(&mut self) {
-        if !std::thread::panicking() {
-            return;
-        }
-        if let Rec::Active { .. } = &self.rec
-            && let Rec::Active { rec, .. } = std::mem::replace(&mut self.rec, Rec::Idle)
-        {
-            match rec.stop() {
-                Ok(r) => log::warn!("recording kept after a panic: {}", r.path.display()),
-                Err(e) => log::warn!("stop after a panic failed: {e:#}"),
-            }
-        }
-    }
-}
-
 impl eframe::App for Shell {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if crate::gpu::lost() {
@@ -4236,6 +3025,7 @@ impl eframe::App for Shell {
         self.process_pending();
         self.apply_config();
         self.housekeeping();
+        self.tick_update();
         self.settle_quick_overlay();
         self.watch_idle_frames(ctx);
         #[cfg(feature = "soak")]
@@ -4308,40 +3098,6 @@ fn apply_detailed_logging(until: Option<i64>) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn recording_toast_body() {
-        assert_eq!(
-            recording_body(Duration::from_secs(42), 1600, 1000, 5 * 1024 * 1024),
-            "00:42 \u{b7} 1600 \u{d7} 1000 \u{b7} 5.0 MB"
-        );
-    }
-
-    #[test]
-    fn hud_summary_names_no_format() {
-        let rc = stinkshot_core::config::Recording::default();
-        let s = record_summary(&rc, rc.fps);
-        assert!(!s.contains("MP4") && !s.contains("GIF") && !s.contains("H.264"));
-        assert!(s.contains(&format!("{} FPS", rc.fps)));
-        assert!(s.contains("System Audio"));
-        // The rate in use, not the setting, when 120 FPS fell back to 60.
-        assert!(record_summary(&rc, 60).contains("60 FPS"));
-    }
-
-    #[test]
-    fn recordings_capture_at_the_video_rate() {
-        let mut rc = stinkshot_core::config::Recording {
-            fps: 60,
-            gif_fps: 10,
-            ..Default::default()
-        };
-        // The GIF rate is applied at export, not while recording.
-        assert_eq!(record_fps(&rc), 60);
-        rc.fps = 500;
-        assert_eq!(record_fps(&rc), 120);
-        rc.fps = 1;
-        assert_eq!(record_fps(&rc), 5);
-    }
-
     fn saved(item: Option<ItemId>, path: Option<&str>, copied: bool) -> workers::CaptureSaved {
         workers::CaptureSaved {
             item,
@@ -4357,7 +3113,8 @@ mod tests {
             action: FinishAction::Quick,
             rect: PxRect::new(0, 0, 10, 10),
             pin_image: None,
-            editing: false,
+            updated: false,
+            editing: None,
         }
     }
 

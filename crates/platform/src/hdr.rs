@@ -27,54 +27,61 @@ pub use crate::portable::hdr::*;
 /// Implemented on this OS (the stand-ins say false).
 pub const SUPPORTED: bool = true;
 
-/// Color state of every active display (DisplayConfig API). Empty when the query fails.
-pub fn displays() -> Vec<DisplayColor> {
-    // SAFETY: buffers are sized by GetDisplayConfigBufferSizes and every info packet carries
-    // its own correct size in the header.
-    unsafe {
-        let mut np = 0u32;
-        let mut nm = 0u32;
-        let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> = Vec::new();
-        // The topology can change between the two calls; retry a few times.
-        let mut ok = false;
-        for _ in 0..3 {
+/// The active display paths (DisplayConfig API). Empty when the query fails.
+pub(crate) fn active_paths() -> Vec<DISPLAYCONFIG_PATH_INFO> {
+    // The topology can change between the two calls; retry a few times.
+    for _ in 0..3 {
+        let (mut np, mut nm) = (0u32, 0u32);
+        // SAFETY: the buffers have the sizes GetDisplayConfigBufferSizes asked for.
+        unsafe {
             if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm) != ERROR_SUCCESS
             {
-                return Vec::new();
+                break;
             }
-            paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
+            let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
             let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
-            let r = QueryDisplayConfig(
+            if QueryDisplayConfig(
                 QDC_ONLY_ACTIVE_PATHS,
                 &mut np,
                 paths.as_mut_ptr(),
                 &mut nm,
                 modes.as_mut_ptr(),
                 None,
-            );
-            if r == ERROR_SUCCESS {
-                ok = true;
-                break;
+            ) == ERROR_SUCCESS
+            {
+                paths.truncate(np as usize);
+                return paths;
             }
         }
-        if !ok {
-            return Vec::new();
-        }
-        paths.truncate(np as usize);
+    }
+    Vec::new()
+}
+
+/// The device name (`\\.\DISPLAY1`) `path` starts at.
+pub(crate) fn path_device(path: &DISPLAYCONFIG_PATH_INFO) -> Option<String> {
+    let mut src = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+            r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+            size: std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+            adapterId: path.sourceInfo.adapterId,
+            id: path.sourceInfo.id,
+        },
+        ..Default::default()
+    };
+    // SAFETY: the packet carries its own size in the header.
+    let ok = unsafe { DisplayConfigGetDeviceInfo(&mut src.header) } == 0;
+    ok.then(|| device_name(&src.viewGdiDeviceName))
+}
+
+/// Color state of every active display (DisplayConfig API). Empty when the query fails.
+pub fn displays() -> Vec<DisplayColor> {
+    // SAFETY: every info packet carries its own correct size in the header.
+    unsafe {
         let mut out = Vec::new();
-        for p in &paths {
-            let mut src = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
-                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
-                    r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
-                    size: std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
-                    adapterId: p.sourceInfo.adapterId,
-                    id: p.sourceInfo.id,
-                },
-                ..Default::default()
-            };
-            if DisplayConfigGetDeviceInfo(&mut src.header) != 0 {
+        for p in &active_paths() {
+            let Some(device) = path_device(p) else {
                 continue;
-            }
+            };
             let mut aci = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO {
                 header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
                     r#type: DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
@@ -106,7 +113,7 @@ pub fn displays() -> Vec<DisplayColor> {
                     SCRGB_UNIT_NITS
                 };
             out.push(DisplayColor {
-                device: wide_to_string(&src.viewGdiDeviceName),
+                device,
                 advanced_color: advanced,
                 sdr_white_nits: if advanced {
                     white_nits

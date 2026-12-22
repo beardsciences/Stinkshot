@@ -26,7 +26,7 @@ pub fn spawn(
     _source: Source,
     _queue: Arc<Mutex<SourceQueue>>,
     _stop: Arc<AtomicBool>,
-    _fatal: Arc<Mutex<Option<String>>>,
+    _lost: Arc<AtomicBool>,
 ) -> Result<JoinHandle<()>> {
     Err(stinkshot_platform::unsupported("audio capture"))
 }

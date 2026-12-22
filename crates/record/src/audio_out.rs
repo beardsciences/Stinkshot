@@ -5,6 +5,8 @@ use anyhow::{Context, Result};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 
+use crate::audio::{default_output_id, device_id};
+
 /// Implemented on this OS (the stand-in says false).
 pub const SUPPORTED: bool = true;
 
@@ -17,6 +19,8 @@ pub struct AudioOut {
     client: IAudioClient,
     render: IAudioRenderClient,
     buffer_frames: u32,
+    devices: IMMDeviceEnumerator,
+    id: Option<String>,
 }
 
 impl AudioOut {
@@ -50,8 +54,17 @@ impl AudioOut {
                 client,
                 render,
                 buffer_frames,
+                devices: en,
+                id: device_id(&dev),
             })
         }
+    }
+
+    /// Windows plays on another device by now (headphones plugged in, a new default). A
+    /// stream stays on the device it was opened on.
+    pub fn moved(&self) -> bool {
+        let now = default_output_id(&self.devices);
+        now.is_some() && self.id.is_some() && now != self.id
     }
 
     /// Frames queued in the device buffer and not yet played.

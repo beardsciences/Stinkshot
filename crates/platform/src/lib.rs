@@ -76,6 +76,8 @@ pub mod files;
 pub mod hang;
 #[cfg_attr(not(windows), path = "unsupported/hdr.rs")]
 pub mod hdr;
+#[cfg(windows)]
+mod hook_thread;
 #[cfg_attr(not(windows), path = "unsupported/input.rs")]
 pub mod input;
 #[cfg_attr(not(windows), path = "unsupported/monitors.rs")]

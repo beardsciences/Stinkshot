@@ -181,205 +181,6 @@ fn doc_json_round_trip_all_kinds() {
     assert_eq!(back, d);
 }
 
-// ----- hit testing ---------------------------------------------------------------------
-
-#[test]
-fn hit_line_is_stroke_aware() {
-    let mut d = Doc::new(200, 200);
-    let id = d.add(
-        ShapeKind::Line {
-            from: pt(10.0, 10.0),
-            to: pt(110.0, 10.0),
-        },
-        style(RED, 6.0),
-    );
-    assert_eq!(d.hit_test(pt(60.0, 10.0), 0.0), Some(id));
-    assert_eq!(d.hit_test(pt(60.0, 12.5), 0.0), Some(id));
-    assert_eq!(d.hit_test(pt(60.0, 16.0), 0.0), None);
-    assert_eq!(d.hit_test(pt(60.0, 16.0), 4.0), Some(id));
-    assert_eq!(d.hit_test(pt(140.0, 10.0), 4.0), None);
-}
-
-#[test]
-fn hit_rect_outline_vs_filled() {
-    let mut d = Doc::new(200, 200);
-    let r = RectF::new(20.0, 20.0, 100.0, 60.0);
-    let outline = d.add(
-        ShapeKind::Rect {
-            rect: r,
-            corner_radius: 0.0,
-        },
-        style(RED, 4.0),
-    );
-    assert_eq!(d.hit_test(pt(70.0, 20.0), 0.0), Some(outline));
-    assert_eq!(
-        d.hit_test(pt(70.0, 50.0), 0.0),
-        None,
-        "inside an unfilled rect is not a hit"
-    );
-    d.remove(outline);
-    let filled = d.add(
-        ShapeKind::Rect {
-            rect: r,
-            corner_radius: 0.0,
-        },
-        Style {
-            fill: Some([0, 0, 255, 255]),
-            ..style(RED, 4.0)
-        },
-    );
-    assert_eq!(d.hit_test(pt(70.0, 50.0), 0.0), Some(filled));
-    assert_eq!(d.hit_test(pt(70.0, 100.0), 0.0), None);
-}
-
-#[test]
-fn hit_ellipse_outline_and_fill() {
-    let mut d = Doc::new(200, 200);
-    let r = RectF::new(20.0, 20.0, 100.0, 60.0);
-    let id = d.add(ShapeKind::Ellipse { rect: r }, style(RED, 4.0));
-    assert_eq!(d.hit_test(pt(20.0, 50.0), 0.0), Some(id)); // left extreme
-    assert_eq!(d.hit_test(pt(70.0, 20.0), 0.0), Some(id)); // top extreme
-    assert_eq!(d.hit_test(pt(70.0, 50.0), 0.0), None); // center
-    // Bounding-box corner is outside the ellipse.
-    assert_eq!(d.hit_test(pt(22.0, 22.0), 0.0), None);
-    d.get_mut(id).unwrap().style.fill = Some([1, 1, 1, 255]);
-    assert_eq!(d.hit_test(pt(70.0, 50.0), 0.0), Some(id));
-    assert_eq!(d.hit_test(pt(22.0, 22.0), 0.0), None);
-}
-
-#[test]
-fn hit_pen_and_highlighter() {
-    let mut d = Doc::new(200, 200);
-    let pen = d.add(
-        ShapeKind::Pen {
-            points: vec![pt(10.0, 10.0), pt(50.0, 40.0), pt(90.0, 10.0)],
-        },
-        style(RED, 4.0),
-    );
-    assert_eq!(d.hit_test(pt(30.0, 25.0), 0.0), Some(pen));
-    assert_eq!(d.hit_test(pt(50.0, 10.0), 0.0), None);
-    let hl = d.add(
-        ShapeKind::Highlighter {
-            points: vec![pt(10.0, 100.0), pt(100.0, 100.0)],
-        },
-        style(RED, 20.0),
-    );
-    assert_eq!(d.hit_test(pt(50.0, 108.0), 0.0), Some(hl));
-    assert_eq!(d.hit_test(pt(50.0, 115.0), 0.0), None);
-}
-
-#[test]
-fn hit_arrow_head_counts() {
-    let mut d = Doc::new(200, 200);
-    let id = d.add(
-        ShapeKind::Arrow {
-            from: pt(10.0, 100.0),
-            to: pt(150.0, 100.0),
-            ctrl: None,
-            double: false,
-            head: ArrowHead::Notched,
-        },
-        style(RED, 4.0),
-    );
-    assert_eq!(d.hit_test(pt(80.0, 100.0), 0.0), Some(id));
-    // Beside the head, further out than the shaft would reach.
-    assert_eq!(d.hit_test(pt(140.0, 106.0), 0.0), Some(id));
-    assert_eq!(d.hit_test(pt(140.0, 130.0), 0.0), None);
-}
-
-#[test]
-fn hit_topmost_wins_and_misses_return_none() {
-    let mut d = Doc::new(200, 200);
-    let r = RectF::new(10.0, 10.0, 100.0, 100.0);
-    let _below = d.add(ShapeKind::Redact { rect: r }, style(RED, 1.0));
-    let above = d.add(
-        ShapeKind::Blur {
-            rect: RectF::new(50.0, 50.0, 100.0, 100.0),
-            radius: 8.0,
-        },
-        style(RED, 1.0),
-    );
-    assert_eq!(d.hit_test(pt(70.0, 70.0), 0.0), Some(above));
-    assert_eq!(d.hit_test(pt(20.0, 20.0), 0.0), Some(1));
-    assert_eq!(d.hit_test(pt(190.0, 190.0), 0.0), None);
-}
-
-#[test]
-fn hit_step_text_magnifier_callout_spotlight() {
-    let mut d = Doc::new(400, 300);
-    let step = d.add(
-        ShapeKind::Step {
-            center: pt(30.0, 30.0),
-            n: 1,
-            radius: 12.0,
-        },
-        Style::default(),
-    );
-    assert_eq!(d.hit_test(pt(38.0, 30.0), 0.0), Some(step));
-    assert_eq!(d.hit_test(pt(46.0, 30.0), 0.0), None);
-    assert_eq!(d.hit_test(pt(46.0, 30.0), 6.0), Some(step));
-
-    let text = d.add(
-        ShapeKind::Text {
-            pos: pt(100.0, 100.0),
-            text: "Hello".into(),
-            size: 20.0,
-            background: None,
-            bold: false,
-            width: None,
-            cover: false,
-        },
-        Style::default(),
-    );
-    assert_eq!(d.hit_test(pt(110.0, 110.0), 0.0), Some(text));
-    assert_eq!(d.hit_test(pt(110.0, 200.0), 0.0), None);
-
-    let mag = d.add(
-        ShapeKind::Magnifier {
-            source: RectF::new(0.0, 0.0, 20.0, 20.0),
-            dest: RectF::new(200.0, 200.0, 80.0, 80.0),
-            circular: false,
-        },
-        Style::default(),
-    );
-    assert_eq!(d.hit_test(pt(240.0, 240.0), 0.0), Some(mag));
-    assert_eq!(d.hit_test(pt(10.0, 10.0), 0.0), None);
-
-    let callout = d.add(
-        ShapeKind::Callout {
-            rect: RectF::new(250.0, 20.0, 100.0, 40.0),
-            tail: pt(230.0, 120.0),
-            text: "hi".into(),
-            size: 14.0,
-        },
-        Style::default(),
-    );
-    assert_eq!(d.hit_test(pt(300.0, 40.0), 0.0), Some(callout));
-    assert_eq!(
-        d.hit_test(pt(240.0, 90.0), 0.0),
-        Some(callout),
-        "tail region"
-    );
-
-    // A spotlight only hits at its border, never in its clear interior.
-    let mut d2 = Doc::new(200, 200);
-    let inner = d2.add(
-        ShapeKind::Redact {
-            rect: RectF::new(60.0, 60.0, 30.0, 30.0),
-        },
-        Style::default(),
-    );
-    let spot = d2.add(
-        ShapeKind::Spotlight {
-            rect: RectF::new(40.0, 40.0, 100.0, 100.0),
-            dim: 0.5,
-        },
-        Style::default(),
-    );
-    assert_eq!(d2.hit_test(pt(70.0, 70.0), 0.0), Some(inner));
-    assert_eq!(d2.hit_test(pt(41.0, 90.0), 0.0), Some(spot));
-}
-
 // ----- bounds / translate ----------------------------------------------------------------
 
 #[test]
@@ -679,7 +480,7 @@ fn curved_arrow_head_follows_the_end_tangent() {
 }
 
 #[test]
-fn curved_arrow_hits_and_bounds_follow_the_curve() {
+fn curved_arrow_bounds_follow_the_curve() {
     let mut d = Doc::new(300, 300);
     let id = d.add(
         ShapeKind::Arrow {
@@ -691,9 +492,7 @@ fn curved_arrow_hits_and_bounds_follow_the_curve() {
         },
         style(RED, 4.0),
     );
-    // The curve passes through (120, 120); the chord at y = 20 is empty.
-    assert_eq!(d.hit_test(pt(120.0, 120.0), 2.0), Some(id));
-    assert_eq!(d.hit_test(pt(120.0, 20.0), 2.0), None);
+    // The curve passes through (120, 120).
     let b = shape_bounds(d.get(id).unwrap(), &test_fonts());
     assert!(b.y + b.h >= 120.0 && b.y + b.h < 130.0, "{b:?}");
 }
@@ -855,7 +654,6 @@ fn fixed_width_text_wraps_in_layout_bounds_and_render() {
     let b = shape_bounds(&s(boxed.clone()), &f);
     assert_eq!((b.x, b.y, b.w), (10.0, 12.0, 120.0));
     assert!((b.h - lines.len() as f32 * 20.0 * crate::fonts::LINE_HEIGHT).abs() < 0.01);
-    assert!(shape_hit(&s(boxed.clone()), pt(125.0, b.y + 5.0), 2.0));
     // The renderer draws exactly the wrapped lines: same pixels as the text pre-broken.
     let pre = boxed_text(&joined.join("\n"), None, false);
     let mut d1 = Doc::new(200, 200);
@@ -961,7 +759,7 @@ fn region_render_matches_full_render() {
         style([0, 0, 0, 255], 4.0),
     );
     let full = render(&base, &d, &f);
-    let work = bake_destructive(&base, &d);
+    let work = render_ground(&base, &d, &f);
     for r in [
         PxRect::new(0, 0, 320, 240),
         PxRect::new(110, 90, 60, 50),
@@ -1028,23 +826,6 @@ fn shape_patch_matches_the_full_render() {
         style: style(RED, 4.0),
     };
     assert!(render_shape_patch(&blur, &f).is_none());
-}
-
-#[test]
-fn translate_keeps_hit_test_consistent() {
-    let mut d = Doc::new(200, 200);
-    let id = d.add(
-        ShapeKind::Ellipse {
-            rect: RectF::new(10.0, 10.0, 40.0, 40.0),
-        },
-        Style {
-            fill: Some(RED),
-            ..style(RED, 2.0)
-        },
-    );
-    translate_shape(&mut d.get_mut(id).unwrap().kind, 100.0, 100.0);
-    assert_eq!(d.hit_test(pt(30.0, 30.0), 0.0), None);
-    assert_eq!(d.hit_test(pt(130.0, 130.0), 0.0), Some(id));
 }
 
 // ----- rendering ---------------------------------------------------------------------------
@@ -1422,13 +1203,13 @@ fn render_highlight_box_fills_exactly_its_rect_like_a_stroke() {
     assert_eq!(out.pixel(50, 45), WHITE);
     assert_eq!(out.pixel(50, 15), WHITE);
     // The region render (editor) and the full render agree.
-    let work = bake_destructive(&base, &d);
+    let work = render_ground(&base, &d, &f);
     let region = render_region(&work, &d, &f, PxRect::new(0, 0, 100, 60));
     assert_eq!(region.data, out.data);
 }
 
 #[test]
-fn highlight_box_hits_bounds_and_moves() {
+fn highlight_box_bounds_and_move() {
     let f = test_fonts();
     let mut d = Doc::new(200, 200);
     let id = d.add(
@@ -1437,8 +1218,6 @@ fn highlight_box_hits_bounds_and_moves() {
         },
         style(RED, 16.0),
     );
-    assert_eq!(d.hit_test(pt(70.0, 40.0), 0.0), Some(id));
-    assert_eq!(d.hit_test(pt(70.0, 55.0), 0.0), None);
     assert_eq!(
         shape_bounds(d.get(id).unwrap(), &f),
         RectF::new(20.0, 30.0, 100.0, 20.0)
@@ -2117,72 +1896,6 @@ fn shadow_adds_pixels_below_the_stroke() {
     assert!(is_reddish(b.pixel(50, 30)));
 }
 
-// ----- render_subset -------------------------------------------------------------------------
-
-#[test]
-fn subset_renders_only_requested_shapes_on_transparent_canvas() {
-    let f = test_fonts();
-    let base = white(100, 60);
-    let mut d = Doc::new(100, 60);
-    let a = d.add(
-        ShapeKind::Line {
-            from: pt(10.0, 15.0),
-            to: pt(90.0, 15.0),
-        },
-        style(RED, 6.0),
-    );
-    let b = d.add(
-        ShapeKind::Line {
-            from: pt(10.0, 45.0),
-            to: pt(90.0, 45.0),
-        },
-        style([0, 0, 255, 255], 6.0),
-    );
-    let out = render_subset(&base, &d, &[b], &f);
-    assert_eq!(out.pixel(50, 15)[3], 0, "other shape not drawn");
-    assert_eq!(out.pixel(50, 5)[3], 0, "canvas transparent");
-    let p = out.pixel(50, 45);
-    assert!(p[2] > 200 && p[3] == 255, "{p:?}");
-    // Unknown ids are ignored; empty list is fully transparent.
-    let none = render_subset(&base, &d, &[999], &f);
-    assert!(none.data.iter().all(|&v| v == 0));
-    let both = render_subset(&base, &d, &[a, b], &f);
-    assert!(both.pixel(50, 15)[3] == 255 && both.pixel(50, 45)[3] == 255);
-}
-
-#[test]
-fn subset_destructive_shapes_show_effect_from_base() {
-    let f = test_fonts();
-    let mut base = white(80, 60);
-    for y in 0..60u32 {
-        for x in 0..80u32 {
-            if x % 2 == 0 {
-                base.set_pixel(x, y, [0, 0, 0, 255]);
-            }
-        }
-    }
-    let mut d = Doc::new(80, 60);
-    let red = d.add(
-        ShapeKind::Redact {
-            rect: RectF::new(10.0, 10.0, 20.0, 20.0),
-        },
-        style([5, 6, 7, 255], 1.0),
-    );
-    let blur = d.add(
-        ShapeKind::Blur {
-            rect: RectF::new(40.0, 10.0, 30.0, 30.0),
-            radius: 8.0,
-        },
-        style(RED, 1.0),
-    );
-    let out = render_subset(&base, &d, &[red, blur], &f);
-    assert_eq!(out.pixel(15, 15), [5, 6, 7, 255]);
-    let p = out.pixel(55, 25);
-    assert_eq!(p[3], 255);
-    assert!(p[0] > 60 && p[0] < 200, "blurred mid-gray: {p:?}");
-    assert_eq!(out.pixel(5, 5)[3], 0);
-}
-
 // ----- sidecars -------------------------------------------------------------------------------
 
 #[test]
@@ -2270,6 +1983,64 @@ fn a_sidecar_older_than_its_file_is_ignored() {
     drop(f);
     assert!(!has_editable(&flat));
     assert!(load_editable(&flat).unwrap().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_renamed_file_takes_its_sidecar_along() {
+    let dir = tmpdir("sidecar-move");
+    let base = white(10, 10);
+    let doc = |shapes: usize| {
+        let mut doc = Doc::new(10, 10);
+        for _ in 0..shapes {
+            doc.add(
+                ShapeKind::Rect {
+                    rect: RectF::new(1.0, 1.0, 5.0, 5.0),
+                    corner_radius: 0.0,
+                },
+                Style::default(),
+            );
+        }
+        doc
+    };
+    let shapes = |p: &Path| load_editable(p).unwrap().map(|(_, d)| d.shapes.len());
+    let (a, b, c) = (dir.join("a.png"), dir.join("b.png"), dir.join("c.png"));
+    save_editable(&a, &base, &doc(1)).unwrap();
+    move_editable(&a, &b).unwrap();
+    assert_eq!((shapes(&a), shapes(&b)), (None, Some(1)));
+    // One that is there under the new name already is kept.
+    save_editable(&c, &base, &doc(2)).unwrap();
+    move_editable(&b, &c).unwrap();
+    assert_eq!((shapes(&b), shapes(&c)), (Some(1), Some(2)));
+    // Nothing to move is no error.
+    move_editable(&a, &dir.join("d.png")).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The base written for a save that then failed must not stay next to the old annotations.
+#[test]
+fn a_failed_save_leaves_no_sidecar() {
+    let dir = tmpdir("failed-save");
+    let flat = dir.join("shot.png");
+    let base = Rgba::filled(20, 10, [255, 255, 255, 255]);
+    base.save(&flat, crate::image::ImageFormat::Png, 90)
+        .unwrap();
+    let mut doc = Doc::new(20, 10);
+    doc.add(
+        ShapeKind::Line {
+            from: PtF::new(1.0, 1.0),
+            to: PtF::new(9.0, 9.0),
+        },
+        Style::default(),
+    );
+    save_editable(&flat, &base, &doc).unwrap();
+    assert!(has_editable(&flat));
+    // The annotations cannot be written: a folder is in their place.
+    let (json, stored_base) = sidecar_paths(&flat).unwrap();
+    std::fs::remove_file(&json).unwrap();
+    std::fs::create_dir(&json).unwrap();
+    assert!(save_editable(&flat, &base, &doc).is_err());
+    assert!(!stored_base.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2744,8 +2515,6 @@ fn cursor_shape_is_drawn_1_to_1_and_ignores_style() {
     let fonts = test_fonts();
     let s = d.get(id).unwrap();
     assert_eq!(shape_bounds(s, &fonts), RectF::new(10.0, 20.0, 4.0, 6.0));
-    assert_eq!(d.hit_test(pt(11.0, 21.0), 0.0), Some(id));
-    assert_eq!(d.hit_test(pt(30.0, 30.0), 0.0), None);
 }
 
 #[test]
@@ -2793,7 +2562,7 @@ fn cursor_composites_over_the_base() {
     // Only the pointer's top half changed.
     assert_eq!(count_changed(&base, &out, base.bounds()), 12);
     // The editor's partial render agrees with the full one.
-    let work = bake_destructive(&base, &d);
+    let work = render_ground(&base, &d, &fonts);
     let part = render_region(&work, &d, &fonts, PxRect::new(4, 4, 6, 6));
     assert_eq!(part.pixel(1, 1), out.pixel(5, 5));
     assert_eq!(part.pixel(2, 1), out.pixel(6, 5));
@@ -2913,7 +2682,7 @@ fn blur_and_pixelate_cover_shapes_drawn_under_them() {
             assert!(full.data[i] > 60, "line shows through at x={x}");
         }
         // A partial render inside the covered area matches the full one.
-        let work = bake_destructive(&base, &d);
+        let work = render_ground(&base, &d, &f);
         let r = PxRect::new(60, 40, 30, 20);
         assert_eq!(render_region(&work, &d, &f, r).data, full.crop(r).data);
     }
@@ -3092,4 +2861,202 @@ fn text_under_a_blur_is_flattened_and_a_later_blur_stays_editable() {
     );
     assert_eq!(render(&b2, &d2, &f).data, shown.data);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ----- pasted pictures ----------------------------------------------------------------------
+
+fn picture_shape(img: Rgba, rect: RectF) -> ShapeKind {
+    ShapeKind::Image {
+        rect,
+        image: CursorImage::new(img),
+    }
+}
+
+/// The editor's partial renders give the pixels of the full render, but for a few on curved
+/// edges, whose anti-aliasing depends a little on where the canvas starts.
+fn assert_regions_match(base: &Rgba, d: &Doc, f: &Fonts) -> Rgba {
+    let full = render(base, d, f);
+    let ground = render_ground(base, d, f);
+    for r in [
+        PxRect::new(0, 0, 60, 60),
+        PxRect::new(33, 21, 40, 50),
+        PxRect::new(100, 40, 80, 70),
+        full.bounds(),
+    ] {
+        let part = render_region(&ground, d, f, r);
+        let want = full.crop(r);
+        let diffs = part
+            .data
+            .iter()
+            .zip(&want.data)
+            .map(|(a, b)| a.abs_diff(*b));
+        let (mut off, mut worst) = (0, 0);
+        for d in diffs.filter(|d| *d > 2) {
+            off += 1;
+            worst = worst.max(d);
+        }
+        assert!(off <= 24 && worst <= 24, "{r:?}: {off} values, by {worst}");
+    }
+    full
+}
+
+#[test]
+fn magnifier_and_spotlight_see_pasted_pictures() {
+    let f = test_fonts();
+    // A canvas: blank, with a red picture on it.
+    let base = white(200, 120);
+    let mut d = Doc::new(200, 120);
+    d.add(
+        picture_shape(
+            Rgba::filled(40, 40, RED),
+            RectF::new(10.0, 10.0, 40.0, 40.0),
+        ),
+        style(RED, 0.0),
+    );
+    d.add(
+        ShapeKind::Magnifier {
+            source: RectF::new(20.0, 20.0, 20.0, 20.0),
+            dest: RectF::new(120.0, 20.0, 60.0, 60.0),
+            circular: false,
+        },
+        style(RED, 4.0),
+    );
+    let out = assert_regions_match(&base, &d, &f);
+    assert_eq!(out.pixel(150, 50), RED, "the lens shows the picture");
+
+    // The spotlight dims the picture like the rest of the image.
+    d.add(
+        ShapeKind::Spotlight {
+            rect: RectF::new(100.0, 90.0, 40.0, 20.0),
+            dim: 0.5,
+        },
+        style(RED, 4.0),
+    );
+    let out = assert_regions_match(&base, &d, &f);
+    let p = out.pixel(12, 12);
+    assert!((120..=135).contains(&p[0]), "dimmed picture: {p:?}");
+
+    // A redaction over the picture stays hidden in the lens too.
+    d.add(
+        ShapeKind::Redact {
+            rect: RectF::new(15.0, 15.0, 30.0, 30.0),
+        },
+        style([0, 0, 0, 255], 1.0),
+    );
+    let out = assert_regions_match(&base, &d, &f);
+    assert_eq!(out.pixel(150, 50), [0, 0, 0, 255]);
+}
+
+#[test]
+fn a_picture_over_an_annotation_keeps_its_place_in_the_order() {
+    let f = test_fonts();
+    let base = white(200, 120);
+    let mut d = Doc::new(200, 120);
+    d.add(
+        ShapeKind::Line {
+            from: pt(10.0, 30.0),
+            to: pt(90.0, 30.0),
+        },
+        style([0, 0, 255, 255], 6.0),
+    );
+    d.add(
+        picture_shape(
+            Rgba::filled(40, 40, RED),
+            RectF::new(20.0, 10.0, 40.0, 40.0),
+        ),
+        style(RED, 0.0),
+    );
+    d.add(
+        ShapeKind::Spotlight {
+            rect: RectF::new(0.0, 0.0, 200.0, 120.0),
+            dim: 0.5,
+        },
+        style(RED, 4.0),
+    );
+    let out = assert_regions_match(&base, &d, &f);
+    assert_eq!(out.pixel(40, 30), RED, "the picture covers the line");
+    assert!(out.pixel(80, 30)[2] > 200, "the line shows beside it");
+}
+
+#[test]
+fn a_new_magnifier_keeps_the_proportions_of_its_source() {
+    let at = pt(300.0, 300.0);
+    for (w, h) in [(120.0, 30.0), (30.0, 90.0), (500.0, 100.0), (900.0, 700.0)] {
+        let (r, round) = magnifier_inset(RectF::new(5.0, 5.0, w, h), at);
+        assert!(!round || w / h < 1.3, "{w}x{h}");
+        if !round {
+            assert!((r.w / r.h - w / h).abs() < 0.01, "{w}x{h} -> {r:?}");
+        }
+        assert!(r.w >= w * 1.2 && r.h >= h * 1.2, "{w}x{h} -> {r:?}");
+        assert_eq!((r.center().x, r.center().y), (at.x, at.y));
+    }
+    // A small, roughly square source gets a round lens of a useful size.
+    let (r, round) = magnifier_inset(RectF::new(0.0, 0.0, 10.0, 11.0), at);
+    assert!(round && r.w == r.h && r.w >= 48.0, "{r:?}");
+}
+
+#[test]
+fn a_magnifier_never_stretches_what_it_shows() {
+    let f = test_fonts();
+    let mut base = white(300, 200);
+    for y in 40..60 {
+        for x in 60..80 {
+            base.set_pixel(x, y, RED);
+        }
+    }
+    // A wide source in a round lens, as editors before 0.2 made them, and in a tall box.
+    for (circular, dest) in [
+        (true, RectF::new(160.0, 60.0, 120.0, 120.0)),
+        (false, RectF::new(190.0, 40.0, 60.0, 150.0)),
+    ] {
+        let mut d = Doc::new(300, 200);
+        d.add(
+            ShapeKind::Magnifier {
+                source: RectF::new(40.0, 35.0, 60.0, 30.0),
+                dest,
+                circular,
+            },
+            style(RED, 1.0),
+        );
+        let out = render(&base, &d, &f);
+        let area = dest.expand(-4.0).to_px();
+        let row = (area.x..area.right())
+            .filter(|x| is_reddish(out.pixel(*x as u32, dest.center().y as u32)))
+            .count();
+        let col = (area.y..area.bottom())
+            .filter(|y| is_reddish(out.pixel(dest.center().x as u32, *y as u32)))
+            .count();
+        assert!(
+            row.abs_diff(col) <= 2 || row >= area.w as usize - 1,
+            "{row} x {col} (circular: {circular})"
+        );
+        assert!(row > 20, "zoomed: {row}");
+    }
+}
+
+#[test]
+fn shrunken_pictures_are_averaged_not_sampled() {
+    let f = test_fonts();
+    // One-pixel black and white stripes at a quarter of their size.
+    let mut img = Rgba::filled(402, 200, WHITE);
+    for y in 0..200 {
+        for x in (0..402).step_by(2) {
+            img.set_pixel(x, y, [0, 0, 0, 255]);
+        }
+    }
+    let base = Rgba::filled(200, 120, [0, 200, 0, 255]);
+    let mut d = Doc::new(200, 120);
+    d.add(
+        picture_shape(img, RectF::new(20.0, 30.0, 100.5, 50.0)),
+        style(RED, 0.0),
+    );
+    let out = assert_regions_match(&base, &d, &f);
+    for x in [22, 57, 90, 117] {
+        let p = out.pixel(x, 50);
+        assert!((110..=145).contains(&p[0]), "x={x}: {p:?}");
+    }
+    // Nothing is painted outside the picture's own rectangle.
+    assert_eq!(out.pixel(122, 50), [0, 200, 0, 255]);
+    assert_eq!(out.pixel(19, 50), [0, 200, 0, 255]);
+    assert_eq!(out.pixel(60, 81), [0, 200, 0, 255]);
 }

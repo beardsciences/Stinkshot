@@ -21,6 +21,10 @@ impl AudioOut {
         Err(stinkshot_platform::unsupported("audio playback"))
     }
 
+    pub fn moved(&self) -> bool {
+        match self._never {}
+    }
+
     pub fn queued(&self) -> Result<u32> {
         match self._never {}
     }

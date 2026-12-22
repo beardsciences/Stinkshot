@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# `testing::Clip`, for the app's tests.
+testing = []
+
 [dependencies]
 stinkshot-core.workspace = true
 stinkshot-platform.workspace = true

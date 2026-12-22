@@ -63,6 +63,7 @@ mod undo;
 mod view;
 mod window_host;
 
+pub use undo::UndoStack;
 pub use window_host::EditorWindow;
 
 /// Title for a new Editor Window: the file name (history items) or "Stinkshot Editor",
@@ -92,12 +93,11 @@ use self::selection::{Handle8, Mapping, Ratio};
 use self::shapes::{ShapeHandle, ShapeOptions, Tool, ToolParams};
 use self::textedit::Caret;
 use self::ui::{ChipState, GripEvent, Popup, UiAction};
-use self::undo::UndoStack;
 use self::view::View;
 use crate::l10n::tr;
 use crate::state::{
-    CaptureOutput, Command, FinishAction, OverlayMode, OverlayRequest, RegionPurpose, Shared,
-    SourceInfo, Surface, SurfaceStatus,
+    CaptureOutput, Changed, Command, FinishAction, OverlayMode, OverlayRequest, RegionPurpose,
+    Shared, SourceInfo, Surface, SurfaceStatus,
 };
 use crate::theme;
 
@@ -192,6 +192,9 @@ enum Drag {
         a: PtF,
         cur: PtF,
         points: Vec<PtF>,
+        /// The press was on the picture; one outside draws from the edge, and only once it
+        /// is dragged.
+        inside: bool,
     },
     /// Moving the selected shapes; `start` is the press in image px, `applied` the offset
     /// already applied to the doc.
@@ -235,6 +238,21 @@ enum Drag {
     },
     /// Selecting OCR words with the Select Text tool (`select_text.rs`).
     SelectWords,
+}
+
+/// Unsaved work taken out of an editor (`Overlay::keep_unsaved`).
+pub struct Unsaved {
+    pub base: Arc<Rgba>,
+    pub doc: Doc,
+    pub fonts: Arc<Fonts>,
+    pub mode: &'static str,
+    pub source: SourceInfo,
+}
+
+impl Unsaved {
+    pub fn flatten(&self) -> Option<Rgba> {
+        render::flatten(&self.base, &self.doc, &self.fonts)
+    }
 }
 
 struct Finishing {
@@ -396,6 +414,8 @@ pub struct Overlay {
     /// shown once the wheel was used on the current element chain.
     snap_label: Option<String>,
     snap_wheel_used: bool,
+    /// Wheel movement (points) that does not make a whole level yet (`hover::wheel_steps`).
+    snap_wheel: f32,
 
     // Annotation state.
     base: Option<Arc<Rgba>>,
@@ -470,7 +490,6 @@ pub struct Overlay {
     pending_region_to: Option<RegionPurpose>,
     /// Where the hint bar was drawn last frame (points), for fading it when things come near.
     hint_rect: Option<Rect>,
-    /// The action bar's More button, for anchoring its menu.
     /// Last pointer position, canvas px and screen px.
     last_pointer: Option<(f32, f32)>,
     last_screen: Option<(f32, f32)>,
@@ -494,8 +513,9 @@ pub struct Overlay {
 
     finishing: Option<Finishing>,
     closed: bool,
-    /// First Esc with unsaved annotations: a second Esc within `DISCARD_WINDOW` cancels.
-    discard_armed: Option<Instant>,
+    /// Something was pressed that drops unsaved annotations: the same press again within
+    /// `DISCARD_WINDOW` goes ahead.
+    discard_armed: Option<Armed>,
     /// Editor Window: the Cancel button was clicked with unsaved annotations; the window
     /// shows its Discard Changes prompt.
     pub(crate) ask_discard: bool,
@@ -516,6 +536,8 @@ pub struct Overlay {
     /// Beautify panel (see `beautify_panel.rs`) and its settings (saved on close / finish).
     beautify_open: bool,
     beautify: stinkshot_core::beautify::Beautify,
+    /// The frame was turned on by opening the panel and nothing in it was changed since.
+    beautify_auto_on: bool,
     beautify_preview: Option<beautify_panel::Preview>,
     /// The Measure tool's ruler ends (image px), shown while the tool is active.
     ruler: Option<(PtF, PtF)>,
@@ -533,25 +555,33 @@ pub struct Overlay {
     /// Hosted in an Editor Window (`window_host.rs`) instead of the fullscreen overlay: no
     /// frozen screen, the window's client area is the canvas and its only "monitor".
     windowed: bool,
+    /// Shown in a real window: the tests and the demo clips feed made-up input instead.
+    on_screen: bool,
+    /// Frames in a row Windows said the button is up during a drag (`release_lost`).
+    up_frames: u8,
     /// Editor Window: the capture's virtual-desktop rect (a fresh region capture), reported
     /// instead of where the window shows the picture.
     fixed_rect: Option<PxRect>,
-    /// Editor Window: annotations came from the overlay (not saved anywhere yet), so closing
-    /// asks even before the first edit here.
-    carried_edits: bool,
+    /// Editor Window: this capture is not in History yet, so closing asks even before the
+    /// first edit.
+    unsaved_capture: bool,
+    /// The annotations and crop `keep_unsaved` handed out last.
+    kept: Option<(Doc, PxRect)>,
     /// Editor Window: the document and crop as opened or last saved back to its history item
     /// (the window stays open after Save); no prompt on close while both are unchanged.
     pub(crate) clean: Option<(Doc, PxRect)>,
+    /// `clean` before the last save, for when that save fails.
+    clean_before: Option<(Doc, PxRect)>,
     /// Settings > Capture > After Selecting a Region.
     after_region: stinkshot_core::config::AfterRegion,
     /// Pictures added while a save was in progress; placed once it is done.
     pending_pictures: Vec<Rgba>,
-    /// The selection, document and undo generation left by the last arrow-key nudge: a
-    /// nudge that starts from exactly that state joins its undo entry.
-    nudge_run: Option<(Vec<ShapeId>, Doc, u64)>,
-    /// `content_image` cache: the base it was made from, the picture shapes drawn on it,
-    /// and the result.
-    content: Option<(Arc<Rgba>, Vec<Shape>, Arc<Rgba>)>,
+    /// What the last arrow-key nudge or `[` / `]` step left: the next one of the same kind
+    /// that starts from exactly that state joins its undo entry.
+    key_run: Option<KeyRun>,
+    /// `content_image` and `readable_image` as last made.
+    content: Option<Drawn>,
+    readable: Option<Drawn>,
     /// Textures of the pointer and pasted pictures painted live; freed with the editor.
     image_tex: paint::ImageTextures,
 }
@@ -667,6 +697,29 @@ fn snap_label_text(control: &str, name: &str, level: usize, count: usize) -> Str
 /// How long the "press Esc again to discard" prompt waits for the second Esc.
 const DISCARD_WINDOW: Duration = Duration::from_secs(3);
 
+/// What the second press does with unsaved annotations (`Overlay::discard_confirmed`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Discard {
+    /// Esc or Cancel: drop the capture.
+    Cancel,
+    /// Record or scroll capture the region, which leaves the annotations out.
+    Region(RegionPurpose),
+}
+
+struct Armed {
+    what: Discard,
+    at: Instant,
+    /// `UndoStack::generation` at the press: an edit since then calls it off.
+    generation: u64,
+}
+
+/// `key` went down in this frame, not counting the repeats of a held key.
+fn pressed_once(i: &egui::InputState, key: Key) -> bool {
+    i.events
+        .iter()
+        .any(|e| matches!(e, Event::Key { key: k, pressed: true, repeat: false, .. } if *k == key))
+}
+
 /// Whether this Esc should only arm the discard prompt instead of closing the editor.
 fn esc_needs_confirm(edited: bool, armed_at: Option<Instant>, now: Instant) -> bool {
     edited && armed_at.is_none_or(|t| now.saturating_duration_since(t) >= DISCARD_WINDOW)
@@ -716,6 +769,48 @@ fn push_recent(recent: &mut Vec<[u8; 4]>, c: [u8; 4]) {
 /// A pasted picture (part of what the image shows, unlike the other annotations).
 fn is_picture(s: &Shape) -> bool {
     matches!(s.kind, ShapeKind::Image { .. })
+}
+
+/// Changes which words the picture shows: a pasted picture, or an annotation that hides what
+/// is under it. Text and codes are read with these drawn in, so nothing hidden comes back.
+fn changes_words(s: &Shape) -> bool {
+    match &s.kind {
+        ShapeKind::Blur { .. }
+        | ShapeKind::Pixelate { .. }
+        | ShapeKind::Redact { .. }
+        | ShapeKind::Callout { .. } => true,
+        ShapeKind::Text { background, .. } => background.is_some(),
+        _ => is_picture(s),
+    }
+}
+
+/// The base with some of the shapes drawn on it.
+struct Drawn {
+    base: Arc<Rgba>,
+    shapes: Vec<Shape>,
+    img: Arc<Rgba>,
+}
+
+impl Drawn {
+    /// Would drawing the `kept` shapes of `doc` on `base` give this picture again?
+    fn is_current(&self, base: Option<&Arc<Rgba>>, doc: &Doc, kept: fn(&Shape) -> bool) -> bool {
+        base.is_some_and(|b| Arc::ptr_eq(b, &self.base))
+            && doc.shapes.iter().filter(|s| kept(s)).eq(&self.shapes)
+    }
+}
+
+/// Keys that repeat while held and then make one undo entry.
+#[derive(Clone, Copy, PartialEq)]
+enum RunKind {
+    Move,
+    Size,
+}
+
+struct KeyRun {
+    kind: RunKind,
+    ids: Vec<ShapeId>,
+    doc: Doc,
+    generation: u64,
 }
 
 /// Default color and width for a tool without a remembered style: redaction boxes start
@@ -840,6 +935,7 @@ impl Overlay {
             snapper: None,
             snap_label: None,
             snap_wheel_used: false,
+            snap_wheel: 0.0,
             base: None,
             doc: Doc::new(1, 1),
             undo: UndoStack::new(),
@@ -916,6 +1012,7 @@ impl Overlay {
             scan: None,
             beautify_open: false,
             beautify: cfg.beautify.clone(),
+            beautify_auto_on: false,
             beautify_preview: None,
             ruler: None,
             text_select: None,
@@ -924,13 +1021,18 @@ impl Overlay {
             tray_double_pending: false,
             opened_at: Instant::now(),
             windowed: false,
+            on_screen: false,
+            up_frames: 0,
             fixed_rect: None,
-            carried_edits: false,
+            unsaved_capture: false,
+            kept: None,
+            clean_before: None,
             clean: None,
             after_region: config.capture.after_region,
             pending_pictures: Vec::new(),
-            nudge_run: None,
+            key_run: None,
             content: None,
+            readable: None,
             image_tex: paint::ImageTextures::default(),
         };
 
@@ -1418,41 +1520,73 @@ impl Overlay {
     }
 
     /// What the picture shows before annotations: the base with the pasted pictures drawn
-    /// on it (a canvas is a blank base plus pictures). Text reading, code scanning, color
-    /// sampling and edge snapping look at this. The same `Arc` comes back until the base
-    /// or a picture changes.
+    /// on it (a canvas is a blank base plus pictures). Color sampling and edge snapping look
+    /// at this. The same `Arc` comes back until the base or a picture changes.
     fn content_image(&mut self) -> Arc<Rgba> {
-        let base = self.ensure_base();
-        if !self.has_pictures() {
-            self.content = None;
-            return base;
+        let last = self.content.take();
+        let (img, drawn) = self.draw_shapes(last, is_picture);
+        self.content = drawn;
+        img.unwrap_or_else(|| self.ensure_base())
+    }
+
+    /// The picture with only the words that show: `content_image` with blurred, pixelated,
+    /// redacted and covered areas hidden. Everything that reads text or codes looks at this.
+    fn readable_image(&mut self) -> Arc<Rgba> {
+        let last = self.readable.take();
+        let (img, drawn) = self.draw_shapes(last, changes_words);
+        self.readable = drawn;
+        // Never fall back to the pixels the annotations hide.
+        img.unwrap_or_else(|| {
+            let (w, h) = self.image_size();
+            Arc::new(Rgba::filled(w as u32, h as u32, [255; 4]))
+        })
+    }
+
+    /// `img` came from `readable_image` and nothing it shows has changed since.
+    fn still_readable(&self, img: &Arc<Rgba>) -> bool {
+        if !self.doc.shapes.iter().any(changes_words) {
+            return self.base.as_ref().is_some_and(|b| Arc::ptr_eq(b, img));
         }
-        if let Some(img) = self.content_cached() {
-            return img.clone();
+        self.readable.as_ref().is_some_and(|d| {
+            Arc::ptr_eq(&d.img, img) && d.is_current(self.base.as_ref(), &self.doc, changes_words)
+        })
+    }
+
+    /// The base with the `kept` shapes drawn on it, and what to pass as `last` next time.
+    /// None when drawing failed.
+    fn draw_shapes(
+        &mut self,
+        last: Option<Drawn>,
+        kept: fn(&Shape) -> bool,
+    ) -> (Option<Arc<Rgba>>, Option<Drawn>) {
+        let base = self.ensure_base();
+        if !self.doc.shapes.iter().any(kept) {
+            return (Some(base), None);
+        }
+        if let Some(d) = last.filter(|d| d.is_current(Some(&base), &self.doc, kept)) {
+            return (Some(d.img.clone()), Some(d));
         }
         let mut doc = self.doc.clone();
-        doc.shapes.retain(is_picture);
+        doc.shapes.retain(kept);
         doc.base_width = base.width;
         doc.base_height = base.height;
-        let img = match render::flatten(&base, &doc, &self.fonts) {
-            Some(img) => Arc::new(img),
-            None => base.clone(),
+        let Some(img) = render::flatten(&base, &doc, &self.fonts).map(Arc::new) else {
+            return (None, None);
         };
-        self.content = Some((base, doc.shapes, img.clone()));
-        img
+        let drawn = Drawn {
+            base,
+            shapes: doc.shapes,
+            img: img.clone(),
+        };
+        (Some(img), Some(drawn))
     }
 
     /// The `content_image` made last, while it still matches the base and the pictures.
     fn content_cached(&self) -> Option<&Arc<Rgba>> {
-        let (base, pictures, img) = self.content.as_ref()?;
-        let fresh = self.base.as_ref().is_some_and(|b| Arc::ptr_eq(b, base))
-            && self
-                .doc
-                .shapes
-                .iter()
-                .filter(|s| is_picture(s))
-                .eq(pictures.iter());
-        fresh.then_some(img)
+        self.content
+            .as_ref()
+            .filter(|d| d.is_current(self.base.as_ref(), &self.doc, is_picture))
+            .map(|d| &d.img)
     }
 
     /// `sample_at` with the pasted pictures counted in.
@@ -1609,8 +1743,9 @@ impl Overlay {
                 ctrl: cmd,
                 ..Keys::default()
             };
-            k.esc = i.key_pressed(Key::Escape);
-            k.enter = i.key_pressed(Key::Enter) && !cmd;
+            // Holding either must not go on to cancel, or to finish what the press started.
+            k.esc = pressed_once(i, Key::Escape);
+            k.enter = pressed_once(i, Key::Enter) && !cmd;
             k.copy_event = i.events.iter().any(|e| matches!(e, Event::Copy));
             // egui-winit turns Ctrl+V into a paste of whatever the clipboard holds (text or
             // an image) instead of a key press.
@@ -1637,8 +1772,10 @@ impl Overlay {
             k.zoom_fit = zoom_fit;
             k.zoom_actual = keys::ZOOM_ACTUAL.pressed(i);
             if cmd && !i.modifiers.alt {
-                let fwd = i.key_pressed(Key::CloseBracket) || i.key_pressed(Key::CloseCurlyBracket);
-                let back = i.key_pressed(Key::OpenBracket) || i.key_pressed(Key::OpenCurlyBracket);
+                // Page Up and Page Down too: many keyboard layouts have no bracket keys.
+                let any = |keys: [Key; 3]| keys.into_iter().any(|key| i.key_pressed(key));
+                let fwd = any([Key::CloseBracket, Key::CloseCurlyBracket, Key::PageUp]);
+                let back = any([Key::OpenBracket, Key::OpenCurlyBracket, Key::PageDown]);
                 let far = if i.modifiers.shift { 2 } else { 1 };
                 k.order = if fwd {
                     far
@@ -1689,7 +1826,7 @@ impl Overlay {
 
     // ---------------------------------------------------------------- keyboard
 
-    fn handle_keys(&mut self, ctx: &Context, shared: &mut Shared, k: &Keys, inp: &Input) {
+    fn handle_keys(&mut self, ctx: &Context, shared: &mut Shared, k: &Keys) {
         // Text editing owns the keyboard (handled in `text_keys`).
         if self.edit.is_some() {
             return;
@@ -1912,7 +2049,6 @@ impl Overlay {
                 self.accept_region_from(start, shared, true);
             }
         }
-        let _ = inp;
     }
 
     /// Edit shortcuts (undo, delete, duplicate, colors, tools, save...) wait while a
@@ -1933,20 +2069,29 @@ impl Overlay {
         if self.doc == pre {
             return;
         }
-        let continues = self
-            .nudge_run
-            .as_ref()
-            .is_some_and(|(ids, doc, generation)| {
-                *ids == self.selected && *doc == pre && *generation == self.undo.generation()
-            });
+        // A covering text now sits on other pixels.
+        self.resample_covers(&self.selected.clone());
+        self.push_run(RunKind::Move, &pre);
+    }
+
+    /// Record a change made by a key that repeats while held: the first one makes an undo
+    /// entry from `pre`, the ones right after it join that entry.
+    fn push_run(&mut self, kind: RunKind, pre: &Doc) {
+        let continues = self.key_run.as_ref().is_some_and(|r| {
+            r.kind == kind
+                && r.ids == self.selected
+                && r.doc == *pre
+                && r.generation == self.undo.generation()
+        });
         if !continues {
-            self.undo.push(&pre);
+            self.undo.push(pre);
         }
-        self.nudge_run = Some((
-            self.selected.clone(),
-            self.doc.clone(),
-            self.undo.generation(),
-        ));
+        self.key_run = Some(KeyRun {
+            kind,
+            ids: self.selected.clone(),
+            doc: self.doc.clone(),
+            generation: self.undo.generation(),
+        });
     }
 
     /// Screen px point zoom keys zoom around: the pointer if it is on screen, else the
@@ -2046,28 +2191,43 @@ impl Overlay {
         if self.remove_active_region() {
             return;
         }
-        let now = Instant::now();
-        if esc_needs_confirm(self.has_unsaved_edits(), self.discard_armed, now) {
-            self.discard_armed = Some(now);
-            return;
+        if self.discard_confirmed(Discard::Cancel) {
+            self.cancel(shared);
         }
-        self.cancel(shared);
+    }
+
+    /// Unsaved annotations are dropped only by a second press of the same thing: true when
+    /// there are none, or when this is that second press. Otherwise the hint bar asks for it.
+    fn discard_confirmed(&mut self, what: Discard) -> bool {
+        let now = Instant::now();
+        let armed = self.armed_discard().filter(|a| a.what == what);
+        if !esc_needs_confirm(self.has_unsaved_edits(), armed.map(|a| a.at), now) {
+            return true;
+        }
+        self.discard_armed = Some(Armed {
+            what,
+            at: now,
+            generation: self.undo.generation(),
+        });
+        false
+    }
+
+    /// The first press, while a second one still counts.
+    fn armed_discard(&self) -> Option<&Armed> {
+        self.discard_armed
+            .as_ref()
+            .filter(|a| a.at.elapsed() < DISCARD_WINDOW && a.generation == self.undo.generation())
     }
 
     /// The Cancel button: like Esc, unsaved annotations are not dropped on one click (a
     /// second click within the window discards; an Editor Window asks).
     pub(super) fn cancel_clicked(&mut self, shared: &mut Shared) {
-        if !self.has_unsaved_edits() {
-            self.cancel(shared);
-        } else if self.windowed {
+        // Text still being typed is an annotation too.
+        self.commit_text();
+        if self.windowed && self.has_unsaved_edits() {
             self.ask_discard = true;
-        } else {
-            let now = Instant::now();
-            if esc_needs_confirm(true, self.discard_armed, now) {
-                self.discard_armed = Some(now);
-            } else {
-                self.cancel(shared);
-            }
+        } else if self.discard_confirmed(Discard::Cancel) {
+            self.cancel(shared);
         }
     }
 
@@ -2077,27 +2237,46 @@ impl Overlay {
     }
 
     /// Annotations the user drew or changed in this session (lost on cancel).
-    fn has_unsaved_edits(&self) -> bool {
+    pub fn has_unsaved_edits(&self) -> bool {
         if !self.annotating() {
             return false;
         }
         match &self.clean {
-            Some((doc, crop)) => self.carried_edits || *doc != self.doc || *crop != self.crop,
-            None => !self.doc.shapes.is_empty() && (self.undo.can_undo() || self.carried_edits),
+            Some((doc, crop)) => self.unsaved_capture || *doc != self.doc || *crop != self.crop,
+            None => !self.doc.shapes.is_empty() && self.undo.can_undo(),
+        }
+    }
+
+    /// What differs from the history item being re-edited.
+    fn changed(&self) -> Changed {
+        let cropped = match &self.clean {
+            Some((_, crop)) => *crop != self.crop,
+            None => self.image_bounds().is_some_and(|b| b != self.crop),
+        };
+        let edited = match &self.clean {
+            Some((doc, _)) => *doc != self.doc,
+            None => self.undo.can_undo(),
+        };
+        if cropped {
+            Changed::Crop
+        } else if edited {
+            Changed::Annotations
+        } else {
+            Changed::Nothing
         }
     }
 
     /// The state an Editor Window compares against before asking to discard.
     pub(crate) fn mark_clean(&mut self) {
         self.sync_doc_size();
-        self.clean = Some((self.doc.clone(), self.crop));
-        self.carried_edits = false;
+        self.clean_before = self.clean.replace((self.doc.clone(), self.crop));
     }
 
-    /// True while the discard prompt is showing.
-    fn discard_prompt_active(&self) -> bool {
-        self.discard_armed
-            .is_some_and(|t| t.elapsed() < DISCARD_WINDOW)
+    /// The save that `mark_clean` counted on did not work: its changes are unsaved again.
+    fn save_failed(&mut self) {
+        if let Some(c) = self.clean_before.take() {
+            self.clean = Some(c);
+        }
     }
 
     fn cancel(&mut self, shared: &mut Shared) {
@@ -2196,8 +2375,8 @@ impl Overlay {
             };
         } else if moved {
             let r = selection::drag_rect(
-                (start.0 as i32, start.1 as i32),
-                (cur.0 as i32, cur.1 as i32),
+                self.edge_at(start, (0.0, 0.0)),
+                self.edge_at(cur, (0.0, 0.0)),
                 self.local_bounds(),
                 self.effective_aspect(false),
             );
@@ -2257,8 +2436,7 @@ impl Surface for Overlay {
         "StinkShot.Overlay".into()
     }
 
-    fn viewport_builder(&self, shared: &Shared) -> egui::ViewportBuilder {
-        let _ = shared;
+    fn viewport_builder(&self, _shared: &Shared) -> egui::ViewportBuilder {
         // Created hidden, at its final physical rect: winit creates the window on the primary
         // monitor and egui converts points with that monitor's scale, so dividing by it lands
         // on the physical px. It used to be created visible with physical px as points, which
@@ -2286,8 +2464,7 @@ impl Surface for Overlay {
             ))
     }
 
-    fn on_created(&mut self, hwnd: Hwnd, shared: &Shared) {
-        let _ = shared;
+    fn on_created(&mut self, hwnd: Hwnd, _shared: &Shared) {
         // Normally done already by `show` on the first frame.
         self.prepare_window(hwnd);
     }
@@ -2343,6 +2520,7 @@ impl Overlay {
             return;
         }
         self.window = Some(hwnd);
+        self.on_screen = true;
         window_util::set_tool_window(hwnd, true);
         window_util::set_topmost(hwnd, true);
         window_util::set_rect(hwnd, self.bounds);
@@ -2452,12 +2630,12 @@ mod editor_tests {
     use super::*;
     use stinkshot_platform::capture::Frozen;
 
-    fn white() -> Rgba {
+    pub(super) fn white() -> Rgba {
         Rgba::filled(400, 300, [255, 255, 255, 255])
     }
 
     /// Region (0, 0, 200, 150) of `screen` selected, so image px equal canvas px.
-    fn overlay(screen: Rgba) -> Overlay {
+    pub(super) fn overlay(screen: Rgba) -> Overlay {
         let mut config = stinkshot_core::config::Config::default();
         config.capture.snap_to_elements = false;
         let fonts = Arc::new(Fonts::load_system().unwrap());
@@ -2573,7 +2751,7 @@ mod editor_tests {
         o.doc.shapes.iter().filter(|s| is_picture(s)).count()
     }
 
-    fn redact(o: &mut Overlay, x: f32) -> ShapeId {
+    pub(super) fn redact(o: &mut Overlay, x: f32) -> ShapeId {
         let rect = RectF::new(x, 10.0, 30.0, 30.0);
         o.create_shape(ShapeKind::Redact { rect }, Style::default())
     }
@@ -2825,5 +3003,229 @@ mod editor_tests {
         // Dragged edges stay inside the picture.
         let far = PxRect::new(start_sel.x, start_sel.y, 5000, start_sel.h);
         assert_eq!(crop(far).right(), 1000);
+    }
+    #[test]
+    fn text_is_read_with_the_annotations_that_hide_it() {
+        let mut o = overlay(white());
+        assert!(Arc::ptr_eq(&o.readable_image(), &o.ensure_base()));
+        let id = redact(&mut o, 10.0);
+        let hidden = o.readable_image();
+        assert_ne!(paint::sample(&hidden, 20, 20), [255, 255, 255]);
+        assert_eq!(paint::sample(&hidden, 100, 100), [255, 255, 255]);
+        assert!(o.still_readable(&hidden));
+        // The eyedropper looks at the picture itself.
+        assert_eq!(paint::sample(&o.content_image(), 20, 20), [255, 255, 255]);
+        // An arrow hides no words, so what was read stays valid.
+        let arrow = ShapeKind::Line {
+            from: PtF::new(5.0, 100.0),
+            to: PtF::new(90.0, 100.0),
+        };
+        o.create_shape(arrow, Style::default());
+        assert!(o.still_readable(&hidden));
+        // Moving the redaction uncovers some and hides others.
+        if let Some(s) = o.doc.get_mut(id) {
+            shapes::translate(&mut s.kind, 100.0, 0.0);
+        }
+        assert!(!o.still_readable(&hidden));
+        let moved = o.readable_image();
+        assert_eq!(paint::sample(&moved, 20, 20), [255, 255, 255]);
+        assert_ne!(paint::sample(&moved, 120, 20), [255, 255, 255]);
+        // Text with a background covers what is under it, a caption without one does not.
+        let mut covered = overlay(white());
+        let (mut kind, mut style) = shapes::new_text(PtF::new(4.0, 10.0), &covered.params());
+        style.color = [255, 0, 0, 255];
+        if let ShapeKind::Text { text, .. } = &mut kind {
+            *text = "ab".into();
+        }
+        let id = covered.doc.add(kind, style);
+        assert!(!covered.doc.shapes.iter().any(changes_words));
+        covered.set_cover_on(id, true);
+        assert!(covered.doc.shapes.iter().any(changes_words));
+    }
+
+    #[test]
+    fn a_held_size_key_makes_one_undo_entry() {
+        let mut o = overlay(white());
+        let rect = RectF::new(20.0, 20.0, 60.0, 40.0);
+        let kind = ShapeKind::Rect {
+            rect,
+            corner_radius: 0.0,
+        };
+        let id = o.create_shape(kind, Style::default());
+        o.select_only(id);
+        let start = o.doc.clone();
+        for _ in 0..5 {
+            o.bump_size(1.0);
+        }
+        let grown = o.doc.get(id).map(|s| s.style.width);
+        assert_eq!(grown, Some(Style::default().width + 5.0));
+        o.do_undo();
+        assert_eq!(o.doc, start);
+        // The toolbar shows the width the keys arrived at.
+        o.do_redo();
+        o.bump_size(1.0);
+        assert_eq!(Some(o.width), o.doc.get(id).map(shapes::display_width));
+    }
+
+    #[test]
+    fn the_width_button_leaves_no_empty_undo_entry() {
+        let mut o = overlay(white());
+        let id = redact(&mut o, 10.0);
+        o.select_only(id);
+        let before = o.undo.generation();
+        // A redaction has no stroke.
+        o.set_width(9.0);
+        assert_eq!(o.undo.generation(), before);
+        let kind = ShapeKind::Step {
+            center: PtF::new(100.0, 100.0),
+            radius: 10.0,
+            n: 1,
+        };
+        let step = o.create_shape(kind, Style::default());
+        o.select_only(step);
+        o.set_width(9.0);
+        assert_eq!(o.doc.get(step).map(shapes::display_width), Some(9.0));
+        assert_ne!(o.undo.generation(), before);
+    }
+
+    #[test]
+    fn a_press_outside_never_drops_a_drawing() {
+        use pointer::Outside;
+        let mut o = overlay(white());
+        // Nothing drawn: a new region.
+        for t in [Tool::Select, Tool::Arrow, Tool::Text] {
+            o.set_tool(t);
+            assert_eq!(o.press_outside(), Outside::NewRegion, "{t:?}");
+        }
+        redact(&mut o, 10.0);
+        for t in [Tool::Select, Tool::Arrow, Tool::Rect, Tool::Pen] {
+            o.set_tool(t);
+            assert_eq!(o.press_outside(), Outside::Draw, "{t:?}");
+        }
+        for t in [Tool::Text, Tool::Step, Tool::Measure] {
+            o.set_tool(t);
+            assert_eq!(o.press_outside(), Outside::Nothing, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn a_drag_to_the_screen_edge_takes_the_last_pixel() {
+        let mut o = overlay(white());
+        // Two monitors side by side.
+        o.monitors = vec![
+            (PxRect::new(0, 0, 250, 300), 1.0),
+            (PxRect::new(250, 0, 150, 300), 1.5),
+        ];
+        // The pointer stops on the last pixel, 399, 299.
+        assert_eq!(o.edge_at((399.0, 299.0), (0.0, 0.0)), (400, 300));
+        assert_eq!(o.edge_at((249.0, 100.0), (0.0, 0.0)), (250, 100));
+        assert_eq!(o.edge_at((250.0, 100.0), (0.0, 0.0)), (250, 100));
+        assert_eq!(o.edge_at((0.0, 0.0), (0.0, 0.0)), (0, 0));
+        assert_eq!(o.edge_at((120.4, 80.6), (0.0, 0.0)), (120, 81));
+        // Holding an edge a few px beside it: it follows at that distance, and still gets
+        // to the end of the screen.
+        assert_eq!(o.edge_at((120.0, 80.0), (3.0, -4.0)), (123, 76));
+        assert_eq!(o.edge_at((399.0, 0.0), (-5.0, 5.0)), (400, 0));
+        // Zoomed in, the end of the view is not the end of the screen.
+        o.set_view(view::zoom_by(o.view, (0.0, 0.0), 2.0, o.scale));
+        assert_eq!(o.edge_at((399.0, 299.0), (0.0, 0.0)), (399, 299));
+    }
+
+    #[test]
+    fn cancel_asks_about_text_still_being_typed() {
+        let dir = crate::ui_tests::scratch("cancel-typing");
+        let mut shared = crate::ui_tests::shared(&dir);
+        let mut o = overlay(white());
+        let (kind, style) = shapes::new_text(PtF::new(10.0, 10.0), &o.params());
+        o.create_textual(kind, style);
+        o.edit.as_mut().unwrap().buffer = "typed".into();
+        o.cancel_clicked(&mut shared);
+        assert!(!o.closed && o.armed_discard().is_some());
+        assert_eq!(o.doc.shapes.len(), 1, "the text is kept");
+        o.cancel_clicked(&mut shared);
+        assert!(o.closed);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn opening_beautify_frames_this_capture_only() {
+        let dir = crate::ui_tests::scratch("beautify");
+        let mut shared = crate::ui_tests::shared(&dir);
+        let mut o = overlay(white());
+        o.toggle_beautify(&mut shared);
+        assert!(o.beautify.enabled);
+        o.toggle_beautify(&mut shared);
+        assert!(!shared.config.editor.beautify.enabled);
+        // A choice made in the panel is remembered for later captures.
+        o.toggle_beautify(&mut shared);
+        let chosen = o.beautify.clone();
+        let set = beautify_panel::BeautifyAction::Set(chosen);
+        o.apply_beautify_action(&mut shared, set);
+        o.toggle_beautify(&mut shared);
+        assert!(shared.config.editor.beautify.enabled);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn dropping_annotations_takes_the_same_press_twice() {
+        let mut o = overlay(white());
+        let record = Discard::Region(RegionPurpose::Record);
+        assert!(o.discard_confirmed(Discard::Cancel), "nothing drawn");
+        redact(&mut o, 10.0);
+        assert!(!o.discard_confirmed(Discard::Cancel));
+        // Another action asks for itself.
+        assert!(!o.discard_confirmed(record));
+        assert!(o.armed_discard().is_some_and(|a| a.what == record));
+        // Drawing on in between starts over.
+        redact(&mut o, 60.0);
+        assert!(o.armed_discard().is_none());
+        assert!(!o.discard_confirmed(record));
+        assert!(o.discard_confirmed(record));
+    }
+
+    #[test]
+    fn a_held_key_counts_once() {
+        let mut i = egui::InputState::default();
+        let press = |key, repeat| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers: egui::Modifiers::NONE,
+        };
+        i.events = vec![press(Key::Escape, true)];
+        assert!(!pressed_once(&i, Key::Escape));
+        i.events = vec![press(Key::Enter, false), press(Key::Escape, false)];
+        assert!(pressed_once(&i, Key::Escape));
+        assert!(!pressed_once(&i, Key::Delete));
+    }
+
+    #[test]
+    fn unsaved_work_is_handed_out_once_per_change() {
+        let mut o = overlay(white());
+        assert!(o.keep_unsaved().is_none());
+        redact(&mut o, 10.0);
+        let kept = o.keep_unsaved().unwrap();
+        assert_eq!((kept.doc.shapes.len(), kept.mode), (1, "region"));
+        assert!(o.keep_unsaved().is_none(), "the same work twice");
+        redact(&mut o, 60.0);
+        assert_eq!(o.keep_unsaved().unwrap().doc.shapes.len(), 2);
+        assert!(o.has_unsaved_edits(), "closing the editor still asks");
+    }
+
+    #[test]
+    fn what_a_re_edit_changed() {
+        let mut o = overlay(white());
+        o.mark_clean();
+        assert_eq!(o.changed(), Changed::Nothing);
+        redact(&mut o, 10.0);
+        assert_eq!(o.changed(), Changed::Annotations);
+        o.crop.w -= 1;
+        assert_eq!(o.changed(), Changed::Crop);
+        // Saved, then the save turns out to have failed.
+        o.mark_clean();
+        assert_eq!(o.changed(), Changed::Nothing);
+        o.save_failed();
+        assert!(o.has_unsaved_edits());
     }
 }

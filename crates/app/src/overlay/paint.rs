@@ -114,6 +114,13 @@ pub fn paint_shape(
         ShapeKind::Pen { points } | ShapeKind::Highlighter { points } => {
             let pts: Vec<Pos2> = points.iter().map(|p| m.p(*p)).collect();
             let hl = matches!(shape.kind, ShapeKind::Highlighter { .. });
+            // The renderer's translucent color, so it does not change on release.
+            let (col, stroke) = if hl {
+                let c = color32(annotate::highlight_color(shape.style.color));
+                (c, Stroke::new(stroke_w, c))
+            } else {
+                (col, stroke)
+            };
             match pts.len() {
                 0 => {}
                 1 => {
@@ -145,7 +152,7 @@ pub fn paint_shape(
         } => {
             let p = m.p(*pos);
             let font = if *bold {
-                crate::theme::semibold(m.len(*size).max(1.0))
+                crate::theme::semibold_exact(m.len(*size).max(1.0))
             } else {
                 FontId::proportional(m.len(*size).max(1.0))
             };
@@ -233,21 +240,7 @@ pub fn paint_shape(
             let s = m.r(*source);
             dashed_rect(painter, s, Color32::WHITE);
             let d = m.r(*dest);
-            if *circular {
-                painter.add(EShape::ellipse_filled(
-                    d.center(),
-                    d.size() / 2.0,
-                    Color32::from_black_alpha(90),
-                ));
-                painter.add(EShape::ellipse_stroke(
-                    d.center(),
-                    d.size() / 2.0,
-                    Stroke::new(2.5, Color32::WHITE),
-                ));
-            } else {
-                painter.rect_filled(d, 6.0, Color32::from_black_alpha(90));
-                painter.rect_stroke(d, 6.0, Stroke::new(2.5, Color32::WHITE), StrokeKind::Middle);
-            }
+            magnifier_outline(painter, d, *circular);
             painter.line_segment(
                 [s.center(), d.center()],
                 Stroke::new(1.0, Color32::from_white_alpha(120)),
@@ -283,10 +276,9 @@ pub fn paint_shape(
                 painter.galley(Pos2::new(r.left() + pad, top), galley, Color32::WHITE);
             }
         }
-        ShapeKind::Spotlight { rect, dim } => {
+        ShapeKind::Spotlight { rect, .. } => {
             // The dimmed surround is drawn by the caller with the selection clip; here just
             // the clear area outline.
-            let _ = dim;
             dashed_rect(painter, m.r(*rect), Color32::from_white_alpha(200));
         }
         ShapeKind::Cursor { rect, image } | ShapeKind::Image { rect, image } => {
@@ -360,6 +352,19 @@ pub fn around(outer: Rect, inner: Rect) -> [Rect; 4] {
             Pos2::new(outer.max.x, inner.max.y),
         ),
     ]
+}
+
+/// Where a magnifier inset goes: its lens or box, without the content.
+pub fn magnifier_outline(painter: &Painter, dest: Rect, circular: bool) {
+    let dim = Color32::from_black_alpha(90);
+    let ring = Stroke::new(2.5, Color32::WHITE);
+    if circular {
+        // As the renderer draws it: a circle, whatever the box's proportions.
+        let r = dest.width().min(dest.height()) / 2.0;
+        painter.circle(dest.center(), r, dim, ring);
+    } else {
+        painter.rect(dest, 6.0, dim, ring, StrokeKind::Middle);
+    }
 }
 
 pub fn dashed_rect(painter: &Painter, r: Rect, color: Color32) {

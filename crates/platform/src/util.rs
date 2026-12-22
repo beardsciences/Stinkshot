@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, REG_DWORD, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    HKEY, HKEY_CURRENT_USER, REG_DWORD, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
     RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
 use windows::core::PCWSTR;
@@ -180,6 +180,27 @@ pub(crate) fn reg_set_string(subkey: &str, name: &str, value: &str) -> anyhow::R
     };
     r.ok()
         .map_err(|e| anyhow::anyhow!("registry write {subkey}\\{name}: {e}"))
+}
+
+/// The first byte of a binary value.
+pub(crate) fn reg_get_first_byte(subkey: &str, name: &str) -> Option<u8> {
+    let sk = wide(subkey);
+    let nm = wide(name);
+    let mut data = [0u8; 64];
+    let mut size = data.len() as u32;
+    // SAFETY: pointers reference live locals; size is the buffer's.
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(sk.as_ptr()),
+            PCWSTR(nm.as_ptr()),
+            RRF_RT_REG_BINARY,
+            None,
+            Some(data.as_mut_ptr() as *mut _),
+            Some(&mut size),
+        )
+    };
+    (r.is_ok() && size > 0).then_some(data[0])
 }
 
 /// Delete a value; a missing value counts as success.

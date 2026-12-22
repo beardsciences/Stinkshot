@@ -68,11 +68,9 @@ pill shows meanwhile). Pushes `Command::CaptureDone`. Remembers `capture.last_re
 
 ## Design decisions and deviations
 
-- Own hit-testing, bounds and translate helpers in `overlay/shapes.rs` instead of
-  `annotate::hit_test` / `shape_bounds` / `translate_shape`: those are `todo!()` in the core stub
-  and the overlay needs text extents anyway. Text size comes from `Fonts::measure` through a
-  callback so the pure logic is unit tested with a fake measurer. Integration may swap to core's
-  versions later; behavior only needs to match visually.
+- Hit-testing, bounds and move helpers are in `overlay/shapes.rs`: they need text extents, which
+  come from `Fonts::measure` through a callback, so the logic is unit tested with a fake
+  measurer. Core has no hit test of its own any more.
 - Selection handles are interactive only while the Select tool is active (otherwise drawing near
   the selection edge would start a resize). Press V (or click Select) to adjust the region again.
 - (Superseded Nov 7 2026, see Editor polish.) Starting a brand new region after annotations
@@ -144,9 +142,8 @@ ignored click outside an annotated selection). The wheel-snapping label comes fr
 
 ## Contract requests
 
-- core: `annotate::hit_test`, `shape_bounds`, `translate_shape` could be wired in later, but are
-  not required. `annotate::render` must handle `Doc.base_width/height == base.width/height`
-  (the overlay always keeps them in sync) and `Highlighter` translucency (see above).
+- core: `annotate::render` must handle `Doc.base_width/height == base.width/height` (the overlay
+  always keeps them in sync) and `Highlighter` translucency (see above).
 - shell: `theme::widgets::{icon_button, accent_button}` and `theme::palette` are called by the
   overlay toolbars; `icon_button` should be 34x34 as documented. The shell should call
   `Surface::on_created` right after the HWND exists (it does `set_rect`, topmost, tool window,
@@ -388,14 +385,15 @@ rects, a blur, text):
 | Committed change (one arrow moved) on the worker | full render 116.5 ms | dirty-rect render + texel conversion 12.2 ms (271x809 px) |
 | UI thread per result | 15.4 ms RGBA -> texture conversion of the whole image, plus a 33 MB upload | `set_partial` of 0.22 M texels (0.9 MB); full results arrive pre-converted |
 
-How: the worker (`render.rs`) keeps `work` (the base with Blur / Pixelate / Redact baked in)
+How: the worker (`render.rs`) keeps the ground (`annotate::render_ground`: the base with Blur /
+Pixelate / Redact applied, and with pasted pictures when there is a magnifier or a spotlight)
 and the last full image. For each new doc it diffs against the last one (`render::dirty_rect`:
 bounds of changed, added, removed and re-stacked shapes plus a shadow / glyph margin) and
 renders only that rectangle with `annotate::render_region`, patches its copy, splits the patch
 per 2048 px tile and sends texture-ready `ColorImage`s; the UI applies every result in order
 with `TextureHandle::set_partial`. Full renders happen for a new base (region or crop change),
-a changed destructive shape (Redact is in the baked set because magnifiers sample `work` and
-must never show what a box hides), a spotlight change (it dims everything), a patch over half
+a changed ground (Redact is part of it because magnifiers sample it and must never show what a
+box hides), a spotlight change (it dims everything), a patch over half
 the image, or when the UI has no texture to patch (`need_full`). Finishing reuses the worker's
 image when it shows exactly the final doc (`Renderer::image_for`). The live painter preview of
 the shapes being dragged is unchanged.
@@ -797,7 +795,9 @@ annotations), Edit in Window button with three regions, and repeat-last-region a
   it unless the mode strip is there (the pointer may be going for it). Status text and the
   strip stay solid. Settings > Capture > Show Key Hints turns the keys off.
 - **Beautify**: opening the panel or changing any control turns Apply on Export on
-  (`beautify_panel::auto_apply`); its toggle turns it off. Corners show whole px.
+  (`beautify_panel::auto_apply`); its toggle turns it off. A frame that is only on because the
+  panel was opened is for this capture alone; it is remembered once something in the panel was
+  changed (`persist_beautify`). Corners show whole px. The panel scrolls on a short screen.
   Settings > Capture > Window Capture is one Beautify Window Captures toggle
   (`capture.beautify_window`): window captures get the editor's Beautify frame. Old files:
   a padded frame maps to the toggle on, and its padding, color, shadow and corners become
@@ -824,3 +824,33 @@ annotations), Edit in Window button with three regions, and repeat-last-region a
 
 Renders: `overlay/pseudo_shots.rs` has `modes`, `modes_scroll`, `hints_faded*`, `more` and
 `icons` scenes for these.
+
+## Editor audit (Dec 21 2026)
+
+- **Unsaved work is asked about everywhere.** `Discard` names what a press would lose
+  (`Close`, or `Region(purpose)` for Record and Scroll Capture This Area); `discard_confirmed`
+  lets it through only on the second press within `DISCARD_WINDOW` with nothing drawn in
+  between. An Editor Window also asks for a capture that is not in History yet. Text still
+  being typed counts.
+- **Kept without asking** when the app cannot ask (Windows shuts down, the GPU is lost):
+  `Overlay::keep_unsaved` hands out the picture and its annotations, `workers::keep_edits` saves
+  them as a new capture.
+- **What reads the picture**: `content_image` (base plus pasted pictures) for colors and edge
+  snapping, `readable_image` (that, with blurred, pixelated, redacted and covered areas hidden)
+  for text recognition, codes and Find Sensitive Info. Nothing the user hid is copied as text.
+- **Presses outside the region**: with nothing drawn they start a new region. Once something is
+  drawn they never do: drawing tools draw from the nearest edge once dragged, tools that place
+  something say that regions come first (`pointer::Outside`).
+- **Edges**: the pointer stops on a monitor's last pixel, so an edge dragged there means the
+  monitor's edge (`edge_at`); before, the last column and row could not be selected.
+- **A lost button-up** (a UAC prompt or the lock screen took the mouse) ends the drag after a few
+  frames in which Windows says the button is up (`release_lost`).
+- **Undo**: keys that repeat while held (arrow nudges, `[` and `]`) make one entry per run
+  (`push_run`).
+- **Order**: Ctrl+Page Up and Ctrl+Page Down do what Ctrl+] and Ctrl+[ do (Shift: all the way),
+  since many keyboard layouts have no bracket keys.
+- **Width button**: shows the width of the selected shape and is disabled for shapes without a
+  stroke (`shapes::has_stroke`).
+- **Re-edits**: Copy and Pin write changed annotations back to the item, a crop becomes a new
+  item, a file the user put in the folder is never overwritten by them (`edit_save.rs`, module
+  docs). A failed save makes the changes unsaved again (`save_failed`).

@@ -46,7 +46,12 @@ impl Overlay {
 
         // An Editor Window asks before closing over unsaved edits (`window_host.rs`).
         if !self.closed && !self.windowed && ctx.input(|i| i.viewport().close_requested()) {
-            self.cancel(shared);
+            if self.finishing.is_none() {
+                self.cancel_clicked(shared);
+            }
+            if !self.closed {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
         }
         if self.closed {
             return SurfaceStatus::Close;
@@ -79,12 +84,12 @@ impl Overlay {
                 // A focused egui field (the Beautify numbers) gets the keys: its digits,
                 // Backspace and Enter are not editor shortcuts. Esc still backs out.
                 if keys.esc && !was_editing {
-                    self.handle_keys(ctx, shared, &keys.only_esc(), &inp);
+                    self.handle_keys(ctx, shared, &keys.only_esc());
                 }
             } else if !was_editing {
-                self.handle_keys(ctx, shared, &keys, &inp);
+                self.handle_keys(ctx, shared, &keys);
             } else if finish_chord {
-                self.handle_keys(ctx, shared, &keys.only_finish(), &inp);
+                self.handle_keys(ctx, shared, &keys.only_finish());
             }
             if !self.closed {
                 self.handle_pointer(ctx, shared, &inp);
@@ -833,6 +838,7 @@ impl Overlay {
             a,
             cur,
             points,
+            ..
         } = &self.drag
         {
             match tool {
@@ -884,21 +890,8 @@ impl Overlay {
         if let (Some(src), Some(c)) = (self.magnifier_source, self.magnifier_cursor) {
             if self.tool == Tool::Magnifier {
                 dashed_rect(painter, m.r(src), Color32::WHITE);
-                let (w, h) = (
-                    (src.w * 2.0).clamp(48.0, 400.0),
-                    (src.h * 2.0).clamp(48.0, 400.0),
-                );
-                let d = m.r(RectF::new(c.x - w / 2.0, c.y - h / 2.0, w, h));
-                painter.add(egui::Shape::ellipse_filled(
-                    d.center(),
-                    d.size() / 2.0,
-                    Color32::from_black_alpha(80),
-                ));
-                painter.add(egui::Shape::ellipse_stroke(
-                    d.center(),
-                    d.size() / 2.0,
-                    egui::Stroke::new(2.5, Color32::WHITE),
-                ));
+                let (dest, round) = annotate::magnifier_inset(src, c);
+                paint::magnifier_outline(painter, m.r(dest), round);
             }
         } else if let Some(src) = self.magnifier_source
             && self.tool == Tool::Magnifier
@@ -1009,7 +1002,10 @@ impl Overlay {
             && (!self.selected.is_empty() || self.tool != Tool::Select)
         {
             ("Esc", tr!("overlay.hint.deselect"))
-        } else if self.discard_prompt_active() {
+        } else if self
+            .armed_discard()
+            .is_some_and(|a| a.what == Discard::Cancel)
+        {
             ("Esc", tr!("overlay.hint.discard"))
         } else {
             ("Esc", tr!("overlay.hint.cancel"))
@@ -1176,11 +1172,12 @@ impl Overlay {
         }
 
         // Hint bar.
-        let leading: Option<String> = if self.discard_prompt_active() {
-            if let Some(t) = self.discard_armed {
-                ctx.request_repaint_after(DISCARD_WINDOW.saturating_sub(t.elapsed()));
-            }
-            Some(tr!("overlay.notice.discard_prompt").into())
+        let leading: Option<String> = if let Some(a) = self.armed_discard() {
+            ctx.request_repaint_after(DISCARD_WINDOW.saturating_sub(a.at.elapsed()));
+            Some(match a.what {
+                Discard::Cancel => tr!("overlay.notice.discard_prompt").into(),
+                Discard::Region(_) => tr!("overlay.notice.region_prompt").into(),
+            })
         } else if let (Some((text, _)), false) = (&hex_flash, loupe_active) {
             Some(text.clone())
         } else if let Some(n) = self.notice_text() {
@@ -1407,10 +1404,17 @@ impl Overlay {
                 Some(s) => (shapes::display_color(s), shapes::display_width(s)),
                 None => (self.color, self.width),
             };
+            let has_stroke = self.selected.is_empty()
+                || self.selected.iter().any(|id| {
+                    self.doc
+                        .get(*id)
+                        .is_some_and(|s| shapes::has_stroke(&s.kind))
+                });
             let info = ui::BarInfo {
                 tool: self.tool,
                 color,
                 width,
+                has_stroke,
                 picking: self.picking,
                 highlight_box: (self.tool == Tool::Highlighter)
                     .then_some(self.options.highlight_box),
@@ -1509,12 +1513,13 @@ impl Overlay {
                 }
             }
             if self.beautify_open {
-                let (pos, pivot) = place(beautify_panel::panel_height(), 350.0);
+                let (pos, pivot) = place(beautify_panel::panel_height(ctx), 350.0);
                 let tex = self.beautify_texture();
                 let note = self.beautify_note();
                 let mut b_actions = Vec::new();
                 beautify_panel::panel(
                     ctx,
+                    screen.shrink(8.0),
                     pos,
                     pivot,
                     &self.beautify,
@@ -1536,6 +1541,7 @@ impl Overlay {
                     pal,
                     actions,
                 ),
+                Some(Popup::Width) if !has_stroke => self.popup = None,
                 Some(Popup::Width) => {
                     ui::width_popup(ctx, self.width_btn, screen, width, pal, accent, actions)
                 }

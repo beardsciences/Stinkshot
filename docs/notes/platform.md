@@ -19,17 +19,22 @@ about 5 s here because of the WGC hang described below).
 | `windows_enum` | `EnumWindows` z-order, `DWMWA_CLOAKED` filter, `DWMWA_EXTENDED_FRAME_BOUNDS`, process name from `QueryFullProcessImageNameW`. |
 | `uia` | `ElementSnapper`: dedicated MTA worker, lazily built per-window node tree with cached `BoundingRectangle`/`IsOffscreen` (CacheRequest through the ControlView walker), coalesced requests. |
 | `clipboard` | CF_DIBV5 (BITMAPV5HEADER, BI_BITFIELDS, straight alpha, bottom-up) + registered "PNG" + CF_DIB (composited on white), CF_UNICODETEXT, CF_HDROP + "Preferred DropEffect". `OpenClipboard` retried for about 0.5 s. |
-| `ocr` | `Windows.Media.Ocr` behind `OcrEngine` trait. 2x CatmullRom upscale when the longest side is < 1600 px, padding to 48 px minimum, vertical tiling (3000 px, 96 px overlap) with centre-based de-duplication, per-line rects from word boxes mapped back to input pixel space; `OcrLine::words` keeps each word's text and box (Smart Redact boxes words, not lines). |
-| `input` | `cursor_pos`, `scroll_at` (SetCursorPos, N x SendInput wheel, restore), `InputHook` (WH_MOUSE_LL / WH_KEYBOARD_LL on a private message-loop thread, key-repeat suppressed), `key_label`. |
-| `system` | Run-key autostart, PrintScreen takeover with remembered previous value, `reveal_in_explorer`, `open_path`, dark mode + accent, single-instance mutex, `WM_COPYDATA` IPC through message-only window `StinkShot.IPC`, `start_session_watcher` (unlock, display change and resume events for the capture re-warm-up), `play_capture_sound`. |
-| `snip` | Replace Snipping Tool: `ChordFilter` (pure Win+Shift+S / Win+Shift+R state machine) and `SnipHook` (`WH_KEYBOARD_LL` on a private thread, Start-menu mask key, 30 s re-install). See `docs/notes/snipping-tool.md`. |
+| `ocr` | `Windows.Media.Ocr` behind `OcrEngine` trait. 2x CatmullRom upscale when the longest side is < 1600 px (a long page: when its width is, up to 40 million recognized pixels), padding to 48 px minimum, vertical tiling (3000 px, 96 px overlap; each tile is cut first, then scaled) with centre-based de-duplication, per-line rects from word boxes mapped back to input pixel space; `OcrLine::words` keeps each word's text and box (Smart Redact boxes words, not lines). |
+| `input` | `cursor_pos`, `scroll_at` (SetCursorPos, N x SendInput wheel, restore), `InputHook` (WH_MOUSE_LL / WH_KEYBOARD_LL on a private thread, key-repeat suppressed), `key_label`. |
+| `hook_thread` | The thread behind every low-level hook (`InputHook`, `SnipHook`, `PrtScHook`): installs, pumps messages, puts the hooks back every 30 s (Windows removes one whose callback was once too slow), removes them on drop. |
+| `system` | Run-key autostart (and whether Task Manager turned it off: `autostart_blocked`), PrintScreen takeover with remembered previous value, `reveal_in_explorer`, `open_path`, dark mode + accent, single-instance mutex, `WM_COPYDATA` IPC through message-only window `StinkShot.IPC`, `start_session_watcher` (unlock, display change and resume events for the capture re-warm-up), `play_capture_sound`. |
+| `snip` | Replace Snipping Tool: `ChordFilter` (pure Win+Shift+S / Win+Shift+R state machine) and `SnipHook` (`WH_KEYBOARD_LL`, Start-menu mask key). See `docs/notes/snipping-tool.md`. |
 | `window_util` | `find_own_window`, `set_rect` (move then resize, so DPI changes settle first), topmost, `WDA_EXCLUDEFROMCAPTURE`, Mica + immersive dark + rounded corners + glass frame, `force_foreground`, `WS_EX_TOOLWINDOW`. |
 
 ## Design decisions and findings
 
 ### Desktop Duplication
 - One process-wide session, cached behind a mutex, rebuilt when the monitor layout changes or
-  on `DXGI_ERROR_ACCESS_LOST`. `freeze_all` and `capture_rect` share it. `AcquireNextFrame`
+  when a duplication stops working (`DXGI_ERROR_ACCESS_LOST`, or the device was removed by a
+  driver reset or update). A capture never waits for that (Dec 21 2026): GDI serves it, and the
+  new session is made on a thread 1.5 s later. Before, the first capture after a UAC prompt
+  took several hundred ms, to end with a GDI picture anyway (next point but one). A session
+  that does not cover every monitor is not used. `freeze_all` and `capture_rect` share it. `AcquireNextFrame`
   uses a 2 ms timeout on a cached session (the duplication always holds the whole desktop
   image, so a timeout simply means "unchanged").
 - Each output keeps a GPU-side shadow texture that is refreshed on every real frame, so static
@@ -51,9 +56,9 @@ about 5 s here because of the WGC hang described below).
 - Conversion is split across up to 8 threads by row bands.
 - Timing on this box (2 monitors, 6400x2160 virtual desktop): `freeze_all` about 40 to 55 ms
   with an optimized build once the session exists (Nov 7 2026, under 20-45 % background load:
-  median 50-54 ms, was 68-70 ms before outputs converted straight into the result image); **the first capture takes 0.3 to 0.6 s**
-  (device + duplication creation + GDI seed). Call the new `capture::warm_up()` from a worker
-  thread at startup. A debug build without optimization is about 1 s per freeze because the
+  median 50-54 ms, was 68-70 ms before outputs converted straight into the result image); making the session takes 0.3 to 0.6 s
+  (device + duplication creation + GDI seed): the app calls `capture::warm_up()` from a worker
+  thread at start-up. A debug build without optimization is about 1 s per freeze because the
   conversion loops are unoptimized.
 - `draw_cursor` recovers straight alpha by rendering the cursor with `DrawIconEx` once over
   black and once over white, which handles both alpha and legacy mask cursors.
@@ -260,10 +265,17 @@ What is left: the D3D11 device itself (about 52 MB, driver) and, while warm, the
   is still blocked, and for 5 minutes after a hang, later calls skip WGC immediately
   (`Windows.Graphics.Capture skipped (...)` in the log). Before the soak test (Nov 8) only the
   5-minute cooldown existed, so every capture after it started one more thread that never
-  returned (see "Soak test" below). The fallback captures
-  occluded windows, crops to the DWM frame, and applies Win11 rounded-corner alpha (8 px at
-  100% scale, anti-aliased) for non-maximized windows. This was verified visually (the Podman
+  returned (see "Soak test" below). When a remembered hang is due for a retry (`wgc_memo`), the
+  capture does not wait for it: `probe_wgc` tries on a thread (shared with the recorder). The
+  fallback captures occluded windows, crops to the DWM frame, and applies Win11 rounded-corner
+  alpha (8 px at 100% of the monitor's scale, anti-aliased) for non-maximized windows. This was verified visually (the Podman
   Desktop window came out correct and complete while partially covered).
+- PrintWindow details (Dec 21 2026): a program that is not aware of the monitor's scale draws
+  itself at its own size and Windows stretches it, so the bitmap has that size (`drawn_size`)
+  and is scaled afterwards; before, such windows came out small in a black frame
+  (`printwindow_fills_a_stretched_window`). It waits for the window's own thread, so it runs
+  with a 2 s limit; then, or when Windows already calls the program not responding, the
+  window's part of the screen is used.
 - The `record` crate also needs WGC; it will hit the same hang on this machine, so check this
   early and decide whether it needs its own fallback (for example Desktop Duplication cropped to
   the window rect).
@@ -358,11 +370,11 @@ What is left: the D3D11 device itself (about 52 MB, driver) and, while warm, the
 - Perf track (Nov 8 2026, docs/notes/app-shell.md "Perf track"):
   - `files` module: `replace_if_unchanged(original, replacement, len, modified) -> Replace`
     (`Replaced` / `InUse` / `Changed`) and `background_thread()`. The original is held open
-    without read or write sharing while its size and time are checked, then the replacement
-    is renamed over it with `FileRenameInfoEx` (replace + POSIX semantics, NTFS on Windows 10
-    1809+): atomic, no other program can open it in between, a reader with delete sharing
-    keeps the old data. Creation and modification times are carried over. Other volumes
-    report `InUse` (nothing replaced). Unit test with a real temp folder.
+    without read or write sharing while its size and time are checked, then it is renamed
+    aside (`<name>.<pid>.stinkshot-old`), the replacement takes its name and the old one is deleted.
+    A step that fails is undone; what a crash leaves in between, `recover_parked` puts right.
+    Creation and modification times are carried over. Other volumes report `InUse` (nothing
+    replaced). Unit test with a real temp folder.
   - `quick_overlay` module: `show(frozen, bounds, window_rects, accent) -> QuickOverlay`,
     `QuickOverlay::input() -> QuickInput { press, cursor, down, cancelled }`, closed on drop.
     A plain Win32/GDI topmost window (two DIB sections: dimmed and clear copies of the

@@ -1,6 +1,7 @@
 //! Shared app contracts. Every UI surface and the shell agree on these types.
 //! Changing anything here affects all surfaces: keep it stable.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use stinkshot_core::annotate::Doc;
@@ -12,6 +13,8 @@ use stinkshot_platform::capture::Frozen;
 use stinkshot_platform::ocr::OcrEngine;
 use stinkshot_platform::windows_enum::WinInfo;
 
+use crate::overlay::UndoStack;
+
 /// Everything a surface may read or mutate while drawing. Owned by the shell.
 pub struct Shared {
     pub config: Config,
@@ -21,6 +24,8 @@ pub struct Shared {
     pub fonts: Arc<Fonts>,
     /// None if no OCR language is installed (UI must show a helpful message).
     pub ocr: Option<Arc<dyn OcrEngine>>,
+    /// Items being deleted: History leaves them out until the worker is done with them.
+    pub deleting: std::collections::HashSet<ItemId>,
     /// Surfaces push requests here; the shell drains it after every frame.
     pub outbox: Vec<Command>,
     /// Resolved dark mode for this frame (config.general.theme + system setting).
@@ -42,6 +47,8 @@ pub enum UpdateState {
     Available { tag: String, self_update: bool },
     /// Update Now is downloading (`percent` 0..=100).
     Downloading { tag: String, percent: u8 },
+    /// Downloaded: it installs once nothing is open that it would cut short.
+    Ready { tag: String },
     /// The installer is running; Stinkshot is about to restart.
     Installing { tag: String },
 }
@@ -129,14 +136,24 @@ pub enum Command {
     OpenItem(ItemId),
     /// Play a GIF or recording in History's player (opens History).
     PlayItem(ItemId),
-    DeleteItem(ItemId),
-    StarItem(ItemId, bool),
+    /// Move the items' files to the Recycle Bin and forget them.
+    DeleteItems(Vec<ItemId>),
+    /// Star the items, or remove their stars.
+    StarItems(Vec<ItemId>, bool),
     /// Show a transient message toast (errors, "Text copied", etc.).
     Notify {
         title: String,
         body: String,
         error: bool,
     },
+    /// `Notify` for a problem with `file`: the toast has Show in Folder.
+    NotifyFile {
+        title: String,
+        body: String,
+        file: PathBuf,
+    },
+    /// Show a file in Explorer.
+    RevealFile(PathBuf),
     CheckForUpdates,
     /// Download and run the newer release's installer (Update Now). Falls back to the
     /// release page when this copy cannot update itself.
@@ -216,6 +233,18 @@ pub struct CaptureOutput {
     /// Set when re-editing an existing history item: overwrite it instead of adding new
     /// (except `SaveCopy` and `SaveAs`, see `edit_save::history_target`).
     pub editing: Option<ItemId>,
+    /// Re-edit: what the user changed (`edit_save::history_target`).
+    pub changed: Changed,
+}
+
+/// How a re-edited capture differs from what History has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Changed {
+    #[default]
+    Nothing,
+    Annotations,
+    /// Part of the picture was cut off or brought back (annotations may have changed too).
+    Crop,
 }
 
 /// A capture to open in an Editor Window (`overlay::EditorWindow`).
@@ -233,6 +262,8 @@ pub struct EditorRequest {
     /// Virtual-desktop rect the pixels came from (a fresh region capture): reported as the
     /// capture's rect (repeat-last-region, pin placement) instead of the window's.
     pub rect: Option<PxRect>,
+    /// Undo history of the annotations in `doc`.
+    pub undo: UndoStack,
 }
 
 /// How the overlay was opened.

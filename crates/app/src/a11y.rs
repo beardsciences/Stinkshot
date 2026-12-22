@@ -135,12 +135,7 @@ pub fn describe(
     name: &str,
     selected: Option<bool>,
 ) {
-    resp.widget_info(|| {
-        let mut info = egui::WidgetInfo::labeled(role, resp.enabled(), name);
-        info.selected = selected;
-        info
-    });
-    focus_ring(resp);
+    describe_with(resp, role, selected, || name.to_owned());
 }
 
 /// `describe` with a name that is only built while a screen reader is listening.
@@ -150,12 +145,35 @@ pub fn describe_with(
     selected: Option<bool>,
     name: impl Fn() -> String,
 ) {
+    use egui::accesskit::Role;
+    // egui writes `selected` as the toggled state, which reads as a switch. Pages and list
+    // items are selected, not switched on.
+    let picks = matches!(role, Role::Tab | Role::ListBoxOption);
     resp.widget_info(|| {
         let mut info = egui::WidgetInfo::labeled(role, resp.enabled(), name());
-        info.selected = selected;
+        info.selected = selected.filter(|_| !picks);
         info
     });
+    if picks && let Some(on) = selected {
+        resp.ctx
+            .accesskit_node_builder(resp.id, |n| n.set_selected(on));
+    }
     focus_ring(resp);
+}
+
+/// Text drawn with the painter, as a label screen readers find where it is drawn.
+pub fn painted_label(
+    ui: &egui::Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    rect: egui::Rect,
+    text: &str,
+) {
+    let resp = ui.interact(
+        rect,
+        ui.scope_id().with(("a11y_label", id)),
+        egui::Sense::hover(),
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, text));
 }
 
 /// What a screen reader calls a History item: its source, size and time.
@@ -166,12 +184,17 @@ pub fn item_name(m: &stinkshot_history::ItemMeta) -> String {
         .map(str::to_owned)
         .or_else(|| m.path.file_name().map(|f| f.to_string_lossy().into_owned()))
         .unwrap_or_default();
+    let date = crate::history_ui::friendly_date(m.created, chrono::Local::now());
+    // A recording found by a rescan has no stored size.
+    if m.width == 0 || m.height == 0 {
+        return format!("{source}, {date}"); // l10n-ok
+    }
     crate::l10n::tr!(
         "shell.a11y.item",
         source = source,
         w = m.width,
         h = m.height,
-        date = crate::history_ui::friendly_date(m.created, chrono::Local::now())
+        date = date
     )
 }
 

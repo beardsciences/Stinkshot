@@ -39,8 +39,11 @@ pub struct ItemMeta {
     /// None = not OCR'd yet.
     pub ocr_text: Option<String>,
     pub bytes: u64,
-    /// Capture mode label: "region" | "window" | "fullscreen" | "scrolling" | "recording".
+    /// Capture mode label: "region" | "window" | "fullscreen" | "scrolling" | "recording" ...;
+    /// `EXTERNAL_MODE` for a file this app did not make.
     pub mode: String,
+    /// When the file was last written (ms) as far as the index knows, 0 = not known.
+    pub modified: i64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -78,4 +81,4 @@ pub struct Stats {
 
 mod store;
 
-pub use store::{EXTERNAL_MODE, History};
+pub use store::{EXTERNAL_MODE, History, Rescan};

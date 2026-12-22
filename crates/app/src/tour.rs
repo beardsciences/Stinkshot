@@ -149,8 +149,15 @@ fn logo_entrance(t: f32) -> (f32, f32) {
     (scale, k)
 }
 
-/// Client size of the tour window, in points.
+/// Client size of the tour window at 100% Text size, in points.
 const TOUR_SIZE: egui::Vec2 = vec2(560.0, 450.0);
+
+/// The tour window's size on `place`: larger with the Windows Text size, never larger than
+/// the screen (the text scrolls then).
+fn tour_size(place: &uc::Placement, text_scale: f32) -> egui::Vec2 {
+    let grow = (text_scale - 1.0).max(0.0);
+    place.fit(TOUR_SIZE + vec2(260.0, 300.0) * grow, TOUR_SIZE * 0.8)
+}
 
 pub struct TourWindow {
     step: usize,
@@ -180,6 +187,11 @@ impl TourWindow {
             place: uc::Placement::under_cursor(),
         }
     }
+
+    #[cfg(test)]
+    pub fn size(&self) -> egui::Vec2 {
+        tour_size(&self.place, theme::text_scale_now())
+    }
 }
 
 impl Surface for TourWindow {
@@ -193,10 +205,11 @@ impl Surface for TourWindow {
     }
 
     fn viewport_builder(&self, _shared: &Shared) -> egui::ViewportBuilder {
+        let size = tour_size(&self.place, theme::text_scale_now());
         egui::ViewportBuilder::default()
             .with_title(self.title())
-            .with_inner_size(TOUR_SIZE)
-            .with_position(self.place.open_pos(TOUR_SIZE))
+            .with_inner_size(size)
+            .with_position(self.place.open_pos(size))
             .with_resizable(false)
             .with_maximize_button(false)
             .with_minimize_button(false)
@@ -283,7 +296,11 @@ impl Surface for TourWindow {
                     egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                     egui::Color32::WHITE,
                 );
-                ui.ctx().request_repaint_after(Duration::from_millis(16));
+                if crate::logo_anim::animations_on() {
+                    // The bounce at full rate, then half: the slow turn looks the same.
+                    let ms = if t < 1.5 { 16 } else { 33 };
+                    crate::logo_anim::request_frame(ui.ctx(), Duration::from_millis(ms));
+                }
             } else {
                 widgets::paint_icon(
                     ui.painter(),
@@ -292,91 +309,105 @@ impl Surface for TourWindow {
                     accent,
                 );
             }
-            let content = egui::Rect::from_min_max(area.min + vec2(0.0, 52.0), area.max);
+            let bar = egui::Rect::from_min_max(pos2(area.left(), area.bottom() - 34.0), area.max);
+            let content = egui::Rect::from_min_max(
+                area.min + vec2(0.0, 52.0),
+                pos2(area.right(), bar.top() - 8.0),
+            );
             ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
-                ui.label(
-                    RichText::new(step.title())
-                        .font(theme::semibold(22.0))
-                        .color(p.text),
-                );
-                let body = body(step, &shared.config);
-                if !body.is_empty() {
-                    ui.label(
-                        RichText::new(body)
-                            .size(crate::theme::pt(ui.ctx(), 14.0))
-                            .color(p.text_secondary),
-                    );
-                }
-                let rows = detail_rows(step, &shared.config);
-                if !rows.is_empty() {
-                    ui.add_space(4.0);
-                    egui::Frame::new()
-                        .fill(p.card)
-                        .stroke(egui::Stroke::new(1.0, p.stroke))
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(egui::Margin::symmetric(16, 10))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.spacing_mut().item_spacing.y = 4.0;
-                            // Rows sized to the text, not to a button: the first step's six
-                            // rows otherwise crowd the buttons below.
-                            ui.spacing_mut().interact_size.y = 24.0;
-                            // The key column fits the widest key (translations run longer),
-                            // at least 150, and measured over every step so the names line up across steps.
-                            let key_w = STEPS
-                                .iter()
-                                .flat_map(|s| detail_rows(*s, &shared.config))
-                                .map(|(k, _)| {
-                                    ui.fonts_mut(|f| {
-                                        f.layout_no_wrap(k.clone(), theme::semibold(13.0), p.text)
-                                            .size()
-                                            .x
-                                    })
-                                })
-                                .fold(150.0_f32, f32::max)
-                                .min(240.0)
-                                + 12.0;
-                            for (k, v) in &rows {
-                                ui.horizontal(|ui| {
-                                    if v.is_empty() {
-                                        ui.label(
-                                            RichText::new(k)
-                                                .size(crate::theme::pt(ui.ctx(), 13.0))
-                                                .color(p.text),
-                                        );
-                                    } else {
-                                        // A real label (screen readers read the key).
-                                        ui.allocate_ui_with_layout(
-                                            vec2(key_w, 20.0),
-                                            egui::Layout::left_to_right(egui::Align::Center),
-                                            |ui| {
-                                                ui.set_min_width(key_w);
+                egui::ScrollArea::vertical()
+                    .id_salt(self.step)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        ui.label(
+                            RichText::new(step.title())
+                                .font(theme::semibold(22.0))
+                                .color(p.text),
+                        );
+                        let body = body(step, &shared.config);
+                        if !body.is_empty() {
+                            ui.label(
+                                RichText::new(body)
+                                    .size(crate::theme::pt(ui.ctx(), 14.0))
+                                    .color(p.text_secondary),
+                            );
+                        }
+                        let rows = detail_rows(step, &shared.config);
+                        if !rows.is_empty() {
+                            ui.add_space(4.0);
+                            egui::Frame::new()
+                                .fill(p.card)
+                                .stroke(egui::Stroke::new(1.0, p.stroke))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(egui::Margin::symmetric(16, 10))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.spacing_mut().item_spacing.y = 4.0;
+                                    // Rows sized to the text, not to a button: the first step's six
+                                    // rows otherwise crowd the buttons below.
+                                    ui.spacing_mut().interact_size.y = 24.0;
+                                    // The key column fits the widest key (translations run longer),
+                                    // at least 150, and measured over every step so the names line up across steps.
+                                    let key_w = STEPS
+                                        .iter()
+                                        .flat_map(|s| detail_rows(*s, &shared.config))
+                                        .map(|(k, _)| {
+                                            ui.fonts_mut(|f| {
+                                                f.layout_no_wrap(
+                                                    k.clone(),
+                                                    theme::semibold(13.0),
+                                                    p.text,
+                                                )
+                                                .size()
+                                                .x
+                                            })
+                                        })
+                                        .fold(150.0_f32, f32::max)
+                                        .min(240.0 * theme::text_scale_now().max(1.0))
+                                        + 12.0;
+                                    for (k, v) in &rows {
+                                        ui.horizontal(|ui| {
+                                            if v.is_empty() {
                                                 ui.label(
                                                     RichText::new(k)
-                                                        .font(theme::semibold(13.0))
+                                                        .size(crate::theme::pt(ui.ctx(), 13.0))
                                                         .color(p.text),
                                                 );
-                                            },
-                                        );
-                                        // Wraps inside the card (a long folder path).
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(v)
-                                                    .size(crate::theme::pt(ui.ctx(), 13.0))
-                                                    .color(p.text_secondary),
-                                            )
-                                            .wrap(),
-                                        );
+                                            } else {
+                                                // A real label (screen readers read the key).
+                                                ui.allocate_ui_with_layout(
+                                                    vec2(key_w, 20.0),
+                                                    egui::Layout::left_to_right(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        ui.set_min_width(key_w);
+                                                        ui.label(
+                                                            RichText::new(k)
+                                                                .font(theme::semibold(13.0))
+                                                                .color(p.text),
+                                                        );
+                                                    },
+                                                );
+                                                // Wraps inside the card (a long folder path).
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(v)
+                                                            .size(crate::theme::pt(ui.ctx(), 13.0))
+                                                            .color(p.text_secondary),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                            }
+                                        });
                                     }
                                 });
-                            }
-                        });
-                }
+                        }
+                    });
             });
 
             // Buttons, bottom row.
-            let bar = egui::Rect::from_min_max(pos2(area.left(), area.bottom() - 34.0), area.max);
             ui.scope_builder(UiBuilder::new().max_rect(bar), |ui| {
                 ui.horizontal_centered(|ui| {
                     if !last && widgets::button(ui, tr!("shell.tour.skip")).clicked() {
@@ -404,6 +435,16 @@ impl Surface for TourWindow {
                     });
                 });
             });
+        });
+
+        // Screen readers hear each step as it opens.
+        crate::a11y::live_status(ctx, || {
+            let mut lines = vec![step.title().to_string(), body(step, &shared.config)];
+            lines.retain(|l| !l.is_empty());
+            for (k, v) in detail_rows(step, &shared.config) {
+                lines.push(format!("{k}: {v}"));
+            }
+            lines.join(". ")
         });
 
         if back && self.step > 0 {

@@ -14,14 +14,15 @@ All `todo!()` bodies in `crates/core` are implemented. `cargo test -p stinkshot-
   PNG. `thumbnail` averages k x k blocks first when shrinking by 4x or more (keeping twice the
   target size for the Lanczos pass): 27 ms instead of 75 ms for 3840x2160, 62 instead of 144 ms
   for 6400x2160.
-- `config`: `dir()` (`%APPDATA%\Stinkshot`), `load()` (writes defaults when missing, backs up a
-  malformed file as `config.toml.bad-<yyyymmdd-hhmmss>` then writes fresh defaults), `load_from`,
-  atomic `save_to`, `history_folder()`, `parse_hex_color`.
+- `config`: `dir()` (`%APPDATA%\Stinkshot`), `load()` (writes defaults when missing; see "A
+  settings file that does not load"), `load_from`, atomic `save_to`, `history_folder()`,
+  `parse_hex_color`.
 - `naming`: all tokens, `sanitize`, `unique_path`.
 - `redact`: `blur`, `pixelate`, `fill`.
 - `frame`: `round_corners`, `apply_window_fx`.
 - `fonts`: `load_system`, `from_bytes`, `measure`.
-- `annotate`: `hit_test`, `shape_bounds`, `translate_shape`, `render`, `render_subset`, sidecars.
+- `annotate`: `shape_bounds`, `translate_shape`, `render`, `render_ground`, `render_region`,
+  sidecars. Hit testing is the editor's (`overlay/shapes.rs`), which has the text extents.
   Drawing lives in `annotate/render.rs`, tests in `annotate/tests.rs`.
 
 ## Design decisions
@@ -31,9 +32,11 @@ All `todo!()` bodies in `crates/core` are implemented. `cargo test -p stinkshot-
   leaks in. Deterministic per-pixel noise (+-7 levels) is added before blurring. Pixelate block
   is `max(block, 4)`; cells are aligned to the rect origin, and partial edge cells are averaged.
   `fill` overwrites (never blends), and `Redact` shapes always force alpha 255.
-- **Render order** follows the doc comment exactly. The magnifier samples the step-2 image
-  (post-redaction, pre-spotlight, pre-annotation), so it can never show redacted pixels no matter
-  its z-order relative to the redaction shape. Tested for Redact, Blur and Pixelate.
+- **Render order** follows the doc comment of `annotate::render`. The magnifier samples the
+  step-2 image, the "ground": redactions applied, and pasted pictures, the pointer and covering
+  text drawn in, since they belong to the picture (`ground_mask`). It can never show redacted
+  pixels no matter its z-order relative to the redaction shape. Tested for Redact, Blur and
+  Pixelate.
 - **Spotlight** with several shapes: clear area is the union; the dim amount is the max of the
   `dim` values. Dimming is drawn under all vector shapes.
 - **Highlighter** is a normal-blend stroke at 40% of the style color's alpha (a true multiply
@@ -54,10 +57,6 @@ All `todo!()` bodies in `crates/core` are implemented. `cargo test -p stinkshot-
   `source`.
 - **Shadows** (`Style::shadow`) are a single offset dark copy (0, ~0.35*width, clamped 1..3 px),
   not a blurred shadow, to keep per-shape cost tiny.
-- **Hit testing**: stroke shapes hit within `width/2 + tolerance`; filled rect/ellipse hit
-  inside; unfilled rect/ellipse only near the outline; arrow head counts; Blur/Pixelate/Redact/
-  Magnifier hit inside; spotlight only hits near its border (so it does not swallow clicks on
-  shapes it frames); callout hits its body or tail.
 - **Window fx**: shadow reach is `1.5*blur` (3 sigma, sigma = blur/2) plus the `blur/3` y offset.
   With a background the canvas margin is exactly `padding` (the shadow is clipped to the canvas if
   padding is smaller than its reach). With no background the transparent margin is exactly what
@@ -97,8 +96,8 @@ All `todo!()` bodies in `crates/core` are implemented. `cargo test -p stinkshot-
     `arrow_parts` (+ `ArrowParts`, `ArrowGeom`), `arrow_centerline`, `arrow_mid`,
     `ctrl_through`, `follow_ctrl`, `quad_points`, `callout_radius`, `callout_tail_base`,
     `text_layout` (+ `TextLine`, byte ranges per laid-out line, used for the caret).
-  - `render_region(work, doc, fonts, region)`: the `region` crop of `render(base, doc)` drawn
-    over `work = bake_destructive(base, doc)`; equal to the full render within 2 levels
+  - `render_region(ground, doc, fonts, region)`: the `region` crop of `render(base, doc)` drawn
+    over `ground = render_ground(base, doc)`; equal to the full render within 2 levels
     (`region_render_matches_full_render`). The editor's render worker uses it for dirty
     rectangles.
   - `render_shape_patch(shape, fonts)`: one vector shape on a small transparent canvas (the
@@ -184,15 +183,28 @@ min-sum on a 1000x700 crop; every opaque sample reduced to RGB (Greenshot's, whi
 transparent pixels, stayed RGBA). The RGB fast path alone: the 4K sample 8.58 -> 7.54 MB,
 53-59 ms either way.
 
-## Contract requests
+## A settings file that does not load (Dec 21 2026)
 
-None.
+- `Config::load()` returns the settings and, when they are not exactly what the file says, a
+  `LoadProblem`. The app tells the user (`shell/config.rs`).
+- `Reset`: a value of the wrong type, or a line that is no TOML, costs only that setting. The
+  file is copied to `config.toml.bad-<yyyymmdd-hhmmss>` first and then written anew. `salvage`
+  tries every setting on its own; for text the parser rejects, `lenient_table` leaves out the
+  line it stumbles over and tries again (what follows a broken table header goes with it).
+- `Unread`: the file is there but cannot be read (locked by a backup, no access). The app runs on
+  defaults, `save` refuses, and the shell reads it again every 10 s. `with_changes` then puts
+  what the user changed meanwhile on top of the file's settings.
+- UTF-16 files (Notepad's "Unicode", a PowerShell redirect) and a byte order mark are read.
+
+## Limits on very large pictures (Dec 21 2026)
+
+- `png_opt::optimize` leaves pictures above 40 megapixels alone (it needs about 13 bytes per
+  pixel, and long scrolling captures reach 100).
+- `Rgba::card_thumbnail` cuts a picture taller than its card to the top before scaling, so a long
+  page is readable there instead of a blurred strip.
 
 ## Known limitations
 
-- `Doc::hit_test` has no access to fonts (signature fixed), so text hit areas use an estimate of
-  0.52*size per character. `shape_bounds` is exact; the editor should prefer it for text
-  selection boxes if it needs precision.
 - Callout tails are straight triangles attached to one side of the bubble. If the tail point lies
   inside the bubble rect, no tail is drawn.
 - WebP output is lossless only (the pure-Rust encoder in `image` 0.25 has no lossy mode), so

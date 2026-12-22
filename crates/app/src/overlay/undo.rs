@@ -5,7 +5,7 @@ use stinkshot_core::annotate::Doc;
 
 const MAX_DEPTH: usize = 200;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct UndoStack {
     past: Vec<Doc>,
     future: Vec<Doc>,

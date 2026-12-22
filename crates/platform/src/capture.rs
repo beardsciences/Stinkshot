@@ -7,7 +7,9 @@
 //!   when duplication is unavailable). HDR outputs: convert to SDR sRGB.
 //! - `capture_window`: Windows.Graphics.Capture on the HWND so covered/occluded windows
 //!   capture correctly; crop to DWM extended frame bounds; returns straight alpha with
-//!   transparent pixels outside the window's visible area where WGC provides them.
+//!   transparent pixels outside the window's visible area where WGC provides them. Without
+//!   WGC the window draws itself (PrintWindow); one that does not respond is taken from the
+//!   screen.
 //!   Cursor and yellow capture border disabled when supported (IsCursorCaptureEnabled,
 //!   IsBorderRequired = false).
 
@@ -40,20 +42,20 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleDC,
-    CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW, GetObjectW,
-    HBITMAP, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ReleaseDC, SRCCOPY,
-    SelectObject,
+    CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetObjectW, HBITMAP, HGDIOBJ,
+    HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
+use windows::Win32::UI::HiDpi::{
+    GetSystemMetricsForDpi, GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GetCursorInfo, GetIconInfo, GetWindowRect,
-    HICON, ICONINFO, IsZoomed, SM_CXCURSOR,
+    HICON, ICONINFO, IsHungAppWindow, IsIconic, IsZoomed, SM_CXCURSOR,
 };
 use windows::core::{Interface, factory};
 
@@ -527,6 +529,9 @@ fn current_layout() -> Vec<PxRect> {
 
 impl Session {
     fn create() -> anyhow::Result<Session> {
+        // Read before the outputs: a monitor plugged in meanwhile then reads as a change, and
+        // the session is made again instead of missing it.
+        let layout = current_layout();
         // SAFETY: standard DXGI enumeration; every returned interface is owned by RAII wrappers.
         unsafe {
             let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
@@ -610,6 +615,11 @@ impl Session {
                     });
                 }
             }
+            let rects: Vec<PxRect> = outputs.iter().map(|o| o.rect).collect();
+            if let Some(m) = layout.iter().find(|m| !union_covers(**m, &rects)) {
+                // Same as above: that monitor would come out black.
+                anyhow::bail!("no output for the monitor at ({}, {})", m.x, m.y);
+            }
             for o in &outputs {
                 log::debug!(
                     "capture session: {} {}x{} at ({}, {}), {}, {}",
@@ -627,7 +637,7 @@ impl Session {
                 );
             }
             Ok(Session {
-                layout: current_layout(),
+                layout,
                 outputs,
                 color_checked: std::time::Instant::now(),
                 last_used: std::time::Instant::now(),
@@ -688,7 +698,7 @@ impl Session {
     /// copy into a pre-filled canvas: for the 6400x2160 desktop that was a 55 MB fill plus
     /// 48 MB of copies per freeze). The result starts zeroed (cheap: fresh pages); only when
     /// the outputs leave gaps are those made opaque black.
-    fn capture(&mut self, rect: PxRect, first: bool, live: bool) -> anyhow::Result<Rgba> {
+    fn capture(&mut self, rect: PxRect, live: bool) -> anyhow::Result<Rgba> {
         let any_dup = self.outputs.iter().any(|o| o.dup.is_some());
         if session_source(&SystemDisplays, any_dup) == SessionSource::GdiWholeRect {
             // No duplication frames while the displays are off (see `prime_output`): one GDI
@@ -708,7 +718,7 @@ impl Session {
             let local = inter.translate(-out.rect.x, -out.rect.y);
             let off =
                 ((inter.y - rect.y) as usize * rect.w as usize + (inter.x - rect.x) as usize) * 4;
-            out.grab_into(local, inter, first, live, &mut img.data[off..], stride)?;
+            out.grab_into(local, inter, live, &mut img.data[off..], stride)?;
             parts.push(inter);
         }
         if !union_covers(rect, &parts) {
@@ -1026,8 +1036,14 @@ impl FrameSource for OutputDup {
                 copy
             }
             Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => Ok(Frame::None),
-            Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => Err(AccessLost.into()),
-            Err(e) => Err(e.into()),
+            Err(e) => {
+                // Lost to a mode change or the secure desktop, or the device is gone (driver
+                // reset or update). Either way only a new duplication delivers frames again.
+                if e.code() != DXGI_ERROR_ACCESS_LOST {
+                    log::debug!("AcquireNextFrame: {e}");
+                }
+                Err(AccessLost.into())
+            }
         }
     }
 
@@ -1104,13 +1120,6 @@ impl OutputDup {
         r
     }
 
-    /// Write the pixels of `local` (output-local px) into `dst` (rows `dst_stride` bytes
-    /// apart). `virt` is the same rect in virtual coords, used by the GDI fallback.
-    ///
-    /// `live`: when the shadow has not been updated for `LIVE_MAX_AGE` the region is taken
-    /// with GDI instead. A duplication delivers nothing while the screen is static, which
-    /// is fine for a freeze, but a scrolling capture must see the page as it is after each
-    /// scroll even if no frame has arrived yet.
     /// Write the pixels of `local` into `dst` (see `grab_into_inner`), and log which source
     /// served this output whenever that changes, plus a brightness sample at debug level
     /// (Detailed Logging): enough to tell "captured black" from "displayed black" in a report.
@@ -1118,12 +1127,11 @@ impl OutputDup {
         &mut self,
         local: PxRect,
         virt: PxRect,
-        first: bool,
         live: bool,
         dst: &mut [u8],
         dst_stride: usize,
     ) -> anyhow::Result<()> {
-        let source = self.grab_into_inner(local, virt, first, live, dst, dst_stride)?;
+        let source = self.grab_into_inner(local, virt, live, dst, dst_stride)?;
         let source = if source == "duplication" || source.starts_with("GDI") {
             source.to_string()
         } else {
@@ -1146,23 +1154,25 @@ impl OutputDup {
         Ok(())
     }
 
+    /// Write the pixels of `local` (output-local px) into `dst` (rows `dst_stride` bytes
+    /// apart). `virt` is the same rect in virtual coords, used by the GDI fallback. Returns
+    /// "duplication", or why GDI was used.
+    ///
+    /// `live`: when the shadow has not been updated for `LIVE_MAX_AGE` the region is taken
+    /// with GDI instead. A duplication delivers nothing while the screen is static, which
+    /// is fine for a freeze, but a scrolling capture must see the page as it is after each
+    /// scroll even if no frame has arrived yet.
     fn grab_into_inner(
         &mut self,
         local: PxRect,
         virt: PxRect,
-        first: bool,
         live: bool,
         dst: &mut [u8],
         dst_stride: usize,
     ) -> anyhow::Result<&'static str> {
         let mut why = "no duplication";
         if self.dup.is_some() {
-            let timeout = if first {
-                FIRST_FRAME_TIMEOUT_MS
-            } else {
-                CACHED_FRAME_TIMEOUT_MS
-            };
-            let state = self.prime(timeout);
+            let state = self.prime(CACHED_FRAME_TIMEOUT_MS);
             let stale = self.image_at.is_none_or(|t| t.elapsed() > LIVE_MAX_AGE);
             match state {
                 Ok(true) if live && stale => why = "live capture, frame too old",
@@ -1215,6 +1225,11 @@ impl OutputDup {
                 Err(e) if e.is::<AccessLost>() => return Err(e),
                 Err(e) => {
                     log::debug!("duplication refresh failed: {e}");
+                    // A driver reset or update took the device: nothing of it works again.
+                    // SAFETY: plain query of a live device.
+                    if unsafe { self.device.GetDeviceRemovedReason() }.is_err() {
+                        return Err(AccessLost.into());
+                    }
                     why = "duplication refresh failed";
                 }
             }
@@ -1503,6 +1518,9 @@ fn capture_region(rect: PxRect, live: bool) -> anyhow::Result<Rgba> {
     // aware thread delivers no frames to an unaware one, and GDI coordinates on a scaled
     // monitor are rescaled for unaware callers (tools and tests have no manifest).
     let _dpi = crate::dpi::ThreadPerMonitorAware::new();
+    if duplication_lent() {
+        return gdi_capture(rect);
+    }
     let Some(mut guard) = lock_for_capture() else {
         log::debug!("capture: warm-up in progress; GDI serves this capture");
         return gdi_capture(rect);
@@ -1515,32 +1533,45 @@ fn capture_region(rect: PxRect, live: bool) -> anyhow::Result<Rgba> {
     r
 }
 
+/// A capture from the session, or from GDI when there is none that works right now. A new
+/// session is made in the background then: it takes several hundred ms, and what its first
+/// capture returns is a GDI picture anyway.
 fn capture_with(guard: &mut Option<Session>, rect: PxRect, live: bool) -> anyhow::Result<Rgba> {
-    for attempt in 0..2 {
-        let invalid = session_invalid(guard);
-        let first = invalid.is_some();
-        if let Some(why) = invalid {
-            log::debug!("capture: building a duplication session ({why})");
-            *guard = new_session("capture");
-        }
-        let Some(session) = guard.as_mut() else {
-            return gdi_capture(rect);
-        };
-        match session.capture(rect, first, live) {
+    let why = match (session_invalid(guard), guard.as_mut()) {
+        (None, Some(session)) => match session.capture(rect, live) {
             Ok(img) => return Ok(img),
-            Err(e) if e.is::<AccessLost>() && attempt == 0 => {
-                // Mode change, secure desktop, or driver reset: rebuild the session once.
-                log::debug!("capture: duplication access lost; rebuilding the session");
-                *guard = None;
-            }
-            Err(e) => {
-                log::debug!("duplication capture failed ({e}); GDI fallback");
-                *guard = None;
-                return gdi_capture(rect);
-            }
-        }
-    }
+            Err(e) if e.is::<AccessLost>() => "duplication access lost".to_string(),
+            Err(e) => format!("duplication capture failed: {e}"),
+        },
+        (why, _) => why.unwrap_or("no session").to_string(),
+    };
+    log::debug!("capture: {why}; GDI serves this capture");
+    *guard = None;
+    rebuild_soon();
     gdi_capture(rect)
+}
+
+/// How long after a capture without a session a new one is made: the overlay the capture is
+/// for opens first.
+const REBUILD_AFTER: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// Make a new session on a thread, a moment from now.
+fn rebuild_soon() {
+    static WAITING: AtomicBool = AtomicBool::new(false);
+    if WAITING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("capture-rebuild".into())
+        .spawn(|| {
+            std::thread::sleep(REBUILD_AFTER);
+            WAITING.store(false, Ordering::SeqCst);
+            warm_up();
+        });
+    if let Err(e) = spawned {
+        WAITING.store(false, Ordering::SeqCst);
+        log::warn!("capture: could not start the session rebuild: {e}");
+    }
 }
 
 /// The displays came back on after being off: frames shown meanwhile never reached the
@@ -1565,14 +1596,6 @@ fn revalidate_after_wake() {
     }
 }
 
-/// Create (or re-create) the duplication session ahead of time, from a worker thread: at
-/// start-up and again after events that invalidate it (unlock, display change, resume; see
-/// `system::start_session_watcher`). Session creation plus each output's first frame (a
-/// placeholder that is replaced by a GDI seed) costs several hundred ms; afterwards
-/// `freeze_all` stays within a few tens of ms. Every output is primed (past its first frame,
-/// shadow texture seeded) without the read-back and pixel conversion a real capture does.
-/// A session that reports access lost (desktop switch, mode change) is rebuilt once. Failure
-/// is harmless: captures create the session themselves or fall back to GDI.
 /// One line per output of the warm capture session (source, HDR, last capture source), for
 /// a diagnostics report. Empty when no session exists or a capture holds it right now.
 pub fn session_summary() -> Vec<String> {
@@ -1604,6 +1627,14 @@ pub fn session_summary() -> Vec<String> {
         .collect()
 }
 
+/// Create (or re-create) the duplication session ahead of time, from a worker thread: at
+/// start-up and again after events that invalidate it (unlock, display change, resume; see
+/// `system::start_session_watcher`). Session creation plus each output's first frame (a
+/// placeholder that is replaced by a GDI seed) costs several hundred ms; afterwards
+/// `freeze_all` stays within a few tens of ms. Every output is primed (past its first frame,
+/// shadow texture seeded) without the read-back and pixel conversion a real capture does.
+/// A session that reports access lost (desktop switch, mode change) is rebuilt once. Failure
+/// is harmless: captures use GDI and ask for a new session.
 pub fn warm_up() {
     warm_up_with(FIRST_FRAME_TIMEOUT_MS);
 }
@@ -1763,42 +1794,62 @@ pub fn capture_window(hwnd: Hwnd, opts: &WindowCaptureOpts) -> anyhow::Result<Rg
         anyhow::bail!("null window handle");
     }
     let win = HWND(hwnd as *mut _);
-    let mut img = match wgc_with_timeout(hwnd, opts.include_cursor) {
-        Ok(img) => img,
+    match wgc_with_timeout(hwnd, opts.include_cursor) {
+        Ok(img) => return Ok(crop_to_frame(img, win)),
         Err(e) => {
             log::warn!("Windows.Graphics.Capture failed ({e}); falling back to PrintWindow");
-            let mut img = printwindow_capture(win)?;
-            if opts.include_cursor
-                && let Some((_, outer)) = window_bounds(win)
-            {
-                draw_cursor(
-                    &mut img,
-                    PxPoint {
-                        x: outer.x,
-                        y: outer.y,
-                    },
-                );
-            }
-            img
-        }
-    };
-    if let Some((frame, win_rect)) = window_bounds(win) {
-        // WGC returns the window's outer rect (including the invisible resize border on
-        // some builds). Keep only the visible DWM frame.
-        let off_x = frame.x - win_rect.x;
-        let off_y = frame.y - win_rect.y;
-        let (iw, ih) = (img.width as i32, img.height as i32);
-        if (iw, ih) != (frame.w, frame.h) && (iw, ih) == (win_rect.w, win_rect.h) {
-            img = img.crop(PxRect::new(off_x.max(0), off_y.max(0), frame.w, frame.h));
-        } else if (iw, ih) != (frame.w, frame.h) && iw > frame.w && ih > frame.h {
-            log::debug!(
-                "WGC frame {iw}x{ih} differs from frame bounds {}x{}; keeping full frame",
-                frame.w,
-                frame.h
-            );
         }
     }
+    let _dpi = crate::dpi::ThreadPerMonitorAware::new();
+    let (mut img, frame) = match printwindow_with_timeout(hwnd) {
+        Ok(printed) => printed,
+        Err(e) => {
+            log::warn!("PrintWindow failed ({e}); taking the window's part of the screen");
+            on_screen_picture(win)?
+        }
+    };
+    round_corners(&mut img, win, frame);
+    if opts.include_cursor {
+        let origin = PxPoint {
+            x: frame.x,
+            y: frame.y,
+        };
+        draw_cursor(&mut img, origin);
+    }
     Ok(img)
+}
+
+/// WGC returns the window's outer rect (including the invisible resize border on some
+/// builds). Keep only the visible DWM frame.
+fn crop_to_frame(img: Rgba, hwnd: HWND) -> Rgba {
+    let Some((frame, outer)) = window_bounds(hwnd) else {
+        return img;
+    };
+    let (iw, ih) = (img.width as i32, img.height as i32);
+    if (iw, ih) == (frame.w, frame.h) {
+        return img;
+    }
+    if (iw, ih) == (outer.w, outer.h) {
+        let (x, y) = (frame.x - outer.x, frame.y - outer.y);
+        return img.crop(PxRect::new(x.max(0), y.max(0), frame.w, frame.h));
+    }
+    log::debug!(
+        "WGC frame {iw}x{ih} differs from frame bounds {}x{}; keeping full frame",
+        frame.w,
+        frame.h
+    );
+    img
+}
+
+/// The last resort: the part of the screen `hwnd` is on, with whatever covers it.
+fn on_screen_picture(hwnd: HWND) -> anyhow::Result<(Rgba, PxRect)> {
+    let (frame, _) = window_bounds(hwnd).ok_or_else(|| anyhow::anyhow!("window has no bounds"))?;
+    // SAFETY: trivial query.
+    let minimized = unsafe { IsIconic(hwnd) }.as_bool();
+    if minimized || monitors::virtual_bounds().intersect(&frame).is_none() {
+        anyhow::bail!("the window is not on screen");
+    }
+    Ok((gdi_capture(frame)?, frame))
 }
 
 /// When a WGC attempt hangs (observed: `CreateCaptureSession` never returning on some
@@ -1812,6 +1863,11 @@ static WGC_GATE: crate::hang::HangGate =
 fn wgc_with_timeout(hwnd: Hwnd, include_cursor: bool) -> anyhow::Result<Rgba> {
     if crate::wgc_memo::known_hung() {
         anyhow::bail!("Windows.Graphics.Capture skipped (it hung on this PC recently)");
+    }
+    if crate::wgc_memo::retry_due() {
+        // Not on this capture's time: the retry may hang again.
+        probe_wgc();
+        anyhow::bail!("Windows.Graphics.Capture skipped (it hung on this PC before; retrying)");
     }
     match WGC_GATE.run("stinkshot-wgc", WGC_TIMEOUT, move || {
         crate::util::ensure_com();
@@ -1832,6 +1888,71 @@ fn wgc_with_timeout(hwnd: Hwnd, include_cursor: bool) -> anyhow::Result<Rgba> {
         }
         Err(e) => anyhow::bail!("Windows.Graphics.Capture: {e}"),
     }
+}
+
+/// Try Windows.Graphics.Capture once on a background thread and remember whether it works
+/// now (`wgc_memo`): for callers that skipped it because it hung on this PC before and a
+/// retry is due. Returns at once.
+pub fn probe_wgc() {
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("wgc-probe".into())
+        .spawn(|| {
+            match WGC_GATE.run("stinkshot-wgc", WGC_TIMEOUT, || {
+                crate::util::ensure_com();
+                open_and_close_wgc()
+            }) {
+                Ok(Ok(())) => {
+                    log::info!("Windows.Graphics.Capture works again on this PC");
+                    crate::wgc_memo::note_ok();
+                }
+                Ok(Err(e)) => log::info!("WGC probe failed (not a hang): {e}"),
+                Err(crate::hang::Hang::TimedOut) => {
+                    log::info!("Windows.Graphics.Capture still hangs on this PC");
+                    crate::wgc_memo::remember_hang();
+                }
+                Err(e) => log::info!("WGC probe not run: {e}"),
+            }
+            RUNNING.store(false, Ordering::Release);
+        });
+    if let Err(e) = spawned {
+        RUNNING.store(false, Ordering::Release);
+        log::warn!("WGC probe thread: {e}");
+    }
+}
+
+/// Make (and close) a WGC session for the primary monitor: the call that hangs.
+fn open_and_close_wgc() -> anyhow::Result<()> {
+    let primary = monitors::list()
+        .into_iter()
+        .find(|m| m.primary)
+        .ok_or_else(|| anyhow::anyhow!("no primary monitor"))?;
+    let (device, _) = create_hw_device()?;
+    // SAFETY: WinRT calls on live objects; the pool and session are closed before returning.
+    unsafe {
+        let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+        let item: GraphicsCaptureItem =
+            interop.CreateForMonitor(HMONITOR(primary.handle as *mut _))?;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+            &winrt_device(&device)?,
+            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            1,
+            item.Size()?,
+        )?;
+        let session = pool.CreateCaptureSession(&item)?;
+        let _ = session.Close();
+        let _ = pool.Close();
+    }
+    Ok(())
+}
+
+fn winrt_device(device: &ID3D11Device) -> anyhow::Result<IDirect3DDevice> {
+    let dxgi: IDXGIDevice = device.cast()?;
+    // SAFETY: plain call on a live device.
+    Ok(unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }?.cast()?)
 }
 
 /// First Windows 11 build: windows have rounded corners from here on.
@@ -1869,16 +1990,11 @@ fn os_build() -> u32 {
     })
 }
 
-/// The full rect of the monitor `hwnd` is on (or nearest to).
-fn window_monitor_rect(hwnd: HWND) -> Option<PxRect> {
-    let mut info = MONITORINFO {
-        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: `info` is a live MONITORINFO with its size set.
-    let ok =
-        unsafe { GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info) };
-    ok.as_bool().then(|| rect_from_win(&info.rcMonitor))
+/// The monitor `hwnd` is on (or nearest to).
+fn window_monitor(hwnd: HWND) -> Option<monitors::Monitor> {
+    // SAFETY: trivial query.
+    let handle = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }.0 as isize;
+    monitors::list().into_iter().find(|m| m.handle == handle)
 }
 
 /// Whether DWM draws `frame` with rounded corners: Windows 11 only, and not for a
@@ -1892,17 +2008,65 @@ fn has_rounded_corners(
     build >= WIN11_BUILD && !maximized && monitor != Some(frame)
 }
 
+/// Round the corners of a picture of `hwnd`'s frame where Windows does.
+fn round_corners(img: &mut Rgba, hwnd: HWND, frame: PxRect) {
+    let monitor = window_monitor(hwnd);
+    // SAFETY: trivial query.
+    let maximized = unsafe { IsZoomed(hwnd) }.as_bool();
+    if has_rounded_corners(
+        os_build(),
+        maximized,
+        frame,
+        monitor.as_ref().map(|m| m.rect),
+    ) {
+        // By the monitor's scale: a program that is not aware of it is stretched, but its
+        // corners are drawn by DWM like everyone else's.
+        let radius = 8.0 * monitor.map_or(1.0, |m| m.scale.max(1.0));
+        apply_corner_alpha(img, PxRect::new(0, 0, frame.w, frame.h), radius);
+    }
+}
+
+/// PrintWindow waits for the window's own thread, however long that program is busy.
+const PRINT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+/// No cooldown: a busy program says nothing about the next window.
+static PRINT_GATE: crate::hang::HangGate = crate::hang::HangGate::new(std::time::Duration::ZERO);
+
+fn printwindow_with_timeout(hwnd: Hwnd) -> anyhow::Result<(Rgba, PxRect)> {
+    // SAFETY: trivial query.
+    if unsafe { IsHungAppWindow(HWND(hwnd as *mut _)) }.as_bool() {
+        anyhow::bail!("the program is not responding");
+    }
+    PRINT_GATE.run("stinkshot-printwindow", PRINT_TIMEOUT, move || {
+        let _dpi = crate::dpi::ThreadPerMonitorAware::new();
+        printwindow_capture(HWND(hwnd as *mut _))
+    })?
+}
+
+/// The size `hwnd` draws itself at. Windows stretches a program that is not aware of the
+/// monitor's scale, so this can be smaller than its rect on screen.
+fn drawn_size(hwnd: HWND) -> Option<(i32, i32)> {
+    let mut r = RECT::default();
+    // SAFETY: `r` is a live local; this thread's DPI awareness is put back before returning.
+    let ok = unsafe {
+        let before = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(hwnd));
+        let ok = GetWindowRect(hwnd, &mut r).is_ok();
+        SetThreadDpiAwarenessContext(before);
+        ok
+    };
+    let r = rect_from_win(&r);
+    (ok && !r.is_empty()).then_some((r.w, r.h))
+}
+
 /// PrintWindow(PW_RENDERFULLCONTENT) fallback: asks the window to render itself (through DWM
-/// for modern apps), so occluded windows still work. The result covers the full window rect,
-/// is opaque, and gets rounded-corner alpha applied where Windows rounds the window
-/// (`has_rounded_corners`).
-fn printwindow_capture(hwnd: HWND) -> anyhow::Result<Rgba> {
+/// for modern apps), so occluded windows still work. Returns the visible frame, opaque, and
+/// where it is on screen.
+fn printwindow_capture(hwnd: HWND) -> anyhow::Result<(Rgba, PxRect)> {
     let (frame, outer) =
         window_bounds(hwnd).ok_or_else(|| anyhow::anyhow!("window has no bounds"))?;
-    let (w, h) = (outer.w, outer.h);
-    if w <= 0 || h <= 0 {
+    if outer.is_empty() || frame.is_empty() {
         anyhow::bail!("window has no visible area");
     }
+    let (w, h) = drawn_size(hwnd).unwrap_or((outer.w, outer.h));
     // SAFETY: GDI objects are released before returning; DIB bits are read while alive.
     let mut img = unsafe {
         let screen = GetDC(None);
@@ -1937,14 +2101,11 @@ fn printwindow_capture(hwnd: HWND) -> anyhow::Result<Rgba> {
         ReleaseDC(None, screen);
         result?
     };
-    // SAFETY: trivial queries.
-    let (maximized, dpi) = unsafe { (IsZoomed(hwnd).as_bool(), GetDpiForWindow(hwnd)) };
-    if has_rounded_corners(os_build(), maximized, frame, window_monitor_rect(hwnd)) {
-        let radius = 8.0 * dpi.max(96) as f32 / 96.0;
-        let rel = PxRect::new(frame.x - outer.x, frame.y - outer.y, frame.w, frame.h);
-        apply_corner_alpha(&mut img, rel, radius);
+    if (w, h) != (outer.w, outer.h) {
+        img = crate::portable::ocr::resize(&img, outer.w as u32, outer.h as u32);
     }
-    Ok(img)
+    let rel = PxRect::new(frame.x - outer.x, frame.y - outer.y, frame.w, frame.h);
+    Ok((img.crop(rel), frame))
 }
 
 fn window_bounds(hwnd: HWND) -> Option<(PxRect, PxRect)> {
@@ -1991,9 +2152,7 @@ fn wgc_capture(hwnd: HWND, include_cursor: bool) -> anyhow::Result<Rgba> {
     let (device, ctx) = create_hw_device()?;
     // SAFETY: WinRT/D3D calls on live objects; all resources are RAII wrappers closed on drop.
     unsafe {
-        let dxgi: IDXGIDevice = device.cast()?;
-        let winrt_device: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&dxgi)?.cast()?;
-
+        let winrt_device = winrt_device(&device)?;
         let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
         let item: GraphicsCaptureItem = interop.CreateForWindow(hwnd).map_err(|e| {
             anyhow::anyhow!("window cannot be captured (minimized, protected or closed): {e}")
@@ -2593,5 +2752,123 @@ mod tests {
     #[test]
     fn os_build_is_read() {
         assert!(os_build() >= 10240, "{}", os_build());
+    }
+
+    /// Windows stretches a program that is not aware of the monitor's scale; PrintWindow
+    /// draws it at its own size. The window is behind all others and all but transparent.
+    #[test]
+    #[ignore = "needs a desktop session with a scaled monitor"]
+    fn printwindow_fills_a_stretched_window() {
+        use windows::Win32::Foundation::{COLORREF, LPARAM, LRESULT, WPARAM};
+        use windows::Win32::Graphics::Gdi::CreateSolidBrush;
+        use windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_UNAWARE;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, HWND_BOTTOM,
+            LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOSIZE, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos, WNDCLASSW,
+            WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+        };
+        use windows::core::w;
+        unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, FillRect, HDC, PAINTSTRUCT};
+            use windows::Win32::UI::WindowsAndMessaging::{WM_PAINT, WM_PRINT, WM_PRINTCLIENT};
+            let fill = |dc: HDC| {
+                let all = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 300,
+                    bottom: 200,
+                };
+                // SAFETY: a live DC; the brush lives as long as the test.
+                unsafe { FillRect(dc, &all, CreateSolidBrush(COLORREF(0x0000_FF00))) };
+            };
+            // SAFETY: standard painting, default processing for the rest.
+            unsafe {
+                match m {
+                    WM_PAINT => {
+                        let mut ps = PAINTSTRUCT::default();
+                        fill(BeginPaint(h, &mut ps));
+                        let _ = EndPaint(h, &ps);
+                        LRESULT(0)
+                    }
+                    WM_PRINT | WM_PRINTCLIENT => {
+                        fill(HDC(w.0 as *mut _));
+                        LRESULT(0)
+                    }
+                    _ => DefWindowProcW(h, m, w, l),
+                }
+            }
+        }
+        let _dpi = crate::dpi::ThreadPerMonitorAware::new();
+        let scaled = monitors::list().into_iter().find(|m| m.scale > 1.0);
+        let Some(mon) = scaled else {
+            println!("no scaled monitor: nothing to check");
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let window = std::thread::spawn(move || {
+            // SAFETY: a plain window made, pumped and destroyed on this thread.
+            unsafe {
+                SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE);
+                let class = WNDCLASSW {
+                    lpfnWndProc: Some(proc),
+                    lpszClassName: w!("StinkshotPrintTest"),
+                    ..Default::default()
+                };
+                RegisterClassW(&class);
+                let h = CreateWindowExW(
+                    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+                    w!("StinkshotPrintTest"),
+                    w!(""),
+                    WS_POPUP,
+                    (mon.rect.x as f32 / mon.scale) as i32 + 50,
+                    (mon.rect.y as f32 / mon.scale) as i32 + 50,
+                    300,
+                    200,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+                SetLayeredWindowAttributes(h, COLORREF(0), 1, LWA_ALPHA).unwrap();
+                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+                SetWindowPos(h, Some(HWND_BOTTOM), 0, 0, 0, 0, flags).unwrap();
+                let _ = tx.send(h.0 as isize);
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                let mut msg = MSG::default();
+                while std::time::Instant::now() < until {
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        DispatchMessageW(&msg);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                let _ = DestroyWindow(h);
+            }
+        });
+        let hwnd = rx.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let win = HWND(hwnd as *mut _);
+        let (frame, outer) = window_bounds(win).unwrap();
+        println!(
+            "on screen {outer:?}, frame {frame:?}, drawn at {:?}",
+            drawn_size(win)
+        );
+        assert_eq!(drawn_size(win), Some((300, 200)));
+        let (img, at) = printwindow_with_timeout(hwnd).unwrap();
+        assert_eq!(at, frame);
+        assert_eq!((img.width as i32, img.height as i32), (frame.w, frame.h));
+        println!(
+            "top left {:?}, middle {:?}",
+            img.pixel(3, 3),
+            img.pixel(225, 150)
+        );
+        let corner = img.pixel(img.width - 3, img.height - 3);
+        assert_eq!(
+            corner,
+            [0, 255, 0, 255],
+            "the far corner is part of the window"
+        );
+        window.join().unwrap();
     }
 }

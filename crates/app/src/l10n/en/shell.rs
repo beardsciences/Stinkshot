@@ -162,6 +162,21 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.record.finish_failed" => "Could Not Finish the Recording",
         "shell.record.recovered" => "Recording Recovered",
         "shell.record.recovered.body" => "An unsaved recording was added to History.",
+        "shell.record.not_saved" => "Recording Not in History Yet",
+        "shell.record.not_saved.body" => "A recording from last time could not be saved.",
+        "shell.record.not_saved.tail" => "Stinkshot tries again at the next start.",
+        "shell.record.unreadable" => "Recording Was Cut Off",
+        "shell.record.unreadable.body" => {
+            "Stinkshot closed before it was finished, and the file does not play. It is kept for a week."
+        }
+        "shell.edits.kept" => "Unsaved Edits Are in History",
+        "shell.edits.kept.body" => {
+            "Stinkshot had to close. Your edits were saved as a new capture."
+        }
+        "shell.saved.unlisted" => "Recording Saved, but Not in History",
+        "shell.saved.unlisted.body" => {
+            "The file is in the History folder. Stinkshot will try to list it again."
+        }
         "shell.record.at_60" => "Recording at 60 FPS",
         "shell.record.mic_failed" => "Microphone Not Added",
         "shell.record.mic_failed.body" => "It could not be opened. Recording continues without it.",
@@ -202,6 +217,8 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.update.available.install" => "Restarts when done.",
         "shell.update.downloading" => "Downloading Stinkshot {tag}",
         "shell.update.downloading.body" => "Restarts when done.",
+        "shell.update.ready" => "Update Ready",
+        "shell.update.ready.body" => "It installs when your capture, recording or edits are done.",
         "shell.update.install_failed" => "Could Not Update",
         "shell.update.install_stopped" => "The installer closed before it finished.",
         "shell.update.install_failed.body" => "The download did not finish.",
@@ -220,6 +237,13 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.config.save_failed.body" => "The settings file could not be written.",
         "shell.config.save_failed.tail" => "Your changes apply until Stinkshot restarts.",
         "shell.config.save_failed" => "Could Not Save Settings",
+        "shell.config.reset" => "Some Settings Were Reset",
+        "shell.config.reset_all" => "Settings Were Reset",
+        "shell.config.reset.body" => "The settings file was damaged. The old file is kept.",
+        "shell.config.unread" => "Settings Could Not Be Read",
+        "shell.config.unread.body" => {
+            "Another program may be using the file. Until it can be read, Stinkshot uses the defaults and does not save changes."
+        }
         "shell.diagnostics.saved" => "Diagnostics Saved",
         "shell.diagnostics.saved.body" => "Saved as {name}. Attach it to your report.",
         "shell.diagnostics.failed" => "Could Not Save Diagnostics",
@@ -238,7 +262,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.update.current.body" => "Version {v} is the latest release.",
         "shell.tray.update_available" => "Update Available: {tag}",
         "shell.pin.opacity" => "Opacity {pct}%",
-        "shell.error.log_hint" => "Details are in the log (Settings > About > Show Log).",
+        "shell.error.log_hint" => "Details are in the log (Settings > Help > File Locations).",
         "shell.countdown.cancel" => "Esc to Cancel",
         "shell.hud.stop_trim" => "Stop and Trim",
         "shell.hud.resume" => "Resume",
@@ -253,8 +277,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.trim.save_prompt" => "Save This Recording?",
         "shell.trim.title" => "Trim Recording",
         "shell.trim.loading" => "Loading Preview",
-        "shell.trim.play" => "Play (Space)",
-        "shell.trim.pause" => "Pause (Space)",
+        "shell.trim.no_preview" => "No Preview",
         "shell.trim.reading" => "Reading Frames",
         "shell.trim.hint.in" => "In",
         "shell.trim.hint.out" => "Out",
@@ -279,6 +302,8 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.hud.stop_trim_key" => "Stop and Trim ({key})",
         "shell.hud.dropped" => "{summary} \u{b7} {n} Frames Skipped",
         "shell.hud.dropped_one" => "{summary} \u{b7} 1 Frame Skipped",
+        "shell.hud.mic_lost" => "Microphone Disconnected",
+        "shell.hud.system_lost" => "No Playback Device",
         "shell.trim.save_prompt.body" => {
             "Not saved yet. Save Untrimmed keeps the whole recording as {fmt}."
         }
@@ -302,6 +327,10 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.save.history_failed.elsewhere" => "It was saved to {dir} instead.",
         "shell.save.history_failed.clipboard" => "It was copied to the clipboard instead.",
         "shell.save.history_failed.lost" => "The capture was not kept.",
+        "shell.save.flattened" => "Annotations Not Editable",
+        "shell.save.flattened.body" => {
+            "The picture is saved, but its annotations can no longer be changed."
+        }
         "shell.saved.default_folder" => "Saved to Default Folder",
         "shell.history_dir.changed" => "History Folder Changed",
         "shell.history_dir.changed.body" => {
@@ -309,14 +338,11 @@ pub fn get(key: &str) -> Option<&'static str> {
         }
         "shell.history_dir.back" => "History Folder Available",
         "shell.history_dir.back.body" => "{dir} is connected again. Captures go there now.",
-        "shell.end_session.reason" => "Saving the recording",
+        "shell.end_session.reason" => "Saving your work",
         "shell.crash.body" => {
             "Stinkshot hit an internal error and had to close. Details are in the log: {log}"
         }
         "shell.discard.quit" => "An Editor Window has unsaved edits. Quit and discard them?",
-        "shell.discard.update" => {
-            "An Editor Window has unsaved edits. Update now and discard them?"
-        }
         "shell.clipboard.failed" => "Could Not Copy to Clipboard",
         "shell.save_as.failed" => "Could Not Save the File",
         "shell.save_as.failed.body" => "The file could not be written there. Try another folder.",
@@ -374,6 +400,9 @@ pub fn get(key: &str) -> Option<&'static str> {
         }
         "shell.item.recycle_failed" => {
             "Windows could not move it to the Recycle Bin, so it was kept. {why}"
+        }
+        "shell.item.recycle_failed_many" => {
+            "Windows could not move {n} of them to the Recycle Bin, so they were kept. {why}"
         }
         "shell.hotkey.row.invalid" => "Not a valid key combination. Record it again.",
         "shell.hotkey.row.duplicate" => "Also set for another action, so only one of them works.",
@@ -435,7 +464,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.tour.try.sensitive" => "Find Sensitive Info",
         "shell.tour.try.history" => "Edit Any Capture Later From History",
         "shell.tour.try_capture" => "Try a Capture",
-        "shell.tour.hotkeys.title" => "Capture With a Hotkey",
+        "shell.tour.hotkeys.title" => "Capture with a Hotkey",
         "shell.tour.hotkeys.body" => "Press {key} to capture a region, or click the tray icon.",
         "shell.tour.hotkeys.body_unset" => {
             "Set a region hotkey in Settings > Hotkeys, or use the tray icon."
@@ -570,6 +599,15 @@ pub const KEYS: &[&str] = &[
     "shell.record.finish_failed",
     "shell.record.recovered",
     "shell.record.recovered.body",
+    "shell.record.not_saved",
+    "shell.record.not_saved.body",
+    "shell.record.not_saved.tail",
+    "shell.record.unreadable",
+    "shell.record.unreadable.body",
+    "shell.edits.kept",
+    "shell.edits.kept.body",
+    "shell.saved.unlisted",
+    "shell.saved.unlisted.body",
     "shell.record.at_60",
     "shell.record.mic_failed",
     "shell.record.mic_failed.body",
@@ -602,6 +640,11 @@ pub const KEYS: &[&str] = &[
     "shell.config.save_failed.body",
     "shell.config.save_failed.tail",
     "shell.config.save_failed",
+    "shell.config.reset",
+    "shell.config.reset_all",
+    "shell.config.reset.body",
+    "shell.config.unread",
+    "shell.config.unread.body",
     "shell.diagnostics.saved",
     "shell.diagnostics.saved.body",
     "shell.diagnostics.failed",
@@ -620,6 +663,8 @@ pub const KEYS: &[&str] = &[
     "shell.update.available.install",
     "shell.update.downloading",
     "shell.update.downloading.body",
+    "shell.update.ready",
+    "shell.update.ready.body",
     "shell.update.install_failed",
     "shell.update.install_stopped",
     "shell.update.install_failed.body",
@@ -649,8 +694,7 @@ pub const KEYS: &[&str] = &[
     "shell.trim.save_prompt",
     "shell.trim.title",
     "shell.trim.loading",
-    "shell.trim.play",
-    "shell.trim.pause",
+    "shell.trim.no_preview",
     "shell.trim.reading",
     "shell.trim.hint.in",
     "shell.trim.hint.out",
@@ -675,6 +719,8 @@ pub const KEYS: &[&str] = &[
     "shell.hud.stop_trim_key",
     "shell.hud.dropped",
     "shell.hud.dropped_one",
+    "shell.hud.mic_lost",
+    "shell.hud.system_lost",
     "shell.trim.save_prompt.body",
     "shell.trim.keep",
     "shell.scroll.stitching",
@@ -688,6 +734,8 @@ pub const KEYS: &[&str] = &[
     "shell.save.history_failed.elsewhere",
     "shell.save.history_failed.clipboard",
     "shell.save.history_failed.lost",
+    "shell.save.flattened",
+    "shell.save.flattened.body",
     "shell.saved.default_folder",
     "shell.history_dir.changed",
     "shell.history_dir.changed.body",
@@ -696,7 +744,6 @@ pub const KEYS: &[&str] = &[
     "shell.end_session.reason",
     "shell.crash.body",
     "shell.discard.quit",
-    "shell.discard.update",
     "shell.clipboard.failed",
     "shell.save_as.failed",
     "shell.save_as.failed.body",
@@ -733,6 +780,7 @@ pub const KEYS: &[&str] = &[
     "shell.ocr.unavailable",
     "shell.ocr.none.body",
     "shell.item.recycle_failed",
+    "shell.item.recycle_failed_many",
     "shell.hotkey.row.invalid",
     "shell.hotkey.row.duplicate",
     "shell.hotkey.row.in_use",

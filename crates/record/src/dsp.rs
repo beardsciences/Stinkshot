@@ -207,17 +207,36 @@ pub fn to_pcm16(samples: &[f32], out: &mut Vec<u8>) {
     }
 }
 
-/// Largest rate correction applied to a block (0.5 %, well under what is audible).
-const MAX_DRIFT: f64 = 0.005;
-/// A queue surplus below this (10 ms) is normal packet jitter, not drift.
-const DRIFT_MARGIN_FRAMES: usize = (OUT_RATE as usize) / 100;
+/// Largest correction of the speed (0.5 %, well under what is audible).
+const MAX_STRETCH: f64 = 0.005;
+/// What a queue should still hold at its emptiest (7.5 ms), and how far off that is fine.
+const CUSHION_FRAMES: usize = (OUT_RATE as usize) * 3 / 400;
+const CUSHION_SLACK: usize = CUSHION_FRAMES / 3;
+/// Sound starts with twice that queued: how the packets arrive is not known yet.
+const START_FRAMES: usize = 2 * CUSHION_FRAMES;
+/// The emptiest moment is looked for over this much output (1 s).
+const WINDOW_FRAMES: usize = OUT_RATE as usize;
 
-/// Per-source FIFO of stereo frames that is pulled at the output clock. Underruns pad with
-/// silence; a queue that runs further ahead than `max_lead_frames` (the device clock is
-/// faster than ours) is trimmed from the oldest end to keep sync.
+/// Per-source FIFO of stereo frames that is pulled at the output clock.
+///
+/// A device hands over 10 ms packets, and both the thread that collects them and the one
+/// that pulls run a few ms late at random, so the queue's level swings by 20 ms while
+/// everything is in order. What counts is its emptiest moment: at zero there is a gap in
+/// the sound, well above zero the sound is later than it needs to be. The queue plays a
+/// touch slower or faster to keep that moment near `CUSHION_FRAMES`, which also takes up
+/// the difference between the device's clock and ours.
 #[derive(Default)]
 pub struct SourceQueue {
     q: std::collections::VecDeque<f32>,
+    /// Sound is coming out. Otherwise the queue is empty or filling up.
+    flowing: bool,
+    /// Level at the last pull while filling up.
+    filled: usize,
+    /// Lowest level left by a pull in this window, and the output it covers.
+    lowest: usize,
+    window: usize,
+    /// Frames to take beyond the output (or, negative, to hold back), a few per pull.
+    owed: i64,
 }
 
 impl SourceQueue {
@@ -231,53 +250,92 @@ impl SourceQueue {
 
     pub fn clear(&mut self) {
         self.q.clear();
+        self.flowing = false;
+        self.filled = 0;
     }
 
-    /// Pull exactly `frames` frames (interleaved) into `out`.
-    ///
-    /// Device clocks drift against the output clock, so small mismatches are absorbed by
-    /// resampling the block by at most `MAX_DRIFT` instead of splicing: a persistent
-    /// surplus is consumed slightly faster (squeeze), a shortfall of a frame or two is
-    /// stretched. Larger underruns pad with silence.
+    /// Pull exactly `frames` frames (interleaved) into `out`: silence while the source has
+    /// none. A queue that runs further ahead than `max_lead_frames` loses its oldest sound.
     pub fn pull(&mut self, frames: usize, max_lead_frames: usize, out: &mut Vec<f32>) {
         out.clear();
         let have = self.len_frames();
-        let max_adjust = (frames as f64 * MAX_DRIFT) as usize;
-        let n_in = if have >= frames {
-            let surplus = have - frames;
-            if surplus > DRIFT_MARGIN_FRAMES {
-                frames + ((surplus - DRIFT_MARGIN_FRAMES) / 16).min(max_adjust)
-            } else {
-                frames
-            }
-        } else if have > 1 && frames - have <= max_adjust {
-            have
+        if self.flowing {
+            self.play(frames, have, out);
         } else {
-            // Real underrun: handled by the padding branch below.
-            frames
-        };
-        if n_in != frames && n_in > 1 && frames > 1 {
-            let src: Vec<f32> = self.q.drain(..n_in * 2).collect();
-            let step = (n_in - 1) as f64 / (frames - 1) as f64;
-            for i in 0..frames {
-                let p = i as f64 * step;
-                let a = (p.floor() as usize).min(n_in - 1);
-                let b = (a + 1).min(n_in - 1);
-                let t = (p - a as f64) as f32;
-                for c in 0..2 {
-                    let (x, y) = (src[a * 2 + c], src[b * 2 + c]);
-                    out.push(x + (y - x) * t);
-                }
-            }
-        } else {
-            let take = have.min(frames);
-            out.extend(self.q.drain(..take * 2));
-            out.resize(frames * 2, 0.0);
+            self.start(frames, have, out);
         }
+        out.resize(frames * 2, 0.0);
         let left = self.len_frames();
         if left > max_lead_frames {
-            let drop = left - max_lead_frames;
-            self.q.drain(..drop * 2);
+            self.q.drain(..(left - max_lead_frames) * 2);
+            self.look_again(0);
+        } else if self.flowing && self.owed == 0 {
+            self.lowest = self.lowest.min(left);
+            self.window += frames;
+            if left < CUSHION_SLACK || self.window >= WINDOW_FRAMES {
+                let off = self.lowest as i64 - CUSHION_FRAMES as i64;
+                let fine = off.unsigned_abs() as usize <= CUSHION_SLACK;
+                self.look_again(if fine { 0 } else { off });
+            }
+        }
+    }
+
+    fn look_again(&mut self, owed: i64) {
+        self.owed = owed;
+        self.lowest = usize::MAX;
+        self.window = 0;
+    }
+
+    /// Sound arrives in an idle queue: it begins once `START_FRAMES` can stay behind, or
+    /// when that was all of it (a click).
+    fn start(&mut self, frames: usize, have: usize, out: &mut Vec<f32>) {
+        let complete = have == self.filled;
+        self.filled = have;
+        if have == 0 || (have < START_FRAMES && !complete) {
+            return;
+        }
+        let silence = (frames + START_FRAMES).saturating_sub(have);
+        let silence = if complete { 0 } else { silence.min(frames) };
+        out.resize(silence * 2, 0.0);
+        let take = have.min(frames - silence);
+        out.extend(self.q.drain(..take * 2));
+        self.flowing = take < have;
+        self.filled = 0;
+        self.look_again(0);
+    }
+
+    fn play(&mut self, frames: usize, have: usize, out: &mut Vec<f32>) {
+        let most = ((frames as f64 * MAX_STRETCH) as i64).max(1);
+        let extra = self.owed.clamp(-most, most);
+        let mut take = (frames as i64 + extra).max(1) as usize;
+        if take <= have {
+            self.owed -= extra;
+        } else if have * 10 >= frames * 9 {
+            // A little short: slower for a moment instead of a gap.
+            take = have;
+            self.look_again(-(CUSHION_FRAMES as i64));
+        } else {
+            // The source stopped (nothing plays any more) or stalled.
+            out.extend(self.q.drain(..));
+            self.flowing = false;
+            self.filled = 0;
+            return;
+        }
+        if take == frames || take < 2 || frames < 2 {
+            out.extend(self.q.drain(..take * 2));
+            return;
+        }
+        let src: Vec<f32> = self.q.drain(..take * 2).collect();
+        let step = (take - 1) as f64 / (frames - 1) as f64;
+        for i in 0..frames {
+            let p = i as f64 * step;
+            let a = (p as usize).min(take - 1);
+            let b = (a + 1).min(take - 1);
+            let t = (p - a as f64) as f32;
+            for c in 0..2 {
+                let (x, y) = (src[a * 2 + c], src[b * 2 + c]);
+                out.push(x + (y - x) * t);
+            }
         }
     }
 }
@@ -429,34 +487,136 @@ mod tests {
     #[test]
     fn source_queue_pads_and_trims() {
         let mut q = SourceQueue::default();
-        q.push(&[1.0, 1.0, 2.0, 2.0]);
         let mut out = Vec::new();
+        q.push(&[1.0, 1.0, 2.0, 2.0]);
+        // More may be on its way.
+        q.pull(3, 10, &mut out);
+        assert_eq!(out, vec![0.0; 6]);
+        // It was all: a click is played whole, then silence.
         q.pull(3, 10, &mut out);
         assert_eq!(out, vec![1.0, 1.0, 2.0, 2.0, 0.0, 0.0]);
         assert_eq!(q.len_frames(), 0);
-        // lead trimming keeps the newest frames
-        q.push(&(0..20).map(|i| i as f32).collect::<Vec<_>>()); // 10 frames
+        // Lead trimming keeps the newest frames.
+        q.push(&(0..2000).map(|i| i as f32).collect::<Vec<_>>()); // 1000 frames
         q.pull(1, 4, &mut out);
         assert_eq!(out, vec![0.0, 1.0]);
         assert_eq!(q.len_frames(), 4);
         q.pull(1, 4, &mut out);
-        assert_eq!(out, vec![12.0, 13.0]);
+        assert_eq!(out, vec![1992.0, 1993.0]);
+    }
+
+    #[test]
+    fn sound_starts_with_a_cushion_and_without_a_gap() {
+        let mut q = SourceQueue::default();
+        let mut out = Vec::new();
+        q.push(&[0.5; 960]);
+        q.pull(960, 4800, &mut out);
+        assert!(out.iter().all(|s| *s == 0.0));
+        q.push(&[0.5; 1920]);
+        q.pull(960, 4800, &mut out);
+        // Silence, then sound to the end of the block and more of it queued.
+        let first = out.iter().position(|s| *s != 0.0).unwrap();
+        assert!(first > 0 && out[first..].iter().all(|s| *s == 0.5));
+        assert_eq!(q.len_frames(), START_FRAMES);
     }
 
     #[test]
     fn source_queue_absorbs_small_drift_without_silence() {
-        // A source one frame short of a 960-frame block is stretched, not padded.
         let mut q = SourceQueue::default();
-        q.push(&vec![0.5f32; 959 * 2]);
         let mut out = Vec::new();
+        q.push(&vec![0.5f32; (1000 + START_FRAMES) * 2]);
+        q.pull(1000, 4800, &mut out);
+        assert_eq!(q.len_frames(), START_FRAMES);
+        // 1 % short of a block: stretched, not padded.
+        q.push(&vec![0.5f32; (950 - START_FRAMES) * 2]);
         q.pull(960, 4800, &mut out);
         assert_eq!(out.len(), 960 * 2);
         assert!(out.iter().all(|s| (*s - 0.5).abs() < 1e-6));
-        // A persistent surplus is squeezed: more input is consumed than output produced.
-        q.push(&vec![0.5f32; 4000 * 2]);
+        // A lasting surplus is used up: more goes in than comes out.
+        q.push(&vec![0.5f32; 3000 * 2]);
+        for _ in 0..1200 {
+            q.pull(960, 48_000, &mut out);
+            assert!(out.iter().all(|s| (*s - 0.5).abs() < 1e-6));
+            q.push(&[0.5; 1920]);
+        }
+        // The source stops: what is left is played, then silence.
+        let left = q.len_frames();
+        // (960 of it was pushed after the last pull.)
+        assert!(left - 960 <= CUSHION_FRAMES + CUSHION_SLACK, "{left}");
+        q.pull(left + 960, 48_000, &mut out);
+        assert_eq!(out.iter().filter(|s| **s != 0.0).count(), left * 2);
         q.pull(960, 48_000, &mut out);
-        assert_eq!(out.len(), 960 * 2);
-        assert!(q.len_frames() < 4000 - 960);
-        assert!(q.len_frames() > 4000 - 960 - 960 / 100);
+        assert!(out.iter().all(|s| *s == 0.0));
+    }
+
+    /// Continuous sound through a queue for `secs`, as the capture and mixer threads move
+    /// it: 10 ms packets picked up every 5 ms or so, pulled about every 20 ms, both late by
+    /// a few ms at random, from a device clock `ppm` faster than ours. Returns the silent
+    /// gaps in what came out, the frames that went in and not out, and the queue's mean level
+    /// after a pull (ms).
+    fn simulate(secs: u64, ppm: f64) -> (usize, usize, f64) {
+        let mut seed = 0x2545_f491u32;
+        let mut late = |max_us: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            // Mostly a little, now and then the whole of it.
+            u64::from(if seed.is_multiple_of(50) {
+                max_us
+            } else {
+                seed / 7 % (max_us / 4)
+            })
+        };
+        let packet_us = 10_000.0 / (1.0 + ppm / 1e6);
+        let packet = vec![0.5f32; 960];
+        let mut q = SourceQueue::default();
+        let (mut packets, mut pushed) = (0u64, 0usize);
+        let (mut next_poll, mut next_mix) = (0u64, 3_000u64);
+        let mut emitted = 0u64;
+        let mut out = Vec::new();
+        let (mut gaps, mut sound, mut silent) = (0, false, false);
+        let (mut heard, mut level, mut pulls) = (0usize, 0usize, 0usize);
+        while next_mix < secs * 1_000_000 {
+            if next_poll <= next_mix {
+                while (packets + 1) as f64 * packet_us <= next_poll as f64 {
+                    q.push(&packet);
+                    pushed += 480;
+                    packets += 1;
+                }
+                next_poll += 5_000 + late(8_000);
+                continue;
+            }
+            let required = next_mix * 48 / 1000 - emitted;
+            if required >= 960 {
+                q.pull(required as usize, OUT_RATE as usize / 10, &mut out);
+                emitted += required;
+                level += q.len_frames();
+                pulls += 1;
+                for f in out.as_chunks::<2>().0 {
+                    if f[0] == 0.0 {
+                        gaps += usize::from(sound && !silent);
+                        silent = true;
+                    } else {
+                        (sound, silent) = (true, false);
+                        heard += 1;
+                    }
+                }
+            }
+            next_mix += 10_000 + late(8_000);
+        }
+        let lost = (pushed - q.len_frames()).saturating_sub(heard);
+        (gaps, lost, level as f64 / pulls as f64 / 48.0)
+    }
+
+    #[test]
+    fn steady_sound_has_no_gaps() {
+        // Before Dec 2026 (no cushion): 70 gaps in these two minutes.
+        for ppm in [0.0, 100.0, -100.0] {
+            let (gaps, used_up, level) = simulate(120, ppm);
+            println!("{ppm} ppm: {gaps} gaps, {used_up} frames used up, {level:.1} ms queued");
+            assert_eq!(gaps, 0, "{ppm} ppm");
+            assert!(level < 25.0, "{level:.1} ms behind");
+            assert!(used_up < 2 * 48_000 / 10, "{used_up}");
+        }
     }
 }

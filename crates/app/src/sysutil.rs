@@ -86,22 +86,26 @@ pub fn system_dpi() -> u32 {
     if d == 0 { 96 } else { d }
 }
 
-/// Move a file to the Recycle Bin, without UI when it can go there. Where Windows would
-/// delete it for good instead (network shares, removable drives, a full or disabled bin) it
-/// asks first, and No is an error here. Errors if the shell refused or the file is still
-/// there afterwards.
-pub fn recycle(path: &std::path::Path) -> anyhow::Result<()> {
+/// Move files to the Recycle Bin in one operation, without UI when they can go there. Where
+/// Windows would delete them for good instead (network shares, removable drives, a full or
+/// disabled bin) it asks first, once for all of them, and No is an error here. Files that
+/// are already gone are skipped. On an error some files may have gone: check which are left.
+pub fn recycle(paths: &[std::path::PathBuf]) -> anyhow::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows::Win32::UI::Shell::{
         FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
         FOF_WANTNUKEWARNING, SHFILEOPSTRUCTW, SHFileOperationW,
     };
-    if !path.exists() {
+    let present: Vec<_> = paths.iter().filter(|p| p.exists()).collect();
+    if present.is_empty() {
         return Ok(());
     }
     // pFrom is a list of NUL-terminated paths ending with an extra NUL.
-    let mut from: Vec<u16> = path.as_os_str().encode_wide().collect();
-    from.extend([0, 0]);
+    let mut from: Vec<u16> = Vec::new();
+    for p in &present {
+        from.extend(p.as_os_str().encode_wide().chain([0]));
+    }
+    from.push(0);
     let mut op = SHFILEOPSTRUCTW {
         wFunc: FO_DELETE,
         pFrom: PCWSTR(from.as_ptr()),
@@ -117,14 +121,13 @@ pub fn recycle(path: &std::path::Path) -> anyhow::Result<()> {
     };
     // SAFETY: `from` is double-NUL terminated and outlives the call; no other pointers set.
     let rc = unsafe { SHFileOperationW(&mut op) };
-    if rc != 0 || op.fAnyOperationsAborted.as_bool() {
+    let aborted = op.fAnyOperationsAborted.as_bool();
+    if let Some(left) = present.iter().find(|p| p.exists()) {
         anyhow::bail!(
-            "could not move {} to the Recycle Bin (code {rc})",
-            path.display()
+            "could not move {} to the Recycle Bin (code {rc}, aborted: {aborted}, {} files asked for)",
+            left.display(),
+            present.len()
         );
-    }
-    if path.exists() {
-        anyhow::bail!("{} is still there after recycling", path.display());
     }
     Ok(())
 }

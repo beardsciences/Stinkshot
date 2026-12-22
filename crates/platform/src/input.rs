@@ -4,21 +4,17 @@ use std::time::Instant;
 
 use stinkshot_core::PxPoint;
 use windows::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
     VK_LBUTTON, VK_RBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, HHOOK,
-    KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
-    SM_SWAPBUTTON, SetCursorPos, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
-    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN,
-    WM_SYSKEYUP, WM_USER,
+    CallNextHookEx, GetCursorPos, GetSystemMetrics, KBDLLHOOKSTRUCT, MSLLHOOKSTRUCT, SM_SWAPBUTTON,
+    SetCursorPos, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
+use crate::hook_thread::HookThread;
 use crate::portable::input::fixed_key_label;
 pub use crate::portable::input::{InputEvent, KeyRole, MouseButton, key_role};
 
@@ -109,8 +105,7 @@ pub fn scroll_at(at: PxPoint, notches: i32) {
 /// dropping the guard uninstalls the hooks. Hook callbacks must return quickly (push to
 /// the channel and call next hook).
 pub struct InputHook {
-    thread_id: u32,
-    join: Option<std::thread::JoinHandle<()>>,
+    _thread: HookThread,
 }
 
 struct HookState {
@@ -231,87 +226,20 @@ pub fn key_label(vk: u32, scan: u32, extended: bool) -> String {
 
 impl InputHook {
     pub fn install(tx: Sender<(Instant, InputEvent)>) -> anyhow::Result<InputHook> {
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<anyhow::Result<u32>>();
-        let join = std::thread::Builder::new()
-            .name("stinkshot-input-hook".into())
-            .spawn(move || hook_thread(tx, ready_tx))
-            .map_err(|e| anyhow::anyhow!("spawn input hook thread: {e}"))?;
-        match ready_rx.recv_timeout(std::time::Duration::from_secs(5)) {
-            Ok(Ok(thread_id)) => Ok(InputHook {
-                thread_id,
-                join: Some(join),
-            }),
-            Ok(Err(e)) => {
-                let _ = join.join();
-                Err(e)
-            }
-            // `ready_rx` is dropped on return, so if the thread installs its hooks later its
-            // `ready.send` fails and it unhooks and exits on its own.
-            Err(e) => Err(anyhow::anyhow!("input hook thread did not start: {e}")),
-        }
-    }
-}
-
-fn hook_thread(tx: Sender<(Instant, InputEvent)>, ready: Sender<anyhow::Result<u32>>) {
-    STATE.with(|s| {
-        *s.borrow_mut() = Some(HookState {
+        let state = HookState {
             tx,
             down: [false; 256],
-        })
-    });
-    // SAFETY: hooks are installed and removed on this same thread, which pumps messages below.
-    unsafe {
-        let hmod = GetModuleHandleW(None).ok().map(|m| m.into());
-        let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), hmod, 0);
-        let kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), hmod, 0);
-        let (mouse, kb): (HHOOK, HHOOK) = match (mouse, kb) {
-            (Ok(m), Ok(k)) => (m, k),
-            (m, k) => {
-                if let Ok(m) = m {
-                    let _ = UnhookWindowsHookEx(m);
-                }
-                if let Ok(k) = k {
-                    let _ = UnhookWindowsHookEx(k);
-                }
-                let _ = ready.send(Err(anyhow::anyhow!("SetWindowsHookExW failed")));
-                return;
-            }
         };
-        // Create this thread's message queue before announcing the thread id, so a WM_QUIT
-        // posted right after install cannot fail with ERROR_INVALID_THREAD_ID.
-        let mut msg = MSG::default();
-        let _ = PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE);
-        if ready.send(Ok(GetCurrentThreadId())).is_err() {
-            // The installer gave up waiting (timeout): nobody owns these hooks.
-            let _ = UnhookWindowsHookEx(mouse);
-            let _ = UnhookWindowsHookEx(kb);
-            STATE.with(|s| *s.borrow_mut() = None);
-            return;
-        }
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-        let _ = UnhookWindowsHookEx(mouse);
-        let _ = UnhookWindowsHookEx(kb);
-    }
-    STATE.with(|s| *s.borrow_mut() = None);
-}
-
-impl Drop for InputHook {
-    fn drop(&mut self) {
-        // SAFETY: posting WM_QUIT to our own hook thread.
-        let posted =
-            unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_ok();
-        if let Some(j) = self.join.take() {
-            if posted {
-                let _ = j.join();
-            } else {
-                // Without a quit message the thread would never leave GetMessageW and a
-                // join would hang the caller; leave it detached.
-                log::warn!("input hook thread could not be told to quit");
-            }
-        }
+        let thread = HookThread::start(
+            "stinkshot-input-hook",
+            &[
+                (WH_MOUSE_LL, Some(mouse_proc)),
+                (WH_KEYBOARD_LL, Some(keyboard_proc)),
+            ],
+            move |_| STATE.with(|s| *s.borrow_mut() = Some(state)),
+            |_, _| {},
+        )?;
+        Ok(InputHook { _thread: thread })
     }
 }
 

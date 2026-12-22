@@ -83,7 +83,9 @@ On the SDR monitor every path returns the exact source colors, before and after.
   because WGC hangs on this PC): exact colors on both monitors.
 - Recorder (`cargo run -p stinkshot-record --example hdr_record_probe --release -- X Y W H 3`,
   DXGI fallback): identical results on the HDR and SDR monitor (132,227,108 / 128,128,128 /
-  255,255,253). The small green error is the H.264 YUV round trip and happens on SDR too.
+  255,255,253). The small green error came from reading the test clip with the BT.601 matrix,
+  as Media Foundation does for small video; fixed Dec 21 2026 (`frames.rs`, and the file now
+  names its colours).
 - Unit tests: `hdr::tests` (half conversions, sRGB round trip, white level identity for SDR
   content at 80 to 480 nits, roll-off monotonic luminance / falling saturation / continuity /
   hue order, highlights not hard-clipped, parallel bands match serial, GDI seed round trip) and

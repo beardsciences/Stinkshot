@@ -14,6 +14,8 @@
 pub mod ui_hotkey;
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
@@ -40,6 +42,15 @@ const CONTENT_MAX_W: f32 = 760.0;
 const REPO_URL: &str = "https://code.mccullough.dev/christian/stinkshot";
 /// Windows Settings > Time & language > Language & region, where text recognition is added.
 pub(crate) const LANGUAGE_SETTINGS_URI: &str = "ms-settings:regionlanguage";
+/// Opens the Windows page that lists what starts with Windows.
+const STARTUP_APPS_URI: &str = "ms-settings:startupapps";
+
+/// Open a page of Windows Settings.
+fn open_windows_settings(uri: &str) {
+    if let Err(e) = system::open_path(std::path::Path::new(uri)) {
+        log::warn!("open {uri}: {e:#}");
+    }
+}
 const ISSUES_URL: &str = "https://code.mccullough.dev/christian/stinkshot/issues";
 const DEFAULT_ACCENTS: [&str; 4] = ["#7fd36a", "#4cc2ff", "#ffb454", "#c49cff"];
 
@@ -326,7 +337,7 @@ fn preset_combo<T: Copy + PartialEq>(
     v: &mut T,
     presets: &[T],
     label: fn(T) -> String,
-) {
+) -> egui::Response {
     let mut options: Vec<T> = presets.to_vec();
     if !options.contains(v) {
         options.push(*v);
@@ -344,6 +355,7 @@ fn preset_combo<T: Copy + PartialEq>(
             }
         });
     widgets::combo_refocus(&combo.response);
+    combo.response
 }
 
 /// Whether retention `new` (days, GB; 0 = no limit) deletes sooner than `old` in either
@@ -501,12 +513,50 @@ pub struct SettingsWindow {
     search_scores: Vec<(Section, u32)>,
     /// Tighter Keep Captures For / Storage Limit values that are not saved yet.
     retention: Option<PendingRetention>,
+    /// Apply or Cancel was pressed: focus the first retention row's list next frame.
+    focus_retention: bool,
+    startup: StartupCheck,
     pub(crate) place: uc::Placement,
 }
 
+/// Whether Windows skips Start with Windows because the user turned it off in Task Manager.
+/// Asked on a thread (slow in the Store build), again every second the page is drawn.
+#[derive(Default)]
+struct StartupCheck {
+    blocked: Arc<AtomicBool>,
+    at: Option<Instant>,
+}
+
+impl StartupCheck {
+    fn blocked(&mut self, ctx: &egui::Context) -> bool {
+        const EVERY: Duration = Duration::from_secs(1);
+        if self.at.is_none_or(|t| t.elapsed() >= EVERY) {
+            // One more look after the last frame: a switch just flipped is applied by then.
+            if self.at.is_none_or(|t| t.elapsed() >= 2 * EVERY) {
+                ctx.request_repaint_after(EVERY);
+            }
+            self.at = Some(Instant::now());
+            let (blocked, ctx) = (self.blocked.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let now = system::autostart_blocked();
+                if blocked.swap(now, Ordering::Relaxed) != now {
+                    ctx.request_repaint();
+                }
+            });
+        }
+        self.blocked.load(Ordering::Relaxed)
+    }
+}
+
 impl SettingsWindow {
-    pub fn new(shared: &Shared) -> Self {
-        let _ = shared;
+    /// As if Start with Windows were turned off in Task Manager (`surface_shots`).
+    #[cfg(test)]
+    pub fn soak_startup_blocked(&mut self) {
+        self.startup.blocked.store(true, Ordering::Relaxed);
+        self.startup.at = Some(Instant::now() + Duration::from_secs(3600));
+    }
+
+    pub fn new() -> Self {
         Self {
             section: Section::General,
             hotkey_errors: Vec::new(),
@@ -533,6 +583,8 @@ impl SettingsWindow {
             focus_prev: false,
             search_scores: Vec::new(),
             retention: None,
+            focus_retention: false,
+            startup: StartupCheck::default(),
             place: uc::Placement::under_cursor(),
         }
     }
@@ -788,12 +840,9 @@ impl Surface for SettingsWindow {
         uc::root_ui(ctx, p.bg, |ui, rect| {
             let nav = egui::Rect::from_min_size(
                 rect.min + vec2(0.0, 8.0),
-                vec2(NAV_W, rect.height() - 8.0),
+                vec2(uc::sidebar_width(NAV_W, rect.width()), rect.height() - 8.0),
             );
-            let content = egui::Rect::from_min_max(
-                pos2(rect.left() + NAV_W, rect.top() + 8.0),
-                rect.right_bottom(),
-            );
+            let content = egui::Rect::from_min_max(nav.right_top(), rect.right_bottom());
 
             // Content layer (rounded top-left like the History window).
             ui.painter().rect_filled(
@@ -811,7 +860,7 @@ impl Surface for SettingsWindow {
             // Search, above the pages like Windows Settings.
             let search_rect = egui::Rect::from_min_size(
                 pos2(nav.left() + 12.0, nav.top() + 8.0),
-                vec2(NAV_W - 24.0, 34.0),
+                vec2(nav.width() - 24.0, 34.0),
             );
             self.search_box(ui, search_rect, shared, accent, focus_search);
             let searching = !search::Query::parse(&self.search).is_empty();
@@ -819,8 +868,10 @@ impl Surface for SettingsWindow {
             // Navigation.
             let mut y = search_rect.bottom() + 10.0;
             for (sec, name) in SECTIONS {
-                let r =
-                    egui::Rect::from_min_size(pos2(nav.left() + 12.0, y), vec2(NAV_W - 24.0, 36.0));
+                let r = egui::Rect::from_min_size(
+                    pos2(nav.left() + 12.0, y),
+                    vec2(nav.width() - 24.0, 36.0),
+                );
                 y += 38.0;
                 let resp = ui.interact(r, ui.scope_id().with(("nav", name)), Sense::click());
                 let selected = sec == section && !searching;
@@ -865,11 +916,16 @@ impl Surface for SettingsWindow {
                         );
                     }
                 }
-                ui.painter().text(
-                    pos2(r.left() + 26.0, r.center().y),
-                    Align2::LEFT_CENTER,
+                let g = uc::one_line(
+                    ui.painter(),
                     l10n::lookup(name),
                     uc::font(13.0),
+                    p.text,
+                    r.width() - 26.0 - 8.0,
+                );
+                ui.painter().galley(
+                    pos2(r.left() + 26.0, r.center().y - g.size().y / 2.0),
+                    g,
                     p.text,
                 );
                 if resp.clicked() {
@@ -917,6 +973,7 @@ impl Surface for SettingsWindow {
                         ui.spacing_mut().slider_width = 180.0;
                         if !query.is_empty() {
                             self.search_results(ui, shared, &query, key_consumed);
+                            uc::follow_focus(ui);
                             return;
                         }
                         ui.label(
@@ -932,6 +989,7 @@ impl Surface for SettingsWindow {
                         ui.add_space(6.0);
                         self.page(section, ui, shared, key_consumed);
                         ui.add_space(24.0);
+                        uc::follow_focus(ui);
                     });
             });
         });
@@ -1069,6 +1127,7 @@ impl SettingsWindow {
         crate::a11y::name_from_placeholder(&te.inner);
         if focus {
             te.inner.request_focus();
+            uc::select_all(ui.ctx(), id, &self.search);
         }
         if te.inner.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.search.clear();
@@ -1166,13 +1225,14 @@ impl SettingsWindow {
                 Icon::Search,
                 p.text_secondary,
             );
-            ui.painter().text(
+            let r = ui.painter().text(
                 pos2(c.x, c.y + 48.0),
                 Align2::CENTER_TOP,
                 tr!("settings.search.none"),
                 theme::semibold(18.0),
                 p.text,
             );
+            crate::a11y::painted_label(ui, "no_results", r, tr!("settings.search.none"));
         }
         // A new query can reorder the pages: draw again with the fresh order.
         if search::order(&pages, &scores) != search::order(&pages, &self.search_scores) {
@@ -1293,10 +1353,11 @@ fn after_capture_rows(ui: &mut Ui, c: &mut stinkshot_core::config::Capture) {
 /// A small "?" beside the File Name Pattern field: hovering lists the tokens, so the row's
 /// description stays one line.
 fn tokens_info(ui: &mut Ui) {
-    let (rect, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+    // Focusable, so the keyboard can read the list too.
+    let (rect, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::FOCUSABLE);
     let (dark, _) = theme::current(ui.ctx());
     let p = theme::palette(dark);
-    let col = if resp.hovered() {
+    let col = if resp.hovered() || resp.has_focus() {
         p.text
     } else {
         p.text_secondary
@@ -1317,7 +1378,12 @@ fn tokens_info(ui: &mut Ui) {
             tr!("settings.capture.pattern.tokens_name"),
         )
     });
-    resp.on_hover_text(tr!("settings.capture.pattern.tokens"));
+    crate::a11y::focus_ring(&resp);
+    if resp.has_focus() {
+        resp.show_tooltip_text(tr!("settings.capture.pattern.tokens"));
+    } else {
+        resp.on_hover_text(tr!("settings.capture.pattern.tokens"));
+    }
 }
 
 fn group_title(ui: &mut Ui, p: &theme::Palette, text: &str) {
@@ -1439,12 +1505,22 @@ impl SettingsWindow {
         let g = &mut shared.config.general;
         // Windows-only rows are hidden where the platform has no implementation yet.
         if system::AUTOSTART_SUPPORTED {
-            toggle_row(
-                ui,
-                tr!("settings.general.start_with_windows"),
-                tr!("settings.general.start_with_windows.desc"),
-                &mut g.start_with_windows,
-            );
+            let blocked = g.start_with_windows && self.startup.blocked(ui.ctx());
+            let desc = if blocked {
+                tr!("settings.general.start_with_windows.blocked")
+            } else {
+                tr!("settings.general.start_with_windows.desc")
+            };
+            let title = tr!("settings.general.start_with_windows");
+            widgets::setting_row(ui, title, desc, |ui| {
+                widgets::toggle(ui, &mut g.start_with_windows);
+                if blocked
+                    && widgets::button(ui, tr!("settings.general.start_with_windows.open"))
+                        .clicked()
+                {
+                    open_windows_settings(STARTUP_APPS_URI);
+                }
+            });
         }
         widgets::setting_row(ui, tr!("settings.theme"), "", |ui| {
             let label = THEMES
@@ -1694,8 +1770,9 @@ impl SettingsWindow {
             let w = ui.available_width();
             let galley = ui
                 .painter()
-                .layout(text, uc::font(12.0), p.danger, w - 28.0);
+                .layout(text.clone(), uc::font(12.0), p.danger, w - 28.0);
             let (r, _) = ui.allocate_exact_size(vec2(w, galley.size().y + 24.0), Sense::hover());
+            crate::a11y::painted_label(ui, "hotkey_errors", r, &text);
             ui.painter()
                 .rect_filled(r, CornerRadius::same(8), uc::with_alpha(p.danger, 28));
             ui.painter().rect_stroke(
@@ -1784,6 +1861,10 @@ impl SettingsWindow {
                             }
                         })
                         .inner;
+                    if clear {
+                        // The x goes away with the key: the keyboard moves to the key button.
+                        resp.request_focus();
+                    }
                     if !capturing && resp.has_focus() {
                         // Recording is over: Tab, arrows and Esc move focus again.
                         ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, Default::default()));
@@ -2084,8 +2165,10 @@ impl SettingsWindow {
                                 }
                                 e.palette[i] = h;
                             }
-                            // Right-click removes (the last color stays).
-                            if resp.secondary_clicked() && e.palette.len() > 1 {
+                            // Right-click or Delete removes (the last color stays).
+                            let del =
+                                resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Delete));
+                            if (resp.secondary_clicked() || del) && e.palette.len() > 1 {
                                 remove = Some(i);
                             }
                         }
@@ -2364,12 +2447,8 @@ impl SettingsWindow {
                 tr!("settings.history.ocr"),
                 tr!("settings.history.ocr.desc_missing"),
                 |ui| {
-                    if widgets::button(ui, tr!("settings.history.ocr.add_language")).clicked()
-                        && let Err(e) = stinkshot_platform::system::open_path(std::path::Path::new(
-                            LANGUAGE_SETTINGS_URI,
-                        ))
-                    {
-                        log::warn!("open language settings: {e:#}");
+                    if widgets::button(ui, tr!("settings.history.ocr.add_language")).clicked() {
+                        open_windows_settings(LANGUAGE_SETTINGS_URI);
                     }
                 },
             );
@@ -2390,7 +2469,10 @@ impl SettingsWindow {
             tr!("settings.history.keep"),
             tr!("settings.history.keep.desc"),
             |ui| {
-                preset_combo(ui, "keep_days", &mut shown.0, KEEP_DAYS, days_label);
+                let combo = preset_combo(ui, "keep_days", &mut shown.0, KEEP_DAYS, days_label);
+                if std::mem::take(&mut self.focus_retention) {
+                    combo.request_focus();
+                }
             },
         );
         widgets::setting_row(
@@ -2518,6 +2600,9 @@ impl SettingsWindow {
         }
         if apply || cancel {
             self.retention = None;
+            // Both buttons go away: the keyboard goes back up to the rows they belong to.
+            self.focus_retention = true;
+            ui.ctx().request_repaint();
         }
     }
 
@@ -2600,6 +2685,7 @@ impl SettingsWindow {
             | UpdateState::Installing { tag } => {
                 (tag.clone(), tr!("settings.about.update.ready.desc"))
             }
+            UpdateState::Ready { tag } => (tag.clone(), tr!("settings.about.update.waits.desc")),
             UpdateState::Available { tag, .. } => {
                 (tag.clone(), tr!("settings.about.update.page.desc"))
             }
@@ -2627,6 +2713,9 @@ impl SettingsWindow {
                     crate::logo_anim::spinner(ui, 14.0);
                     ui.ctx().request_repaint_after(Duration::from_millis(250));
                 }
+                UpdateState::Ready { .. } => {
+                    ui.label(tr!("settings.about.update.waits"));
+                }
                 UpdateState::Installing { .. } => {
                     ui.label(tr!("settings.about.update.installing"));
                     crate::logo_anim::spinner(ui, 14.0);
@@ -2645,13 +2734,14 @@ impl SettingsWindow {
     fn page_about(&mut self, ui: &mut Ui, shared: &mut Shared) {
         let p = uc::pal(shared);
         if !search::searching() {
-            crate::logo_anim::header(
+            let (r, text) = crate::logo_anim::header(
                 ui,
                 theme::semibold(22.0),
                 uc::font(13.0),
                 p.text,
                 p.text_secondary,
             );
+            crate::a11y::painted_label(ui, "version", r, &text);
         }
         self.update_rows(ui, shared);
 

@@ -82,7 +82,7 @@ Previews in the panel are masked: `j***@example.com`, `**** 4242`, `***-**-6789`
   Enter and Ctrl+C before shape copy or image copy, so Ctrl+C with shapes selected still
   does nothing while the panel is scanning or reviewing.
 - On disk: the edit sidecar (`.stinkshot\edit\<name>.base.png`) stores the base with every
-  Blur / Pixelate / Redact shape already baked in (`annotate::bake_destructive`, called by
+  Blur / Pixelate / Redact shape already baked in (`annotate::stored_form`, called by
   `save_editable`), so a redacted secret is not readable from the history folder. The
   shapes stay editable after Edit, but moving or deleting one leaves its old spot redacted.
 

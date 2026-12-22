@@ -11,7 +11,10 @@
 //! - `SaveCopy` and `SaveAs` (file dialog) add a new history item and leave the original
 //!   untouched: Save As asks for another file, so it must not replace this one, least of
 //!   all when the dialog is cancelled.
-//! - `Copy` and `Pin` also write back, as they always have.
+//! - `Copy` and `Pin` also write changed annotations back. Unchanged, or for a file the user
+//!   put in the folder, they leave the item alone; a cropped picture becomes a new item, so
+//!   the part cut off is not lost.
+//! - `CopyText` never writes: the text is the result.
 
 use std::path::{Path, PathBuf};
 
@@ -20,17 +23,46 @@ use stinkshot_core::Rgba;
 use stinkshot_core::annotate::{self, Doc};
 use stinkshot_core::config::Config;
 use stinkshot_core::naming::{self, NameParts};
-use stinkshot_history::{History, ItemId, ItemKind, NewItem};
+use stinkshot_history::{EXTERNAL_MODE, History, ItemId, ItemKind, NewItem};
 
 use crate::filedialog;
-use crate::state::{FinishAction, SourceInfo};
+use crate::state::{Changed, FinishAction, SourceInfo};
 
-/// The history item a finished edit overwrites; None adds a new item.
-pub fn history_target(action: FinishAction, editing: Option<ItemId>) -> Option<ItemId> {
+/// Where a finished edit goes in History.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    New,
+    /// Over the item being re-edited.
+    Update(ItemId),
+    /// Nothing is written: History keeps this item as it is.
+    Keep(ItemId),
+}
+
+/// Where finishing with `action` puts the edit (see the module docs for the rules).
+pub fn history_target(
+    history: &History,
+    action: FinishAction,
+    editing: Option<ItemId>,
+    changed: Changed,
+) -> Target {
+    let Some(id) = editing else {
+        return Target::New;
+    };
     match action {
-        FinishAction::SaveCopy | FinishAction::SaveAs => None,
-        _ => editing,
+        FinishAction::Save => Target::Update(id),
+        FinishAction::SaveCopy | FinishAction::SaveAs => Target::New,
+        FinishAction::CopyText => Target::Keep(id),
+        FinishAction::Copy | FinishAction::Pin | FinishAction::Quick => match changed {
+            Changed::Nothing => Target::Keep(id),
+            Changed::Annotations if is_own(history, id) => Target::Update(id),
+            Changed::Annotations | Changed::Crop => Target::New,
+        },
     }
+}
+
+/// Stinkshot made this item (it is not a file the user put in the folder).
+fn is_own(history: &History, id: ItemId) -> bool {
+    matches!(history.get(id), Ok(Some(m)) if m.mode != EXTERNAL_MODE)
 }
 
 /// Whether finishing with `action` also puts the image on the clipboard.
@@ -95,6 +127,20 @@ pub struct HistoryWrite {
     pub path: PathBuf,
     /// An existing item was overwritten (otherwise a new one was added).
     pub updated: bool,
+    /// The picture is saved, but its annotations could not be kept editable.
+    pub flattened_only: bool,
+}
+
+/// The picture is on disk at `path`, but the index did not take it.
+#[derive(Debug)]
+pub struct NotIndexed {
+    pub path: PathBuf,
+}
+
+impl std::fmt::Display for NotIndexed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the picture is saved but not in the index")
+    }
 }
 
 /// One finished edit for `write_to_history`.
@@ -111,8 +157,8 @@ pub struct EditResult<'a> {
 }
 
 /// Write the flattened image (+ re-edit sidecar) into the history folder and index it.
-/// `target` (from `history_target`) overwrites that item; None, or an item that no longer
-/// exists, adds a new one. Background re-compression is up to the caller.
+/// `target` overwrites that item; None, or an item that no longer exists, adds a new one.
+/// Background re-compression is up to the caller.
 #[cfg(test)]
 pub fn write_to_history(
     history: &History,
@@ -156,14 +202,17 @@ pub fn write_to_history_with(
     {
         let path = meta.path;
         encode_save_with(flat, &path, cfg, png)?;
-        write_sidecar(cfg, &path, r.base, r.doc, r.unframed, true);
+        let flattened_only = !write_sidecar(cfg, &path, r.base, r.doc, r.unframed, true);
         // Size, bytes, OCR text reset, and the cached thumbnail dropped (regenerated from
         // the new file on the next request).
-        history.touch(id, flat.width, flat.height)?;
+        history
+            .touch(id, flat.width, flat.height)
+            .with_context(|| NotIndexed { path: path.clone() })?;
         return Ok(HistoryWrite {
             id,
             path,
             updated: true,
+            flattened_only,
         });
     }
     // A picture too large for the chosen format (a long scrolling capture as WebP) is saved
@@ -192,20 +241,23 @@ pub fn write_to_history_with(
         t0.elapsed().as_secs_f64() * 1000.0
     );
     // `true`: a sidecar left under this name by a file deleted outside the app must go.
-    write_sidecar(cfg, &path, r.base, r.doc, r.unframed, true);
-    let id = history.add(NewItem {
-        path: path.clone(),
-        kind: Some(ItemKind::Image),
-        width: flat.width,
-        height: flat.height,
-        app: r.source.app.clone(),
-        window_title: r.source.window_title.clone(),
-        mode: r.mode.to_string(),
-    })?;
+    let flattened_only = !write_sidecar(cfg, &path, r.base, r.doc, r.unframed, true);
+    let id = history
+        .add(NewItem {
+            path: path.clone(),
+            kind: Some(ItemKind::Image),
+            width: flat.width,
+            height: flat.height,
+            app: r.source.app.clone(),
+            window_title: r.source.window_title.clone(),
+            mode: r.mode.to_string(),
+        })
+        .with_context(|| NotIndexed { path: path.clone() })?;
     Ok(HistoryWrite {
         id,
         path,
         updated: false,
+        flattened_only,
     })
 }
 
@@ -220,6 +272,7 @@ pub fn write_to_history_with(
 /// Otherwise, for a framed export (Beautify), the picture without the frame and no
 /// annotations: it holds nothing the export does not show (redactions are already in it),
 /// and a re-edit starts from it instead of framing the frame.
+/// False when there was something to keep and it could not be written.
 pub(crate) fn write_sidecar(
     cfg: &Config,
     path: &Path,
@@ -227,7 +280,7 @@ pub(crate) fn write_sidecar(
     doc: &Doc,
     unframed: Option<&Rgba>,
     drop_stale: bool,
-) {
+) -> bool {
     let flat_doc;
     let keep = if cfg.history.keep_editable && !doc.shapes.is_empty() {
         Some((base, doc))
@@ -239,17 +292,13 @@ pub(crate) fn write_sidecar(
     };
     if let Some((b, d)) = keep {
         if let Err(e) = annotate::save_editable(path, b, d) {
-            log::warn!(
-                "could not save editable sidecar for {}: {e:#}",
-                path.display()
-            );
+            log::warn!("could not save an edit sidecar: {e:#}");
+            return false;
         }
     } else if drop_stale && let Err(e) = annotate::delete_editable(path) {
-        log::warn!(
-            "could not remove stale sidecar for {}: {e:#}",
-            path.display()
-        );
+        log::warn!("could not remove a stale edit sidecar: {e:#}");
     }
+    true
 }
 
 #[cfg(test)]
@@ -313,11 +362,49 @@ mod tests {
 
     #[test]
     fn targets_and_shortcuts() {
-        assert_eq!(history_target(FinishAction::Save, Some(4)), Some(4));
-        assert_eq!(history_target(FinishAction::Copy, Some(4)), Some(4));
-        assert_eq!(history_target(FinishAction::SaveAs, Some(4)), None);
-        assert_eq!(history_target(FinishAction::SaveCopy, Some(4)), None);
-        assert_eq!(history_target(FinishAction::Save, None), None);
+        let tmp = Tmp::new("targets");
+        let history = History::open(&tmp.0).unwrap();
+        let add = |name: &str, mode: &str| {
+            let path = tmp.0.join(name);
+            Rgba::filled(4, 4, RED)
+                .save(&path, stinkshot_core::image::ImageFormat::Png, 90)
+                .unwrap();
+            history
+                .add(NewItem {
+                    path,
+                    kind: Some(ItemKind::Image),
+                    width: 4,
+                    height: 4,
+                    mode: mode.into(),
+                    ..Default::default()
+                })
+                .unwrap()
+        };
+        let own = add("own.png", "region");
+        let theirs = add("theirs.png", EXTERNAL_MODE);
+        let to = |a, id, c| history_target(&history, a, id, c);
+        use Changed::{Annotations, Crop, Nothing};
+        // Save means this item, whatever it is.
+        assert_eq!(to(FinishAction::Save, Some(own), Crop), Target::Update(own));
+        assert_eq!(
+            to(FinishAction::Save, Some(theirs), Annotations),
+            Target::Update(theirs)
+        );
+        for a in [FinishAction::SaveAs, FinishAction::SaveCopy] {
+            assert_eq!(to(a, Some(own), Annotations), Target::New);
+        }
+        for a in [FinishAction::Copy, FinishAction::Pin] {
+            assert_eq!(to(a, Some(own), Nothing), Target::Keep(own));
+            assert_eq!(to(a, Some(own), Annotations), Target::Update(own));
+            // The cut-off part stays in the old item, and the user's own file as it was.
+            assert_eq!(to(a, Some(own), Crop), Target::New);
+            assert_eq!(to(a, Some(theirs), Annotations), Target::New);
+        }
+        assert_eq!(
+            to(FinishAction::CopyText, Some(own), Crop),
+            Target::Keep(own)
+        );
+        assert_eq!(to(FinishAction::Copy, None, Nothing), Target::New);
         assert_eq!(save_shortcut(true, false), FinishAction::Save);
         assert_eq!(save_shortcut(true, true), FinishAction::SaveAs);
         assert_eq!(save_shortcut(false, false), FinishAction::SaveAs);
@@ -363,7 +450,6 @@ mod tests {
         // Re-edit, Save: same item, same file, new pixels, original base kept.
         let doc2 = doc_with(2);
         let flat2 = Rgba::filled(10, 6, GREEN);
-        let target = history_target(FinishAction::Save, Some(first.id));
         let saved = write_to_history(
             &history,
             &cfg,
@@ -375,7 +461,7 @@ mod tests {
                 source: &source,
                 mode: "region",
             },
-            target,
+            Some(first.id),
         )
         .unwrap();
         assert_eq!(
@@ -383,7 +469,8 @@ mod tests {
             HistoryWrite {
                 id: first.id,
                 path: first.path.clone(),
-                updated: true
+                updated: true,
+                flattened_only: false,
             }
         );
         assert_eq!(history.stats().unwrap().count, 1);
@@ -402,7 +489,6 @@ mod tests {
         // Save as Copy: a new item; the original stays as saved.
         let doc3 = doc_with(3);
         let flat3 = Rgba::filled(8, 8, BLUE);
-        let target = history_target(FinishAction::SaveCopy, Some(first.id));
         let copy = write_to_history(
             &history,
             &cfg,
@@ -414,7 +500,7 @@ mod tests {
                 source: &source,
                 mode: "region",
             },
-            target,
+            None,
         )
         .unwrap();
         assert!(!copy.updated);

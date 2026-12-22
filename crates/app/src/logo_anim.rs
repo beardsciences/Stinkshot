@@ -211,10 +211,6 @@ struct Anim {
     last_time: Option<f64>,
     reduced: bool,
     reduced_at: Option<Instant>,
-    /// The window is unfocused and fully covered by the foreground window; re-checked
-    /// every half second.
-    hidden: bool,
-    hidden_at: Option<Instant>,
     /// Last `show` or `prewarm` (the reaper's clock) and last `show` alone.
     last_wanted: Instant,
     last_shown: Option<Instant>,
@@ -235,8 +231,6 @@ impl Default for Anim {
             tex: None,
             tex_key: None,
             tex_image: None,
-            hidden: false,
-            hidden_at: None,
             phase: STILL as f64 / FRAMES as f64,
             rate: 1.0 / LOOP_S,
             last_time: None,
@@ -337,7 +331,14 @@ fn prewarm_at(ctx: &egui::Context, ppp: f32, defer: bool) {
 
 /// The About page header: the animated orb, with the app name and a "Version x.y.z,
 /// license" line centred under it.
-pub fn header(ui: &mut Ui, title: FontId, body: FontId, text: Color32, secondary: Color32) {
+/// Returns where the text went and what it says, for the caller's screen reader label.
+pub fn header(
+    ui: &mut Ui,
+    title: FontId,
+    body: FontId,
+    text: Color32,
+    secondary: Color32,
+) -> (Rect, String) {
     show(ui);
     // The orb's view has empty space under the contact shadow; pull the text up into it.
     ui.add_space(-12.0);
@@ -367,8 +368,10 @@ pub fn header(ui: &mut Ui, title: FontId, body: FontId, text: Color32, secondary
         title,
         text,
     );
-    painter.galley(pos2(x, r.top() + 32.0), version, secondary);
+    painter.galley(pos2(x, r.top() + 32.0), version.clone(), secondary);
+    (r, format!("Stinkshot. {}", version.text())) // l10n-ok
 }
+
 /// Draws the animated logo, centred in the available width, `HEIGHT` tall.
 pub fn show(ui: &mut Ui) {
     let t0 = Instant::now();
@@ -512,42 +515,14 @@ pub fn show(ui: &mut Ui) {
         }
     }
 
-    // No repaints while nobody can see them: minimized, or unfocused under a window that
-    // covers this one. Restoring or uncovering the window repaints it anyway (the OS sends
-    // a resize or a paint); the slow poll is a backstop.
-    let ppp = ctx.pixels_per_point();
-    let (minimized, focused, occluded) = ctx.input(|i| {
-        let v = i.viewport();
-        (
-            v.minimized.unwrap_or(false),
-            v.focused.unwrap_or(true),
-            v.occluded.unwrap_or(false),
-        )
-    });
-    if focused {
-        a.hidden = false;
-    } else if a
-        .hidden_at
-        .is_none_or(|t| t.elapsed() > Duration::from_millis(500))
-    {
-        a.hidden = ctx.input(|i| {
-            let v = i.viewport();
-            let ppp = v.native_pixels_per_point.unwrap_or(ppp);
-            v.outer_rect
-                .or(v.inner_rect)
-                .is_some_and(|r| covered(r, ppp))
-        });
-        a.hidden_at = Some(Instant::now());
-    }
-    if minimized {
-        // Nothing: restoring the window repaints it.
-    } else if occluded || (!focused && a.hidden) {
-        ctx.request_repaint_after(Duration::from_secs(1));
-    } else if !reduced || !has[0] {
-        ctx.request_repaint();
-    } else {
-        ctx.request_repaint_after(Duration::from_secs(2));
-    }
+    request_frame(
+        &ctx,
+        if !reduced || !has[0] {
+            Duration::ZERO
+        } else {
+            Duration::from_secs(2)
+        },
+    );
 
     let ms = t0.elapsed().as_secs_f32() * 1000.0;
     let s = &mut a.stats;
@@ -559,6 +534,51 @@ pub fn show(ui: &mut Ui) {
     s.show_ms = ms;
     s.show_mean_ms += (ms - s.show_mean_ms) / s.calls as f32;
     s.show_max_ms = s.show_max_ms.max(ms);
+}
+
+/// Asks for an animation's next frame `after` this one, but not while nobody can see the
+/// window: minimized, or unfocused under a window that covers it. Restoring or uncovering a
+/// window repaints it anyway (the OS sends a resize or a paint); the slow poll is a backstop.
+pub fn request_frame(ctx: &egui::Context, after: Duration) {
+    let (minimized, focused, occluded) = ctx.input(|i| {
+        let v = i.viewport();
+        (
+            v.minimized.unwrap_or(false),
+            v.focused.unwrap_or(true),
+            v.occluded.unwrap_or(false),
+        )
+    });
+    if minimized {
+        return;
+    }
+    if occluded || (!focused && under_foreground(ctx)) {
+        ctx.request_repaint_after(Duration::from_secs(1));
+    } else if after.is_zero() {
+        ctx.request_repaint();
+    } else {
+        ctx.request_repaint_after(after);
+    }
+}
+
+/// Whether the foreground window fully covers this one, checked at most twice a second.
+fn under_foreground(ctx: &egui::Context) -> bool {
+    let id = egui::Id::unique(("stinkshot.covered", ctx.viewport_id()));
+    let known = ctx.data(|d| d.get_temp::<(bool, Instant)>(id));
+    if let Some((hidden, at)) = known
+        && at.elapsed() < Duration::from_millis(500)
+    {
+        return hidden;
+    }
+    let ppp = ctx.pixels_per_point();
+    let hidden = ctx.input(|i| {
+        let v = i.viewport();
+        let ppp = v.native_pixels_per_point.unwrap_or(ppp);
+        v.outer_rect
+            .or(v.inner_rect)
+            .is_some_and(|r| covered(r, ppp))
+    });
+    ctx.data_mut(|d| d.insert_temp(id, (hidden, Instant::now())));
+    hidden
 }
 
 /// The orb at loop position `phase` (0..1, one spin plus one lump cycle), crossfaded like

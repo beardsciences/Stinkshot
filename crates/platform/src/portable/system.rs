@@ -48,6 +48,17 @@ pub enum SessionEvent {
     EndSession,
 }
 
+/// What the running instance said to `send_to_running_instance`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Forwarded {
+    /// It has the arguments.
+    Taken,
+    /// It is closing (`refuse_forwarded`), so it does nothing with them.
+    Closing,
+    /// No instance of this exe answered.
+    NoAnswer,
+}
+
 /// Step of a Windows shutdown, restart or sign-out, passed to the handler set with
 /// `set_end_session_handler`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -182,6 +182,8 @@ pub struct BarInfo {
     pub tool: Tool,
     pub color: [u8; 4],
     pub width: f32,
+    /// The stroke width applies to what is selected (or to the next shape).
+    pub has_stroke: bool,
     /// The eyedropper is picking.
     pub picking: bool,
     /// Highlighter tool active: its mode (true = Box). None hides the mode buttons.
@@ -351,31 +353,34 @@ pub fn tool_bar(
                     }
 
                     // Stroke width: painted like the icon buttons so hover/press match.
-                    let width_px = info.width.round() as i32;
-                    let (wr, wb, hover) = theme::widgets::small_button(
-                        ui,
-                        Vec2::new(46.0, 34.0),
-                        &tr!("overlay.a11y.stroke_width", n = width_px),
-                        None,
-                    );
-                    let fill = if wb.is_pointer_button_down_on() {
-                        theme::subtle_fill(dark, 2)
-                    } else {
-                        theme::subtle_fill(dark, 1).gamma_multiply(hover)
-                    };
-                    ui.painter().rect_filled(wr, 6.0, fill);
-                    ui.painter().text(
-                        wr.center(),
-                        Align2::CENTER_CENTER,
-                        tr!("overlay.px", n = width_px),
-                        egui::FontId::proportional(12.0),
-                        pal.text,
-                    );
-                    let wb = wb.on_hover_text(tr!("overlay.stroke_width"));
-                    width_btn = wb.rect;
-                    if wb.clicked() {
-                        out.push(UiAction::TogglePopup(Popup::Width));
-                    }
+                    // Off for a selected blur, text, picture... that has no stroke.
+                    ui.add_enabled_ui(info.has_stroke, |ui| {
+                        let width_px = info.width.round() as i32;
+                        let (wr, wb, hover) = theme::widgets::small_button(
+                            ui,
+                            Vec2::new(46.0, 34.0),
+                            &tr!("overlay.a11y.stroke_width", n = width_px),
+                            None,
+                        );
+                        let fill = if wb.is_pointer_button_down_on() {
+                            theme::subtle_fill(dark, 2)
+                        } else {
+                            theme::subtle_fill(dark, 1).gamma_multiply(hover)
+                        };
+                        ui.painter().rect_filled(wr, 6.0, fill);
+                        ui.painter().text(
+                            wr.center(),
+                            Align2::CENTER_CENTER,
+                            tr!("overlay.px", n = width_px),
+                            egui::FontId::proportional(12.0),
+                            pal.text,
+                        );
+                        let wb = wb.on_hover_text(tr!("overlay.stroke_width"));
+                        width_btn = wb.rect;
+                        if wb.clicked() {
+                            out.push(UiAction::TogglePopup(Popup::Width));
+                        }
+                    });
 
                     // Highlighter mode, trailing so it never shifts the tools.
                     if let Some(boxed) = info.highlight_box {
@@ -1018,7 +1023,7 @@ pub fn context_bar(
                                     r.center(),
                                     Align2::CENTER_CENTER,
                                     "B",
-                                    theme::semibold(15.0),
+                                    theme::semibold_exact(15.0),
                                     c,
                                 );
                             })
@@ -1036,7 +1041,7 @@ pub fn context_bar(
                                     pr.center(),
                                     Align2::CENTER_CENTER,
                                     "T",
-                                    theme::semibold(10.0),
+                                    theme::semibold_exact(10.0),
                                     pal.flyout,
                                 );
                             })
@@ -1066,7 +1071,7 @@ pub fn context_bar(
                                     b.center(),
                                     Align2::CENTER_CENTER,
                                     "T",
-                                    theme::semibold(10.0),
+                                    theme::semibold_exact(10.0),
                                     pal.flyout,
                                 );
                             })
@@ -1398,7 +1403,7 @@ pub fn hint_bar(
                         if let Some(l) = leading {
                             ui.label(
                                 RichText::new(l)
-                                    .font(theme::semibold(12.0))
+                                    .font(theme::semibold_exact(12.0))
                                     .color(accent_fg),
                             );
                         }
@@ -1411,7 +1416,7 @@ pub fn hint_bar(
                                 } else {
                                     ui.label(
                                         RichText::new(*k)
-                                            .font(theme::semibold(12.0))
+                                            .font(theme::semibold_exact(12.0))
                                             .color(pal.text.gamma_multiply(fade)),
                                     );
                                 }
@@ -1548,7 +1553,9 @@ pub fn loupe_plate(
                                         pal.danger
                                     };
                                     ui.label(
-                                        RichText::new(text).font(theme::semibold(12.0)).color(col),
+                                        RichText::new(text)
+                                            .font(theme::semibold_exact(12.0))
+                                            .color(col),
                                     );
                                 }
                                 None => {
@@ -1687,7 +1694,7 @@ pub fn shortcut_sheet(
 ) -> f32 {
     const MARGIN_X: i8 = 22;
     const MARGIN_Y: i8 = 18;
-    let key_font = theme::semibold(12.0);
+    let key_font = theme::semibold_exact(12.0);
     let what_font = FontId::proportional(12.0);
     let mut scroll_max = 0.0;
     Area::new(Id::unique("stinkshot-ov-shortcuts"))
@@ -1717,7 +1724,7 @@ pub fn shortcut_sheet(
                         .iter()
                         .map(|(_, w)| measure(w, &what_font))
                         .fold(0.0_f32, f32::max),
-                    title_w: measure(title, &theme::semibold(13.0)),
+                    title_w: measure(title, &theme::semibold_exact(13.0)),
                     rows: rows.len(),
                 })
                 .collect();
@@ -1751,7 +1758,7 @@ pub fn shortcut_sheet(
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(tr!("overlay.help.title"))
-                                .font(theme::semibold(15.0))
+                                .font(theme::semibold_exact(15.0))
                                 .color(pal.text),
                         );
                         ui.add_space(14.0);
@@ -1785,7 +1792,7 @@ pub fn shortcut_sheet(
                                             }
                                             ui.label(
                                                 RichText::new(*title)
-                                                    .font(theme::semibold(13.0))
+                                                    .font(theme::semibold_exact(13.0))
                                                     .color(accent_fg),
                                             );
                                             ui.add_space(2.0);

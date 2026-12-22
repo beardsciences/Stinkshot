@@ -102,6 +102,8 @@ pub const FORWARD: &str = "Ctrl+]";
 pub const BACKWARD: &str = "Ctrl+[";
 pub const TO_FRONT: &str = "Ctrl+Shift+]";
 pub const TO_BACK: &str = "Ctrl+Shift+[";
+/// The same on layouts where the brackets need AltGr (Shift goes all the way here too).
+pub const ORDER_BY_PAGE: &str = "Ctrl+PgUp  Ctrl+PgDn";
 pub const HELP: Chord = Chord::plain(Key::F1, "F1");
 /// Typed character that also toggles the cheat sheet (layout independent).
 pub const HELP_CHAR: &str = "?";
@@ -131,7 +133,6 @@ pub enum SheetFor {
     Editor,
 }
 
-/// The cheat sheet for an overlay.
 /// Adds Record This Area and Scroll Capture This Area to the Finish group, each with its
 /// global hotkey (skipped when unset). For the screen overlay, where a selected region can
 /// be handed to either (`Overlay::region_hotkey`).
@@ -154,6 +155,7 @@ pub fn add_region_actions(sheet: &mut Sheet, h: &stinkshot_core::config::Hotkeys
     }
 }
 
+/// The cheat sheet for an overlay.
 pub fn sheet(mode: SheetFor) -> Sheet {
     let select_only = mode == SheetFor::Region;
     let select = vec![
@@ -293,6 +295,7 @@ pub fn sheet(mode: SheetFor) -> Sheet {
             format!("{TO_FRONT}  {TO_BACK}"),
             tr!("overlay.keys.front_back"),
         ),
+        (ORDER_BY_PAGE.to_string(), tr!("overlay.keys.order_by_page")),
     ];
     let mut view = vec![
         (
@@ -544,6 +547,7 @@ mod tests {
             BACKWARD,
             TO_FRONT,
             TO_BACK,
+            ORDER_BY_PAGE,
             "Ctrl+Wheel",
             "Middle-Drag",
             "Shift+Click",

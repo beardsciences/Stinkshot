@@ -663,6 +663,7 @@ fn shared_for(history: &Path, fonts: Arc<Fonts>) -> Shared {
         history: Arc::new(stinkshot_history::History::open(history).expect("history")),
         fonts,
         ocr,
+        deleting: Default::default(),
         outbox: Vec::new(),
         dark: true,
         accent: ACCENT,
@@ -928,6 +929,8 @@ fn record_clip(setup: &Gpu, dir: &Path, desktop: &Rgba, mut shared: Shared) {
                 paused,
                 frames: rec_frames,
                 dropped: 0,
+                mic_lost: false,
+                system_audio_lost: false,
                 error: None,
             });
             let (px, ic) = fr_win.run(t, f, icon, |ctx| {
@@ -1662,7 +1665,7 @@ fn demo_clips() {
 
         // Settings: General (theme and language dropdowns), then Recording (its dropdown rows).
         let mut shared = shared_for(&empty_history, fonts.clone());
-        let mut sw = crate::settings_ui::SettingsWindow::new(&shared);
+        let mut sw = crate::settings_ui::SettingsWindow::new();
         let mut steps = vec![Step::Wait(1.0), Step::Snap("settings-general")];
         if !probe {
             steps.extend(click_open(
@@ -1829,7 +1832,7 @@ fn demo_clips() {
             shared.dark = dark;
             // The site shows the app as installed: element snapping is on by default.
             shared.config = Config::default();
-            let mut sw = crate::settings_ui::SettingsWindow::new(&shared);
+            let mut sw = crate::settings_ui::SettingsWindow::new();
             use crate::settings_ui::Section as S;
             let mut pages = vec![
                 ("recording", S::Recording),
@@ -1947,7 +1950,7 @@ fn demo_clips() {
             let mut shared = shared_for(&empty_history, fonts.clone());
             shared.dark = dark;
             shared.config = Config::default();
-            let mut sw = crate::settings_ui::SettingsWindow::new(&shared);
+            let mut sw = crate::settings_ui::SettingsWindow::new();
             use crate::settings_ui::Section as S;
             for (page, section) in [
                 ("general", S::General),

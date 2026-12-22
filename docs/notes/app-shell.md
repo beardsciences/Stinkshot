@@ -1,8 +1,10 @@
 # app-shell notes
 
-Files: `crates/app/src/{main,shell,cli,tray,hotkeys,update,theme,state}.rs`, new
+Files: `crates/app/src/{main,shell,cli,tray,hotkeys,update,theme,state}.rs`,
 `capture_ops, filedialog, icon_gen, logger, sysutil, wake, workers`, `build.rs`,
-`assets/stinkshot.manifest`.
+`assets/stinkshot.manifest`. The shell's larger flows are in `shell/`: `exit.rs` (every way out),
+`recording.rs` (region to saved file), `updates.rs` (checks and Update Now), `config.rs` (the
+settings file), `soak.rs`.
 
 ## What was built
 
@@ -64,6 +66,10 @@ Files: `crates/app/src/{main,shell,cli,tray,hotkeys,update,theme,state}.rs`, new
   through the Discard confirm, Keep Editing returns. If the window ever goes away without a
   choice, the shell still saves it untrimmed in that format (safety net).
   Discard (TrimDone with neither format, or RecordCancel while trimming) deletes the raw file.
+- The Trim window (`record_ui/trim.rs`) shows the raw recording in the player History uses, so
+  it has the file open. It closes the player before it asks for a save, quitting closes the
+  window first, and `workers::move_recording` waits up to 2 s for the file to be free: the
+  fallback is a full copy.
 - Window and full-screen captures open the editor only with
   `capture.open_editor_after_capture`; otherwise they finish at once as
   `FinishAction::Quick` (clipboard per `general.copy_to_clipboard`, history, toast with Edit).
@@ -800,3 +806,35 @@ at about 150 ms. Under 400 ms for the full overlay needs the GPU work out of the
 Method: `C:\dev\stinkshot-bench\harness-mem\startup-probe.ps1 -Name base` (quiet) and
 `cold-probe.ps1` (the full overlay, away-gated; not run, the displays were off). Raw numbers:
 `C:\dev\stinkshot-bench\cold-probe\base\startup`.
+
+## Nothing lost on the way out (Dec 21 2026)
+
+- **Kept edits.** Quit from the tray asks about unsaved annotations. Exits that cannot ask
+  (`stinkshot quit`, the end of the Windows session, the restart after a lost GPU) save them as
+  new captures: `keep_unsaved` on every open editor, `workers::keep_edits`, reported as
+  `edits.kept`.
+- **Recordings.** A raw recording in `.stinkshot\tmp` is deleted only once it is saved or
+  discarded. `recover_leftovers` saves what an earlier run left, at the start and for every
+  History folder that becomes active. One that cannot be opened (the PC went down before it was
+  finished) stays a week, with a notification that has Show in Folder.
+- **Quit waits for work.** `InFlight` counts saves, exports and kept recordings; `finish_quit`
+  leaves once none is left and the launches handed over were dealt with, or `QUIT_GRACE` is over.
+  A second `stinkshot ...` that reaches an app that is closing is told so (`Forwarded::Closing`)
+  and starts by itself afterwards.
+- **Update Now** starts the installer when nothing is in its way (`tick_update`): no open
+  overlay, no recording, no unsaved editor. Until then the row and the notification say Waiting.
+- **Start with Windows**: `keep_autostart_choice` takes over a Run value that the installer's task
+  or the Store wrote. When Windows itself blocks the entry (Task Manager > Startup), Settings says
+  so. The installer writes the value only on a first install, not on an update.
+- **Settings file**: see core.md, "A settings file that does not load". Saving goes through a
+  worker, so closing the overlay does not wait for the disk.
+- **A History folder that answers slowly** (a drive waking up) is opened on a worker;
+  `HISTORY_OPEN_WAIT` is how long a start waits for it before it goes on without.
+
+## Idle CPU (Dec 21 2026)
+
+The installed 0.1.9 woke its UI thread 162 times a second while idle: 424 s of CPU in 52 hours.
+Cause: tray-icon before 0.27 starts a 15 ms hover timer on a mouse move over the icon and, when
+the "left" message does not come, keeps it for good. `idle_watch.rs` now also counts the UI
+thread's CPU time and logs a report, since such a loop draws no frame. To measure a build, sample
+the context switches of its main thread, not its frames.

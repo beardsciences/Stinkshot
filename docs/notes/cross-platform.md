@@ -117,7 +117,7 @@ How the app handles that:
   "This is not supported on this system yet" (`errors::Cause::Unsupported`,
   `shell.error.unsupported`) and no log hint. No text recognition says Text Recognition Not
   Available instead of the Windows language hint.
-- Settings hides what has no implementation: Start With Windows, the Windows Integration
+- Settings hides what has no implementation: Start with Windows, the Windows Integration
   group (Replace Snipping Tool, Take Over PrintScreen, the Win+Shift+S and Win+Shift+R rows)
   and Add Copies to Clipboard History. Hotkeys treats Replace Snipping Tool and the
   PrintScreen takeover as off there, whatever the config says, so no hotkey error appears at

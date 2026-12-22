@@ -56,6 +56,16 @@ impl MfSession {
     }
 }
 
+/// Does nothing on this OS yet (the thread's priority is left as it is).
+pub struct AudioPriority;
+
+impl AudioPriority {
+    /// Does nothing on this OS yet.
+    pub fn new() -> Self {
+        AudioPriority
+    }
+}
+
 /// Does nothing on this OS yet (the timer resolution is left as it is).
 pub struct TimerResolution;
 

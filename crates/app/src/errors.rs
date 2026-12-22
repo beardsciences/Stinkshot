@@ -5,7 +5,7 @@
 use crate::l10n::tr;
 
 /// Appended once, at the end of the body, when the cause is not one we recognise. Settings >
-/// About has the Open Log button it points to.
+/// Help lists the log under File Locations.
 pub fn log_hint() -> &'static str {
     tr!("shell.error.log_hint")
 }

@@ -9,6 +9,7 @@
 #[path = "ui_common.rs"]
 pub mod ui_common;
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
@@ -39,6 +40,8 @@ pub enum ToastKind {
         title: String,
         body: String,
         error: bool,
+        /// The file it is about (Show in Folder).
+        file: Option<PathBuf>,
     },
     /// A newer release: Update Now (or Download when this copy cannot update itself) and
     /// What's New.
@@ -156,7 +159,7 @@ impl ToastAction {
             ToastAction::Pin => Command::PinItem(item?),
             ToastAction::CopyText => Command::CopyItemText(item?),
             ToastAction::Folder => Command::RevealItem(item?),
-            ToastAction::Delete => Command::DeleteItem(item?),
+            ToastAction::Delete => Command::DeleteItems(vec![item?]),
             ToastAction::Play => Command::PlayItem(item?),
             ToastAction::UpdateNow | ToastAction::Download => Command::InstallUpdate,
             ToastAction::WhatsNew => Command::OpenReleasePage,
@@ -216,6 +219,7 @@ pub fn header_actions_for(kind: &ToastKind) -> Vec<ToastAction> {
         ToastKind::Capture { item: Some(_), .. } | ToastKind::Recording { item: Some(_), .. } => {
             vec![ToastAction::Delete, ToastAction::Folder]
         }
+        ToastKind::Message { file: Some(_), .. } => vec![ToastAction::Folder],
         _ => Vec::new(),
     }
 }
@@ -369,7 +373,7 @@ impl Toast {
             }?;
             // 2x the displayed size is plenty and keeps the upload small.
             let small = if img.width > 384 || img.height > 240 {
-                img.thumbnail(384, 240)
+                img.card_thumbnail(384, 240)
             } else {
                 img.clone()
             };
@@ -481,12 +485,18 @@ impl Surface for Toast {
             ToastKind::Capture { title, body, .. } | ToastKind::Recording { title, body, .. } => {
                 (title.clone(), body.clone(), false)
             }
-            ToastKind::Message { title, body, error } => (title.clone(), body.clone(), *error),
+            ToastKind::Message {
+                title, body, error, ..
+            } => (title.clone(), body.clone(), *error),
             ToastKind::Update { title, body, .. } | ToastKind::Updated { title, body } => {
                 (title.clone(), body.clone(), false)
             }
         };
         let is_message = matches!(self.kind, ToastKind::Message { .. });
+        let file = match &self.kind {
+            ToastKind::Message { file, .. } => file.clone(),
+            _ => None,
+        };
         // Toasts never take focus, so a screen reader only hears them through a live region.
         crate::a11y::live_status(ctx, || format!("{title}. {body}"));
 
@@ -632,8 +642,9 @@ impl Surface for Toast {
                 let resp = resp
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text(a.tooltip(is_recording));
+                let reveal = file.clone().map(Command::RevealFile);
                 if resp.clicked()
-                    && let Some(c) = a.command(item)
+                    && let Some(c) = a.command(item).or(reveal)
                 {
                     command = Some(c);
                     close = true;
@@ -846,6 +857,7 @@ mod tests {
             title: "t".into(),
             body: long,
             error: true,
+            file: None,
         };
         assert!(logical_size(&k).y <= SLOT_H);
     }
@@ -900,8 +912,16 @@ mod tests {
             title: String::new(),
             body: String::new(),
             error: false,
+            file: None,
         };
-        assert!(actions_for(&msg).is_empty());
+        assert!(actions_for(&msg).is_empty() && header_actions_for(&msg).is_empty());
+        let about_a_file = ToastKind::Message {
+            title: String::new(),
+            body: String::new(),
+            error: true,
+            file: Some("x.mp4".into()),
+        };
+        assert_eq!(header_actions_for(&about_a_file), vec![ToastAction::Folder]);
     }
 
     #[test]
@@ -971,11 +991,13 @@ mod tests {
             title: String::new(),
             body: String::new(),
             error: true,
+            file: None,
         };
         let ok = ToastKind::Message {
             title: String::new(),
             body: String::new(),
             error: false,
+            file: None,
         };
         assert_eq!(lifetime(&err, 3), Duration::from_secs(8));
         assert_eq!(lifetime(&ok, 3), Duration::from_secs(3));
@@ -998,6 +1020,7 @@ mod tests {
             title: String::new(),
             body: String::new(),
             error: false,
+            file: None,
         };
         assert!(logical_size(&msg).y <= SLOT_H);
     }

@@ -47,8 +47,8 @@ Files: `crates/app/src/{toast,pin,history_ui,settings_ui,record_ui}.rs` plus new
   design's promise copy, update toggle and Check now (enabled only when the toggle is on, so
   the "off until you turn it on" promise holds), About with version, GPL-3.0-or-later and
   repo URL.
-- **record_ui.rs**: `Countdown`, `RecordFrame`, `RecordHud`, `TrimWindow`, `ScrollHud` as
-  specified (details below).
+- **record_ui.rs**: `Countdown`, `RecordFrame`, `RecordHud`, `ScrollHud` as specified (details
+  below); `TrimWindow` is in `record_ui/trim.rs`. What History draws is in `history_ui/draw.rs`.
 
 ## Cross-window links and search box (Nov 6 2026)
 

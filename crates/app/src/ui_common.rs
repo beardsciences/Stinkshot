@@ -289,32 +289,6 @@ impl<T> Debounce<T> {
     }
 }
 
-/// Allows an action at most once per `interval`.
-#[derive(Debug)]
-pub struct Throttle {
-    interval: Duration,
-    last: Option<Instant>,
-}
-
-impl Throttle {
-    pub fn new(interval: Duration) -> Self {
-        Self {
-            interval,
-            last: None,
-        }
-    }
-    /// True (and records `now`) if the action may run.
-    pub fn ready(&mut self, now: Instant) -> bool {
-        match self.last {
-            Some(l) if now.duration_since(l) < self.interval => false,
-            _ => {
-                self.last = Some(now);
-                true
-            }
-        }
-    }
-}
-
 /// Small least-recently-used map. `get` and `insert` refresh recency; inserting beyond the
 /// capacity evicts the stalest entry. O(n) eviction is fine for a few hundred textures.
 #[derive(Debug)]
@@ -563,6 +537,101 @@ pub fn font(size: f32) -> FontId {
     FontId::proportional(size * crate::theme::text_scale_now())
 }
 
+/// One line of `text`, cut with an ellipsis where it would pass `max_w`.
+pub fn one_line(
+    painter: &egui::Painter,
+    text: impl Into<String>,
+    font: FontId,
+    color: Color32,
+    max_w: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let format = egui::TextFormat::simple(font, color);
+    one_line_job(
+        painter,
+        egui::text::LayoutJob::single_section(text.into(), format),
+        max_w,
+    )
+}
+
+/// `one_line` for text in more than one style.
+pub fn one_line_job(
+    painter: &egui::Painter,
+    mut job: egui::text::LayoutJob,
+    max_w: f32,
+) -> std::sync::Arc<egui::Galley> {
+    job.wrap = egui::text::TextWrapping {
+        max_width: max_w.max(0.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('\u{2026}'),
+    };
+    painter.layout_job(job)
+}
+
+/// Selects all of the text field `id`, which holds `text`. Call before the field draws.
+pub fn select_all(ctx: &egui::Context, id: egui::Id, text: &str) {
+    use egui::text::{CCursor, CCursorRange};
+    let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+    state.cursor.set_char_range(Some(CCursorRange::two(
+        CCursor::new(0),
+        CCursor::new(text.chars().count()),
+    )));
+    state.store(ctx, id);
+}
+
+/// Scrolls the enclosing scroll area to the widget Tab just moved focus to. Call at the end
+/// of the area's content: egui moves focus to widgets below the edge without showing them.
+pub fn follow_focus(ui: &Ui) {
+    let ctx = ui.ctx();
+    let id = ui.scope_id().with("follow_focus");
+    let now = ctx.memory(|m| m.focused());
+    let before = ctx.data(|d| d.get_temp::<Option<egui::Id>>(id)).flatten();
+    if now == before {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(id, now));
+    // Not for a click: what was clicked is on screen, and a page must not jump under it.
+    if ctx.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+        return;
+    }
+    if let Some(r) = now.and_then(|f| ctx.read_response(f))
+        && r.layer_id == ui.layer_id()
+        && ui.min_rect().x_range().contains(r.rect.center().x)
+        && ui.min_rect().y_range().contains(r.rect.center().y)
+        && !ui.clip_rect().contains_rect(r.rect)
+    {
+        ui.scroll_to_rect(r.rect.expand(12.0), None);
+        ctx.request_repaint();
+    }
+}
+
+/// `c` without its accent, for searches: "configuracion" finds "Configuración". Lowercase
+/// Latin letters; anything else comes back unchanged.
+pub fn unaccent(c: char) -> char {
+    match c {
+        'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
+        'ď' => 'd',
+        'è'..='ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
+        'ĥ' => 'h',
+        'ì'..='ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' => 'i',
+        'ĵ' => 'j',
+        'ķ' => 'k',
+        'ĺ' | 'ļ' | 'ľ' => 'l',
+        'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
+        'ò'..='ö' | 'ō' | 'ŏ' | 'ő' => 'o',
+        'ŕ' | 'ŗ' | 'ř' => 'r',
+        'ś' | 'ŝ' | 'ş' | 'š' => 's',
+        'ţ' | 'ť' => 't',
+        'ù'..='ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
+        'ŵ' => 'w',
+        'ý' | 'ÿ' | 'ŷ' => 'y',
+        'ź' | 'ż' | 'ž' => 'z',
+        other => other,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BtnKind {
     Neutral,
@@ -690,6 +759,13 @@ pub fn layer_edges(ui: &Ui, layer: Rect, radius: f32, color: Color32) {
         })
         .collect();
     painter.add(egui::Shape::line(pts, Stroke::new(w, color)));
+}
+
+/// Width of a sidebar that is `base` points wide at 100% Text size: larger text makes it
+/// wider, so its labels are not cut short, up to a third of the window.
+pub fn sidebar_width(base: f32, window: f32) -> f32 {
+    let more = (crate::theme::text_scale_now() - 1.0).max(0.0);
+    (base * (1.0 + 0.6 * more)).min(window / 3.0).max(base)
 }
 
 /// Height of the link row at the bottom of the History and Settings sidebars.
@@ -1195,15 +1271,6 @@ mod tests {
         );
         assert_eq!(d.poll(t0 + Duration::from_secs(5)), None);
         assert!(!d.is_pending());
-    }
-
-    #[test]
-    fn throttle_limits_rate() {
-        let t0 = Instant::now();
-        let mut th = Throttle::new(Duration::from_millis(66));
-        assert!(th.ready(t0));
-        assert!(!th.ready(t0 + Duration::from_millis(10)));
-        assert!(th.ready(t0 + Duration::from_millis(70)));
     }
 
     #[test]

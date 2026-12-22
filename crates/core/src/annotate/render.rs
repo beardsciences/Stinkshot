@@ -2,8 +2,8 @@
 
 use ab_glyph::OutlinedGlyph;
 use tiny_skia::{
-    BlendMode, Color, FillRule, FilterQuality, LineCap, LineJoin, Mask, Paint, Path, PathBuilder,
-    Pattern, Pixmap, Rect, SpreadMode, Stroke, Transform,
+    BlendMode, Color, FillRule, FilterQuality, IntSize, LineCap, LineJoin, Mask, Paint, Path,
+    PathBuilder, Pattern, Pixmap, Rect, SpreadMode, Stroke, Transform,
 };
 
 use super::{
@@ -35,61 +35,139 @@ pub(crate) fn is_destructive(k: &ShapeKind) -> bool {
 /// skipped: blurring a blur again would smear it wider on every save.
 pub(crate) fn apply_destructive(work: &mut Rgba, shapes: &[&Shape], baked: &[Shape]) {
     for s in shapes {
-        if baked.contains(s) {
-            continue;
-        }
-        match &s.kind {
-            ShapeKind::Blur { rect, radius } => redact::blur(work, norm(*rect).to_px(), *radius),
-            ShapeKind::Pixelate { rect, block } => {
-                redact::pixelate(work, norm(*rect).to_px(), *block)
-            }
-            ShapeKind::Redact { rect } => {
-                let c = [s.style.color[0], s.style.color[1], s.style.color[2], 255];
-                redact::fill(work, norm(*rect).to_px(), c);
-            }
-            _ => {}
+        if !baked.contains(s) {
+            destroy(work, s);
         }
     }
 }
 
-/// True when `shapes[i]` is a Blur or Pixelate with a vector shape (text, pen stroke, ...)
-/// drawn before it inside its rectangle. The effect then also runs on the canvas, so what
-/// was drawn under it is hidden like the image is.
-fn vector_under(shapes: &[&Shape], i: usize, fonts: &Fonts) -> bool {
-    !matches!(shapes[i].kind, ShapeKind::Redact { .. }) && covers_a_shape(shapes, i, fonts)
+/// Apply one destructive shape to `work`; any other shape does nothing.
+fn destroy(work: &mut Rgba, s: &Shape) {
+    match &s.kind {
+        ShapeKind::Blur { rect, radius } => redact::blur(work, norm(*rect).to_px(), *radius),
+        ShapeKind::Pixelate { rect, block } => redact::pixelate(work, norm(*rect).to_px(), *block),
+        ShapeKind::Redact { rect } => {
+            let c = [s.style.color[0], s.style.color[1], s.style.color[2], 255];
+            redact::fill(work, norm(*rect).to_px(), c);
+        }
+        _ => {}
+    }
+}
+
+/// The rectangle of a Blur, Pixelate or Redact.
+fn destructive_rect(k: &ShapeKind) -> Option<PxRect> {
+    match k {
+        ShapeKind::Blur { rect, .. }
+        | ShapeKind::Pixelate { rect, .. }
+        | ShapeKind::Redact { rect } => Some(norm(*rect).to_px()),
+        _ => None,
+    }
+}
+
+/// All a shape can paint: its bounds with room for the drop shadow, anti-aliasing and glyph
+/// overhang.
+pub(crate) fn reach(s: &Shape, fonts: &Fonts) -> PxRect {
+    let size = match &s.kind {
+        ShapeKind::Text { size, .. } | ShapeKind::Callout { size, .. } => *size,
+        _ => 0.0,
+    };
+    shape_bounds(s, fonts)
+        .expand(8.0 + s.style.width + size * 0.3)
+        .to_px()
 }
 
 /// True when `shapes[i]` is a Blur, Pixelate or Redact with a vector shape (text, a pasted
 /// picture, the pointer, a pen stroke, ...) drawn before it inside its rectangle: the
 /// output hides part of that shape.
 pub(crate) fn covers_a_shape(shapes: &[&Shape], i: usize, fonts: &Fonts) -> bool {
-    let rect = match &shapes[i].kind {
-        ShapeKind::Blur { rect, .. }
-        | ShapeKind::Pixelate { rect, .. }
-        | ShapeKind::Redact { rect } => norm(*rect).to_px(),
-        _ => return false,
+    covers(shapes, i, fonts, |_| true)
+}
+
+/// `covers_a_shape`, looking only at the shapes `counts` accepts by index.
+fn covers(shapes: &[&Shape], i: usize, fonts: &Fonts, counts: impl Fn(usize) -> bool) -> bool {
+    let Some(rect) = destructive_rect(&shapes[i].kind) else {
+        return false;
     };
-    shapes[..i].iter().any(|s| {
-        if is_destructive(&s.kind) || matches!(s.kind, ShapeKind::Spotlight { .. }) {
-            return false;
-        }
-        let size = match &s.kind {
-            ShapeKind::Text { size, .. } | ShapeKind::Callout { size, .. } => *size,
-            _ => 0.0,
-        };
-        shape_bounds(s, fonts)
-            .expand(8.0 + s.style.width + size * 0.3)
-            .to_px()
-            .intersect(&rect)
-            .is_some()
+    shapes[..i].iter().enumerate().any(|(j, s)| {
+        counts(j)
+            && !is_destructive(&s.kind)
+            && !matches!(s.kind, ShapeKind::Spotlight { .. })
+            && reach(s, fonts).intersect(&rect).is_some()
     })
+}
+
+/// Which shapes belong to the picture itself for a magnifier (which shows it) and a spotlight
+/// (which dims it): pasted pictures, the pointer and covering text, as long as nothing else
+/// is drawn under them. All false without a magnifier or a spotlight, where the drawing order
+/// alone gives the same result.
+pub(crate) fn ground_mask(shapes: &[&Shape], fonts: &Fonts) -> Vec<bool> {
+    let mut mask = vec![false; shapes.len()];
+    let needed = |s: &&Shape| {
+        matches!(
+            s.kind,
+            ShapeKind::Magnifier { .. } | ShapeKind::Spotlight { .. }
+        )
+    };
+    if !shapes.iter().any(needed) {
+        return mask;
+    }
+    for (i, s) in shapes.iter().enumerate() {
+        if !matches!(
+            s.kind,
+            ShapeKind::Image { .. }
+                | ShapeKind::Cursor { .. }
+                | ShapeKind::Text { cover: true, .. }
+        ) {
+            continue;
+        }
+        let area = reach(s, fonts);
+        mask[i] = !shapes[..i].iter().enumerate().any(|(j, under)| {
+            !mask[j]
+                && !matches!(under.kind, ShapeKind::Spotlight { .. })
+                && reach(under, fonts).intersect(&area).is_some()
+        });
+    }
+    mask
+}
+
+/// What the remaining shapes are drawn on: the base with the destructive shapes applied and
+/// the `ground_mask` shapes drawn in, in z-order.
+pub(crate) fn ground(base: &Rgba, shapes: &[&Shape], baked: &[Shape], fonts: &Fonts) -> Rgba {
+    let mut work = base.clone();
+    let mask = ground_mask(shapes, fonts);
+    for (i, s) in shapes.iter().enumerate() {
+        if mask[i] {
+            draw_onto(&mut work, s, fonts);
+        } else if !baked.contains(s) || covers(shapes, i, fonts, |j| mask[j]) {
+            destroy(&mut work, s);
+        }
+    }
+    work
+}
+
+/// One vector shape drawn straight onto `img`.
+fn draw_onto(img: &mut Rgba, s: &Shape, fonts: &Fonts) {
+    let Some(r) = reach(s, fonts).intersect(&img.bounds()) else {
+        return;
+    };
+    let Some(mut pm) = rgba_to_pixmap(&img.crop(r)) else {
+        return;
+    };
+    let mut s = s.clone();
+    translate_shape(&mut s.kind, -r.x as f32, -r.y as f32);
+    draw_shape(&mut pm, &s, fonts, None);
+    let done = Rgba {
+        width: pm.width(),
+        height: pm.height(),
+        data: pm.take_demultiplied(),
+    };
+    img.blit(&done, r.x, r.y);
 }
 
 /// Run a Blur or Pixelate shape on the canvas pixels inside its rectangle.
 fn destroy_on_canvas(pm: &mut Pixmap, s: &Shape) {
-    let rect = match &s.kind {
-        ShapeKind::Blur { rect, .. } | ShapeKind::Pixelate { rect, .. } => norm(*rect).to_px(),
-        _ => return,
+    let Some(rect) = destructive_rect(&s.kind) else {
+        return;
     };
     let bounds = PxRect::new(0, 0, pm.width() as i32, pm.height() as i32);
     let Some(r) = rect.intersect(&bounds) else {
@@ -111,12 +189,11 @@ fn destroy_on_canvas(pm: &mut Pixmap, s: &Shape) {
             img.data[di + 3] = a as u8;
         }
     }
-    let local = PxRect::new(0, 0, r.w, r.h);
-    match &s.kind {
-        ShapeKind::Blur { radius, .. } => redact::blur(&mut img, local, *radius),
-        ShapeKind::Pixelate { block, .. } => redact::pixelate(&mut img, local, *block),
-        _ => return,
+    let mut local = s.clone();
+    if let ShapeKind::Blur { rect, .. } | ShapeKind::Pixelate { rect, .. } = &mut local.kind {
+        *rect = RectF::new(0.0, 0.0, r.w as f32, r.h as f32);
     }
+    destroy(&mut img, &local);
     for y in 0..r.h as usize {
         for x in 0..r.w as usize {
             let si = (r.y as usize + y) * stride + (r.x as usize + x) * 4;
@@ -130,133 +207,59 @@ fn destroy_on_canvas(pm: &mut Pixmap, s: &Shape) {
     }
 }
 
+/// `shapes` flattened onto `base`.
 pub(crate) fn render_shapes(
     base: &Rgba,
     shapes: &[&Shape],
     baked: &[Shape],
     fonts: &Fonts,
-    transparent: bool,
 ) -> Rgba {
     if base.width == 0 || base.height == 0 {
         return base.clone();
     }
-    let (w, h) = (base.width, base.height);
-
-    // Step 2: destructive shapes on a copy of the base pixels.
-    let mut work = base.clone();
-    apply_destructive(&mut work, shapes, baked);
-
-    // The magnifier samples this (post-redaction, pre-annotation) image.
-    let has_magnifier = shapes
-        .iter()
-        .any(|s| matches!(s.kind, ShapeKind::Magnifier { .. }));
-    let work_pm = if !transparent || has_magnifier {
-        rgba_to_pixmap(&work)
-    } else {
-        None
-    };
-
-    let canvas = if transparent {
-        let Some(mut pm) = Pixmap::new(w, h) else {
-            return Rgba::new(w, h);
-        };
-        // Destructive shapes show their effect as opaque patches of the processed pixels.
-        for s in shapes.iter().filter(|s| is_destructive(&s.kind)) {
-            let rect = match &s.kind {
-                ShapeKind::Blur { rect, .. }
-                | ShapeKind::Pixelate { rect, .. }
-                | ShapeKind::Redact { rect } => *rect,
-                _ => continue,
-            };
-            if let Some(r) = norm(rect).to_px().intersect(&work.bounds()) {
-                let patch = work.crop(r);
-                if let Some(pp) = rgba_to_pixmap(&patch) {
-                    pm.draw_pixmap(
-                        r.x,
-                        r.y,
-                        pp.as_ref(),
-                        &tiny_skia::PixmapPaint::default(),
-                        Transform::identity(),
-                        None,
-                    );
-                }
-            }
-        }
-        pm
-    } else {
-        match &work_pm {
-            Some(p) => p.clone(),
-            None => return work,
-        }
-    };
-    let mut pm = canvas;
-
-    // Step 3: spotlight dimming.
-    draw_spotlights(&mut pm, shapes);
-
-    // Step 4: remaining vector shapes in z-order.
-    for (i, s) in shapes.iter().enumerate() {
-        if !transparent && vector_under(shapes, i, fonts) {
-            destroy_on_canvas(&mut pm, s);
-            continue;
-        }
-        if let ShapeKind::Redact { rect } = &s.kind {
-            // Redact boxes also cover vector shapes drawn before them (z-order), so text
-            // or callouts underneath cannot show through the box.
-            fill_pixmap(
-                &mut pm,
-                norm(*rect).to_px(),
-                [s.style.color[0], s.style.color[1], s.style.color[2], 255],
-            );
-            continue;
-        }
-        if is_destructive(&s.kind) || matches!(s.kind, ShapeKind::Spotlight { .. }) {
-            continue;
-        }
-        draw_shape(&mut pm, s, fonts, work_pm.as_ref());
-    }
-
-    Rgba {
-        width: w,
-        height: h,
-        data: pm.take_demultiplied(),
-    }
+    let ground = ground(base, shapes, baked, fonts);
+    render_over_region(&ground, shapes, fonts, base.bounds())
 }
 
-/// Spotlight dimming plus every non-destructive shape (and redact boxes) over `work` (the
-/// base with destructive shapes already applied), for `region` only. Shapes are translated
-/// by whole pixels into a crop, so the pixels match a full render.
+/// Spotlight dimming plus every shape that is not in `ground` yet (and the redact boxes, over
+/// what was drawn before them), for `region` only. `ground` is [`ground`] of the same shapes.
+/// Shapes are translated by whole pixels into a crop, so the pixels match a full render.
 pub(crate) fn render_over_region(
-    work: &Rgba,
+    ground: &Rgba,
     shapes: &[&Shape],
     fonts: &Fonts,
     region: PxRect,
 ) -> Rgba {
-    let Some(r) = region.intersect(&work.bounds()) else {
+    let Some(r) = region.intersect(&ground.bounds()) else {
         return Rgba::new(0, 0);
     };
-    // Magnifiers sample `work` around their source; include it (plus a bilinear margin) in
+    let mask = ground_mask(shapes, fonts);
+    // Magnifiers sample `ground` around their source; include it (plus a bilinear margin) in
     // the crop when the inset can reach this region.
     let mut e = r;
     for s in shapes {
-        if let ShapeKind::Magnifier { source, .. } = &s.kind {
+        if let ShapeKind::Magnifier { source, .. } = &s.kind
+            && reach(s, fonts).intersect(&r).is_some()
+        {
             let p = norm(*source).to_px();
             if let Some(src) =
-                PxRect::new(p.x - 2, p.y - 2, p.w + 4, p.h + 4).intersect(&work.bounds())
+                PxRect::new(p.x - 2, p.y - 2, p.w + 4, p.h + 4).intersect(&ground.bounds())
             {
                 e = e.union(&src);
             }
         }
     }
-    // A Blur or Pixelate that also runs on the canvas needs its whole rectangle in the crop
+    // A Blur or Pixelate with a vector shape under it also runs on the canvas, so what was
+    // drawn under it is hidden like the image is. It needs its whole rectangle in the crop
     // (and so does any other one it overlaps), or the result would differ from a full render.
     let over: Vec<(usize, PxRect)> = (0..shapes.len())
-        .filter(|i| vector_under(shapes, *i, fonts))
-        .filter_map(|i| match &shapes[i].kind {
-            ShapeKind::Blur { rect, .. } | ShapeKind::Pixelate { rect, .. } => {
-                Some((i, norm(*rect).to_px().intersect(&work.bounds())?))
-            }
-            _ => None,
+        .filter(|i| !matches!(shapes[*i].kind, ShapeKind::Redact { .. }))
+        .filter(|i| covers(shapes, *i, fonts, |j| !mask[j]))
+        .filter_map(|i| {
+            Some((
+                i,
+                destructive_rect(&shapes[i].kind)?.intersect(&ground.bounds())?,
+            ))
         })
         .collect();
     loop {
@@ -270,9 +273,14 @@ pub(crate) fn render_over_region(
             break;
         }
     }
-    let crop = work.crop(e);
-    let Some(mut pm) = rgba_to_pixmap(&crop) else {
-        return Rgba::new(r.w as u32, r.h as u32);
+    let whole = e == ground.bounds();
+    let pixmap = if whole {
+        rgba_to_pixmap(ground)
+    } else {
+        rgba_to_pixmap(&ground.crop(e))
+    };
+    let Some(mut pm) = pixmap else {
+        return ground.crop(r);
     };
     let src = shapes
         .iter()
@@ -294,12 +302,18 @@ pub(crate) fn render_over_region(
         .collect();
     let refs: Vec<&Shape> = moved.iter().collect();
     draw_spotlights(&mut pm, &refs);
+    let canvas = PxRect::new(0, 0, e.w, e.h);
     for (i, s) in refs.iter().enumerate() {
+        if mask[i] {
+            continue;
+        }
         if over.iter().any(|(o, _)| *o == i) {
             destroy_on_canvas(&mut pm, s);
             continue;
         }
         if let ShapeKind::Redact { rect } = &s.kind {
+            // Redact boxes also cover vector shapes drawn before them (z-order), so text
+            // or callouts underneath cannot show through the box.
             fill_pixmap(
                 &mut pm,
                 norm(*rect).to_px(),
@@ -310,7 +324,9 @@ pub(crate) fn render_over_region(
         if is_destructive(&s.kind) || matches!(s.kind, ShapeKind::Spotlight { .. }) {
             continue;
         }
-        draw_shape(&mut pm, s, fonts, src.as_ref());
+        if reach(s, fonts).intersect(&canvas).is_some() {
+            draw_shape(&mut pm, s, fonts, src.as_ref());
+        }
     }
     let out = Rgba {
         width: e.w as u32,
@@ -745,7 +761,7 @@ fn draw_shape(pm: &mut Pixmap, shape: &Shape, fonts: &Fonts, magnifier_src: Opti
             draw_callout(pm, fonts, st, norm(*rect), *tail, text, *size);
         }
         ShapeKind::Cursor { rect, image } | ShapeKind::Image { rect, image } => {
-            draw_cursor(pm, norm(*rect), image.rgba())
+            draw_bitmap(pm, norm(*rect), image.rgba())
         }
         // Handled in earlier passes.
         ShapeKind::Blur { .. }
@@ -959,11 +975,8 @@ pub(crate) fn draw_magnifier(
     if dest.w < 1.0 || dest.h < 1.0 || source.w < 1.0 || source.h < 1.0 {
         return;
     }
-    // Circular insets use the inscribed square so the zoom stays uniform.
     let target = if circular {
-        let side = dest.w.min(dest.h);
-        let c = dest.center();
-        RectF::new(c.x - side / 2.0, c.y - side / 2.0, side, side)
+        super::inscribed_square(dest)
     } else {
         dest
     };
@@ -985,15 +998,17 @@ pub(crate) fn draw_magnifier(
         fill_path(pm, &path, [0, 0, 0, 70], off);
     }
 
-    let sx = target.w / source.w;
-    let sy = target.h / source.h;
+    // One zoom for both directions. An inset with other proportions than its source shows the
+    // middle of it instead of stretching it.
+    let zoom = (target.w / source.w).max(target.h / source.h);
+    let (from, to) = (source.center(), target.center());
     let tf = Transform::from_row(
-        sx,
+        zoom,
         0.0,
         0.0,
-        sy,
-        target.x - source.x * sx,
-        target.y - source.y * sy,
+        zoom,
+        to.x - from.x * zoom,
+        to.y - from.y * zoom,
     );
     let p = Paint {
         shader: Pattern::new(
@@ -1020,33 +1035,69 @@ pub(crate) fn draw_magnifier(
 }
 
 // ---------------------------------------------------------------------------------------
-// Cursor
+// Pointer and pasted pictures
 // ---------------------------------------------------------------------------------------
 
-/// The pointer bitmap scaled into `rect`. At 1:1 on whole pixels it is copied exactly.
-pub(crate) fn draw_cursor(pm: &mut Pixmap, rect: RectF, img: &Rgba) {
+/// A bitmap scaled into `rect`. At 1:1 on whole pixels it is copied exactly; below half size
+/// whole blocks of its pixels are averaged first, where bilinear filtering alone would skip
+/// some. Only the part that lands on the canvas is converted.
+pub(crate) fn draw_bitmap(pm: &mut Pixmap, rect: RectF, img: &Rgba) {
     if img.width == 0 || img.height == 0 || rect.w < 0.5 || rect.h < 0.5 {
         return;
     }
-    let Some(src) = rgba_to_pixmap(img) else {
-        return;
-    };
-    let sx = rect.w / img.width as f32;
-    let sy = rect.h / img.height as f32;
+    let (sx, sy) = (rect.w / img.width as f32, rect.h / img.height as f32);
     let exact = (sx - 1.0).abs() < 1e-4
         && (sy - 1.0).abs() < 1e-4
         && rect.x.fract() == 0.0
         && rect.y.fract() == 0.0;
-    let paint = tiny_skia::PixmapPaint {
-        quality: if exact {
-            FilterQuality::Nearest
-        } else {
-            FilterQuality::Bilinear
-        },
-        ..tiny_skia::PixmapPaint::default()
+    let k = (1.0 / sx.max(sy)).floor().clamp(1.0, 64.0) as i32;
+    // The pixels one axis needs, in whole blocks, with room for the filter.
+    let span = |at: f32, scale: f32, canvas: u32, len: u32| {
+        let first = ((-at / scale).floor() as i32 - 2 * k).max(0) / k * k;
+        let last = (((canvas as f32 - at) / scale).ceil() as i32 + 2 * k).min(len as i32);
+        (first, last - first)
     };
-    let tf = Transform::from_row(sx, 0.0, 0.0, sy, rect.x, rect.y);
-    pm.draw_pixmap(0, 0, src.as_ref(), &paint, tf, None);
+    let (x, w) = span(rect.x, sx, pm.width(), img.width);
+    let (y, h) = span(rect.y, sy, pm.height(), img.height);
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let part = PxRect::new(x, y, w, h);
+    let cropped;
+    let img = if part == img.bounds() {
+        img
+    } else {
+        cropped = img.crop(part);
+        &cropped
+    };
+    let src = if k > 1 {
+        let (data, w, h) = img.block_average(k as usize);
+        IntSize::from_wh(w, h).and_then(|size| Pixmap::from_vec(data, size))
+    } else {
+        rgba_to_pixmap(img)
+    };
+    let Some(src) = src else { return };
+    let quality = if exact {
+        FilterQuality::Nearest
+    } else {
+        FilterQuality::Bilinear
+    };
+    let tf = Transform::from_row(
+        sx * k as f32,
+        0.0,
+        0.0,
+        sy * k as f32,
+        rect.x + x as f32 * sx,
+        rect.y + y as f32 * sy,
+    );
+    let paint = Paint {
+        shader: Pattern::new(src.as_ref(), SpreadMode::Pad, quality, 1.0, tf),
+        anti_alias: false,
+        ..Paint::default()
+    };
+    if let Some(area) = rect_of(rect) {
+        pm.fill_rect(area, &paint, Transform::identity(), None);
+    }
 }
 
 // ---------------------------------------------------------------------------------------

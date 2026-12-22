@@ -101,7 +101,6 @@ pub fn target_from(windows: &[WinInfo]) -> Option<WinInfo> {
     windows.iter().find(usable).cloned()
 }
 
-/// Pixels of `rect` (virtual-desktop coords) out of a frozen desktop snapshot.
 /// Whether `rect` lies wholly on the monitors (non-overlapping rects, virtual coords). A
 /// remembered region partly off them would crop to a sliver, or to the black gaps of the
 /// virtual desktop's bounding box.
@@ -114,6 +113,7 @@ pub fn on_monitors(rect: PxRect, monitors: &[PxRect]) -> bool {
     rect.area() > 0 && covered >= rect.area()
 }
 
+/// Pixels of `rect` (virtual-desktop coords) out of a frozen desktop snapshot.
 pub fn crop_frozen(frozen: &Frozen, rect: PxRect) -> Rgba {
     frozen
         .image

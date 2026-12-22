@@ -34,7 +34,7 @@ fn fonts() -> Arc<Fonts> {
         .clone()
 }
 
-fn scratch(name: &str) -> std::path::PathBuf {
+pub(crate) fn scratch(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("stinkshot-ui-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -64,18 +64,19 @@ fn history(dir: &Path) -> Arc<stinkshot_history::History> {
                 mode: "region".into(),
             })
             .unwrap();
-        h.set_ocr_text(id, ocr).unwrap();
+        h.set_ocr_text(&h.get(id).unwrap().unwrap(), ocr).unwrap();
     }
     Arc::new(h)
 }
 
-fn shared(dir: &Path) -> Shared {
+pub(crate) fn shared(dir: &Path) -> Shared {
     Shared {
         config: Config::default(),
         config_dirty: false,
         history: history(dir),
         fonts: fonts(),
         ocr: None,
+        deleting: Default::default(),
         outbox: Vec::new(),
         dark: true,
         accent: [0x7f, 0xd3, 0x6a, 0xff],
@@ -122,6 +123,12 @@ fn settle(h: &mut Harness<'_, Rig>) {
     h.run_steps(6);
 }
 
+/// Whether a card, page or switch reads as the chosen one.
+fn is_on(n: &egui_kittest::Node<'_>) -> bool {
+    let n = n.accesskit_node();
+    n.toggled() == Some(egui::accesskit::Toggled::True) || n.is_selected() == Some(true)
+}
+
 fn unnamed(h: &Harness<'_, Rig>, what: &str, out: &mut Vec<String>) {
     for w in h.unnamed_widgets() {
         out.push(format!("{what}: {w}"));
@@ -132,7 +139,7 @@ fn unnamed(h: &Harness<'_, Rig>, what: &str, out: &mut Vec<String>) {
 fn settings_pages_name_every_control() {
     let dir = scratch("settings");
     let sh = shared(&dir);
-    let s = crate::settings_ui::SettingsWindow::new(&sh);
+    let s = crate::settings_ui::SettingsWindow::new();
     let mut h = harness(sh, Box::new(s), (1040.0, 760.0));
     settle(&mut h);
     let mut missing = Vec::new();
@@ -203,6 +210,7 @@ fn small_surfaces_name_every_control() {
         title: "Saved".into(),
         body: "Copied to the clipboard.".into(),
         error: false,
+        file: None,
     };
     let cases: Vec<Case> = vec![
         (
@@ -250,6 +258,15 @@ fn small_surfaces_name_every_control() {
 }
 
 fn editor(sh: &Shared, shapes: bool) -> crate::overlay::EditorWindow {
+    editor_for(sh, shapes, None)
+}
+
+/// An Editor Window on a capture History does not have, or on its item `editing`.
+fn editor_for(
+    sh: &Shared,
+    shapes: bool,
+    editing: Option<stinkshot_history::ItemId>,
+) -> crate::overlay::EditorWindow {
     use stinkshot_core::annotate::{Doc, ShapeKind, Style};
     let base = stinkshot_core::Rgba::filled(400, 300, [200, 210, 220, 255]);
     let mut doc = Doc::new(400, 300);
@@ -266,10 +283,11 @@ fn editor(sh: &Shared, shapes: bool) -> crate::overlay::EditorWindow {
         base,
         doc,
         mode: "region",
-        editing: None,
+        editing,
         source: Default::default(),
         name: None,
         rect: None,
+        undo: Default::default(),
     };
     crate::overlay::EditorWindow::new(req, "Editor Test".into(), sh)
 }
@@ -291,7 +309,7 @@ fn editor_cancel_button_asks_before_discarding() {
     settle(&mut h);
     assert!(!cancelled(&h), "Cancel dropped unsaved annotations");
     assert!(
-        h.query_by_label("Discard Changes?").is_some(),
+        h.query_by_label("Discard Capture?").is_some(),
         "no discard prompt"
     );
     let mut missing = Vec::new();
@@ -303,9 +321,20 @@ fn editor_cancel_button_asks_before_discarding() {
     );
     drop(h);
 
-    // Nothing drawn: Cancel closes at once.
-    let sh = shared(&dir.join("clean"));
+    // Nothing drawn, but the capture is not in History either.
+    let sh = shared(&dir.join("new"));
     let e = editor(&sh, false);
+    let mut h = harness(sh, Box::new(e), (900.0, 700.0));
+    settle(&mut h);
+    h.get_by_label("Cancel (Esc)").click();
+    settle(&mut h);
+    assert!(!cancelled(&h), "Cancel dropped a capture that is not saved");
+    assert!(h.query_by_label("Discard Capture?").is_some());
+    drop(h);
+
+    // A history item without changes: Cancel closes at once.
+    let sh = shared(&dir.join("clean"));
+    let e = editor_for(&sh, true, Some(1));
     let mut h = harness(sh, Box::new(e), (900.0, 700.0));
     settle(&mut h);
     let mut missing = Vec::new();
@@ -327,7 +356,7 @@ fn editor_cancel_button_asks_before_discarding() {
 fn settings_pages_name_every_control_in_spanish() {
     let dir = scratch("settings-es");
     let sh = shared(&dir);
-    let s = crate::settings_ui::SettingsWindow::new(&sh);
+    let s = crate::settings_ui::SettingsWindow::new();
     let mut h = harness(sh, Box::new(s), (1040.0, 760.0));
     crate::l10n::apply("es");
     settle(&mut h);
@@ -361,7 +390,7 @@ fn settings_switch_changes_the_setting() {
     let dir = scratch("settings-switch");
     let sh = shared(&dir);
     let before = sh.config.general.play_sound;
-    let s = crate::settings_ui::SettingsWindow::new(&sh);
+    let s = crate::settings_ui::SettingsWindow::new();
     let mut h = harness(sh, Box::new(s), (1040.0, 760.0));
     settle(&mut h);
     h.get_by_role_and_label(egui::accesskit::Role::Switch, "Play Sound")
@@ -498,7 +527,7 @@ fn history_delete_asks_first() {
             .shared
             .outbox
             .iter()
-            .filter(|c| matches!(c, crate::state::Command::DeleteItem(_)))
+            .filter(|c| matches!(c, crate::state::Command::DeleteItems(ids) if ids.len() == 1))
             .count()
     };
     assert_eq!(deletes(&h), 0, "Esc deleted the capture");
@@ -611,7 +640,7 @@ fn settings_text_commits_when_leaving_the_page() {
     let dir = scratch("settings-commit");
     let sh = shared(&dir);
     let before = sh.config.capture.filename_pattern.clone();
-    let s = crate::settings_ui::SettingsWindow::new(&sh);
+    let s = crate::settings_ui::SettingsWindow::new();
     let mut h = harness(sh, Box::new(s), (1040.0, 2400.0));
     settle(&mut h);
     h.get_by_role_and_label(egui::accesskit::Role::Tab, "Capture")
@@ -688,12 +717,7 @@ fn history_wheel_and_page_keys_move_a_useful_distance() {
     settle(&mut h);
     let cards = |h: &Harness<'_, Rig>| -> Vec<(String, egui::Rect, bool)> {
         h.query_all_by_label_contains("cap-")
-            .filter_map(|n| {
-                let a = n.accesskit_node();
-                let sel = a.toggled() == Some(egui::accesskit::Toggled::True)
-                    || a.is_selected() == Some(true);
-                Some((a.label()?, n.rect(), sel))
-            })
+            .filter_map(|n| Some((n.accesskit_node().label()?, n.rect(), is_on(&n))))
             .collect()
     };
     let top_of = |h: &Harness<'_, Rig>, label: &str| {
@@ -790,11 +814,7 @@ fn history_focus_and_selection_move_together() {
     assert_eq!(tiles.len(), 3);
     let state = |h: &Harness<'_, Rig>, label: &str| {
         let n = h.get_by_label(label);
-        let n = n.accesskit_node();
-        (
-            n.toggled() == Some(egui::accesskit::Toggled::True) || n.is_selected() == Some(true),
-            n.is_focused(),
-        )
+        (is_on(&n), n.accesskit_node().is_focused())
     };
     h.get_by_label(&tiles[0]).focus();
     settle(&mut h);
@@ -860,7 +880,7 @@ fn history_bar_delete_returns_focus() {
 fn settings_value_box_steps_with_arrow_keys() {
     let dir = scratch("settings-box-keys");
     let sh = shared(&dir);
-    let s = crate::settings_ui::SettingsWindow::new(&sh);
+    let s = crate::settings_ui::SettingsWindow::new();
     let mut h = harness(sh, Box::new(s), (900.0, 2400.0));
     settle(&mut h);
     let value = |h: &Harness<'_, Rig>| {
@@ -886,7 +906,7 @@ fn settings_value_box_steps_with_arrow_keys() {
 fn settings_value_boxes_are_named_after_the_setting() {
     let dir = scratch("settings-box-names");
     let sh = shared(&dir);
-    let s = crate::settings_ui::SettingsWindow::new(&sh);
+    let s = crate::settings_ui::SettingsWindow::new();
     let mut h = harness(sh, Box::new(s), (900.0, 2400.0));
     settle(&mut h);
     let labels: Vec<String> = h
@@ -906,7 +926,7 @@ fn settings_value_boxes_are_named_after_the_setting() {
 fn settings_dropdown_keeps_focus_after_a_keyboard_pick() {
     let dir = scratch("settings-combo-focus");
     let sh = shared(&dir);
-    let s = crate::settings_ui::SettingsWindow::new(&sh);
+    let s = crate::settings_ui::SettingsWindow::new();
     let mut h = harness(sh, Box::new(s), (900.0, 2400.0));
     settle(&mut h);
     let focused_combo = |h: &Harness<'_, Rig>| {
@@ -1078,7 +1098,7 @@ fn history_multi_select_stars_and_deletes_together() {
     );
     let selected = h
         .query_all_by_label_contains(" by 40, ")
-        .filter(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
+        .filter(is_on)
         .count();
     assert_eq!(selected, total, "not every card reads as selected");
 
@@ -1133,7 +1153,7 @@ fn history_ctrl_and_shift_click_select_several() {
     assert!(labels.len() >= 3, "need three cards, have {}", labels.len());
     let picked = |h: &Harness<'_, Rig>| {
         h.query_all_by_label_contains(" by 40, ")
-            .filter(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
+            .filter(is_on)
             .count()
     };
     h.get_by_label(&labels[0]).click();
@@ -1155,6 +1175,272 @@ fn history_ctrl_and_shift_click_select_several() {
     h.get_by_label(&labels[1]).click();
     settle(&mut h);
     assert_eq!(picked(&h), 1);
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Shift+arrows grow and shrink the selection from the card it started on.
+#[test]
+fn history_shift_arrows_select_a_range() {
+    let dir = scratch("history-shift-arrows");
+    let sh = shared(&dir);
+    let s = crate::history_ui::HistoryWindow::new(&sh);
+    let mut h = harness(sh, Box::new(s), (1280.0, 820.0));
+    settle(&mut h);
+    let labels: Vec<String> = h
+        .query_all_by_label_contains(" by 40, ")
+        .filter_map(|n| n.accesskit_node().label())
+        .collect();
+    assert_eq!(labels.len(), 3);
+    let picked = |h: &Harness<'_, Rig>| {
+        h.query_all_by_label_contains(" by 40, ")
+            .filter(is_on)
+            .count()
+    };
+    h.get_by_label(&labels[0]).focus();
+    settle(&mut h);
+    for (key, want) in [
+        (egui::Key::ArrowRight, 2),
+        (egui::Key::ArrowRight, 3),
+        (egui::Key::ArrowLeft, 2),
+        (egui::Key::ArrowLeft, 1),
+    ] {
+        h.key_press_modifiers(egui::Modifiers::SHIFT, key);
+        settle(&mut h);
+        assert_eq!(picked(&h), want, "after Shift+{key:?}");
+    }
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The Menu key opens the selected card's menu with the keyboard in it; Esc closes it and the
+/// card has the keyboard again.
+#[test]
+fn history_menu_key_opens_the_card_menu() {
+    let dir = scratch("history-menu-key");
+    let sh = shared(&dir);
+    let s = crate::history_ui::HistoryWindow::new(&sh);
+    let mut h = harness(sh, Box::new(s), (1280.0, 820.0));
+    settle(&mut h);
+    let card = h
+        .query_all_by_label_contains(" by 40, ")
+        .find_map(|n| n.accesskit_node().label())
+        .expect("no cards");
+    h.get_by_label(&card).focus();
+    settle(&mut h);
+    let open = |h: &Harness<'_, Rig>| egui::Popup::is_any_open(&h.ctx);
+    let focused = |h: &Harness<'_, Rig>| h.get_by_label(&card).accesskit_node().is_focused();
+    assert!(!open(&h) && focused(&h));
+    h.key_press(egui::Key::Menu);
+    settle(&mut h);
+    assert!(open(&h), "the Menu key did not open the menu");
+    assert!(!focused(&h), "the keyboard stayed on the card");
+    assert!(
+        h.ctx.memory(|m| m.focused().is_some()),
+        "no menu item has the keyboard"
+    );
+    h.key_press(egui::Key::Escape);
+    settle(&mut h);
+    assert!(!open(&h), "Esc did not close the menu");
+    assert!(!h.state().closed, "Esc closed History, not just the menu");
+    assert!(focused(&h), "the card did not get the keyboard back");
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Captures being deleted are left out of the grid.
+#[test]
+fn history_hides_captures_being_deleted() {
+    let dir = scratch("history-deleting");
+    let mut sh = shared(&dir);
+    let all = stinkshot_history::Query {
+        limit: 10,
+        ..Default::default()
+    };
+    let items = sh.history.query(&all).unwrap();
+    assert_eq!(items.len(), 3);
+    sh.deleting.insert(items[0].id);
+    let gone = crate::a11y::item_name(&items[0]);
+    let s = crate::history_ui::HistoryWindow::new(&sh);
+    let mut h = harness(sh, Box::new(s), (1280.0, 820.0));
+    settle(&mut h);
+    let cards: Vec<String> = h
+        .query_all_by_label_contains(" by 40, ")
+        .filter_map(|n| n.accesskit_node().label())
+        .collect();
+    assert_eq!(cards.len(), 2, "{cards:?}");
+    assert!(!cards.contains(&gone), "the card being deleted still shows");
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Tab through a Settings page longer than the window keeps the focused control in view.
+#[test]
+fn settings_page_scrolls_with_tab() {
+    let dir = scratch("settings-tab-scroll");
+    let sh = shared(&dir);
+    let mut s = crate::settings_ui::SettingsWindow::new();
+    s.show_section(crate::settings_ui::Section::Hotkeys);
+    let size = (900.0, 520.0);
+    let mut h = harness(sh, Box::new(s), size);
+    settle(&mut h);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0, size.1));
+    let mut scrolled = false;
+    for i in 0..60 {
+        let before = h.ctx.memory(|m| m.focused());
+        h.key_press(egui::Key::Tab);
+        h.run_steps(20);
+        let Some(id) = h.ctx.memory(|m| m.focused()) else {
+            continue;
+        };
+        let Some(r) = h.ctx.read_response(id) else {
+            continue;
+        };
+        assert!(
+            screen.contains_rect(r.rect.shrink(1.0)),
+            "Tab {i} focused {:?}, off screen (from {before:?})",
+            r.rect
+        );
+        scrolled |= r.rect.top() > 300.0;
+    }
+    assert!(scrolled, "Tab never got down the page");
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// "Details are in the log" points at Help > File Locations: searching Settings for the log
+/// finds that row.
+#[test]
+fn settings_search_finds_the_log() {
+    let dir = scratch("settings-search-log");
+    let sh = shared(&dir);
+    let s = crate::settings_ui::SettingsWindow::new();
+    let mut h = harness(sh, Box::new(s), (1040.0, 760.0));
+    settle(&mut h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    settle(&mut h);
+    h.event(egui::Event::Text("log".into()));
+    settle(&mut h);
+    assert!(
+        h.query_all_by_role(egui::accesskit::Role::Button).any(|n| n
+            .accesskit_node()
+            .label()
+            .as_deref()
+            == Some("Show")),
+        "no Show button for the log file"
+    );
+    // Ctrl+F again selects the text: typing replaces it.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    settle(&mut h);
+    h.event(egui::Event::Text("zzzz".into()));
+    settle(&mut h);
+    assert!(
+        h.query_all_by_label_contains("zzzz").count() == 0
+            && h.query_by_label(crate::l10n::tr!("settings.search.none"))
+                .is_some(),
+        "the new search did not replace the old one"
+    );
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The Trim window on a recording (its sound is silence): Space plays the kept part over and
+/// over, M mutes it, and once Enter saves, nothing in the window has the file open.
+#[cfg(windows)]
+#[test]
+fn trim_plays_the_recording_and_lets_go_of_it() {
+    use egui::accesskit::Role;
+    use std::time::Instant;
+    use stinkshot_record::testing::{Clip, Tone};
+
+    /// Frames in real time until `done`: the player runs on its own clock.
+    fn until(
+        h: &mut Harness<'_, Rig>,
+        what: &str,
+        mut done: impl FnMut(&Harness<'_, Rig>) -> bool,
+    ) {
+        let give_up = Instant::now() + Duration::from_secs(20);
+        while !done(h) {
+            assert!(Instant::now() < give_up, "waited too long: {what}");
+            std::thread::sleep(Duration::from_millis(10));
+            h.step();
+        }
+    }
+    fn playhead(h: &Harness<'_, Rig>) -> f64 {
+        let slider = h.get_by_role_and_label(Role::Slider, "Playhead");
+        slider.accesskit_node().numeric_value().expect("a value")
+    }
+    fn has_button(h: &Harness<'_, Rig>, name: &str) -> bool {
+        h.query_by_role_and_label(Role::Button, name).is_some()
+    }
+
+    let dir = scratch("trim-play");
+    let path = dir.join("take.mp4");
+    let clip = Clip {
+        width: 320,
+        height: 180,
+        fps: 30,
+        frames: 60,
+        sound: Some(Tone {
+            samples: 96_000,
+            loudness: 0,
+        }),
+    };
+    clip.write(&path, |i| [i as u8 * 4, 120, 60, 255].repeat(320 * 180))
+        .unwrap();
+    let info = stinkshot_record::probe(&path).unwrap();
+    assert!(info.has_audio);
+    let surface = crate::record_ui::TrimWindow::new(path.clone(), info);
+    let mut h = harness(shared(&dir), Box::new(surface), (560.0, 600.0));
+    settle(&mut h);
+    let mut missing = Vec::new();
+    unnamed(&h, "Trim", &mut missing);
+    assert!(missing.is_empty(), "unnamed controls: {missing:?}");
+    assert!(has_button(&h, "Play") && has_button(&h, "Mute"));
+
+    h.key_press(egui::Key::Space);
+    until(&mut h, "it plays", |h| playhead(h) > 0.4);
+    assert!(has_button(&h, "Pause"));
+    h.key_press(egui::Key::M);
+    until(&mut h, "it is muted", |h| has_button(h, "Unmute"));
+    assert!(has_button(&h, "Pause"), "muting stopped it");
+
+    // O ends the kept part here: that stops it, and Space plays from the start, around.
+    h.key_press(egui::Key::O);
+    until(&mut h, "O stops it", |h| has_button(h, "Play"));
+    let end = playhead(&h);
+    assert!((0.4..1.9).contains(&end), "stopped at {end}");
+    h.key_press(egui::Key::Space);
+    let (mut last, mut rounds) = (f64::MAX, 0);
+    until(&mut h, "it goes around", |h| {
+        let at = playhead(h);
+        assert!(at <= end, "played {at}, past the end at {end}");
+        rounds += i32::from(at < last - 0.2);
+        last = at;
+        rounds == 2
+    });
+
+    h.key_press(egui::Key::Enter);
+    h.step();
+    match h.state().shared.outbox.as_slice() {
+        [
+            crate::state::Command::TrimDone {
+                start,
+                end: to,
+                as_mp4: true,
+                as_gif: false,
+            },
+        ] => {
+            assert_eq!(*start, Duration::ZERO);
+            assert!((to.as_secs_f64() - end).abs() < 1e-3);
+        }
+        other => panic!("Enter asked for {other:?}"),
+    }
+    // The shell moves the file; the window goes on drawing meanwhile.
+    let saved = dir.join("saved.mp4");
+    until(&mut h, "the file is free", |_| {
+        std::fs::rename(&path, &saved).is_ok()
+    });
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }

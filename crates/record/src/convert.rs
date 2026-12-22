@@ -373,50 +373,107 @@ pub fn scale_4ch_crop(
     }
     let fx = cw as f32 / dw as f32;
     let fy = ch as f32 / dh as f32;
-    for dy in 0..dh {
-        for dx in 0..dw {
-            let o = (dy * dw + dx) * 4;
-            if fx > 1.0 || fy > 1.0 {
-                let x0 = cx + (dx as f32 * fx).floor() as usize;
-                let x1 = (cx + ((dx + 1) as f32 * fx).ceil() as usize).clamp(x0 + 1, cx + cw);
-                let y0 = cy + (dy as f32 * fy).floor() as usize;
-                let y1 = (cy + ((dy + 1) as f32 * fy).ceil() as usize).clamp(y0 + 1, cy + ch);
-                let x0 = x0.min(x1 - 1);
-                let y0 = y0.min(y1 - 1);
-                let mut acc = [0u32; 4];
-                for y in y0..y1 {
-                    for x in x0..x1 {
-                        let i = (y * sw + x) * 4;
-                        for c in 0..4 {
-                            acc[c] += src[i + c] as u32;
-                        }
-                    }
-                }
-                let n = ((x1 - x0) * (y1 - y0)) as u32;
+    if fx > 1.0 || fy > 1.0 {
+        shrink(src, sw, crop, dw, dh, &mut out);
+    } else {
+        enlarge(src, sw, crop, dw, dh, &mut out);
+    }
+    out
+}
+
+/// Each pixel is the average of the source pixels under it.
+fn shrink(
+    src: &[u8],
+    sw: usize,
+    (cx, cy, cw, ch): (usize, usize, usize, usize),
+    dw: usize,
+    dh: usize,
+    out: &mut [u8],
+) {
+    // The source pixels (start, end) under pixel `d` of `n`, along one axis.
+    let span = |d: usize, n: usize, len: usize| {
+        let f = len as f32 / n as f32;
+        let from = (d as f32 * f).floor() as usize;
+        let to = (((d + 1) as f32 * f).ceil() as usize).clamp(from + 1, len.max(from + 1));
+        let to = to.min(len);
+        (from.min(to - 1), to)
+    };
+    let cols: Vec<(usize, usize)> = (0..dw).map(|dx| span(dx, dw, cw)).collect();
+    let widest = cols.iter().map(|c| c.1 - c.0).max().unwrap_or(1);
+    // Sums of the source rows under one row of the output, and 2^32 / n (rounded up) for
+    // every number of pixels an average is taken of: dividing by that is exact for what fits
+    // in the sum of 4096 pixels.
+    let mut sums = vec![0u32; cw * 4];
+    let mut shares = vec![0u64; widest + 1];
+    let mut rows_shared = 0;
+    for (dy, line) in out.chunks_exact_mut(dw * 4).enumerate() {
+        let (y0, y1) = span(dy, dh, ch);
+        sums.fill(0);
+        for y in cy + y0..cy + y1 {
+            let from = &src[(y * sw + cx) * 4..][..cw * 4];
+            for (sum, v) in sums.iter_mut().zip(from) {
+                *sum += *v as u32;
+            }
+        }
+        let rows = y1 - y0;
+        if rows != rows_shared {
+            rows_shared = rows;
+            for (len, share) in shares.iter_mut().enumerate().skip(1) {
+                *share = (1u64 << 32).div_ceil((len * rows) as u64);
+            }
+        }
+        for (px, &(x0, x1)) in line.as_chunks_mut::<4>().0.iter_mut().zip(&cols) {
+            let mut acc = [0u32; 4];
+            for s in sums[x0 * 4..x1 * 4].as_chunks::<4>().0 {
                 for c in 0..4 {
-                    out[o + c] = ((acc[c] + n / 2) / n) as u8;
+                    acc[c] += s[c];
                 }
-            } else {
-                let sx = (cx as f32 + (dx as f32 + 0.5) * fx - 0.5)
-                    .clamp(cx as f32, (cx + cw - 1) as f32);
-                let sy = (cy as f32 + (dy as f32 + 0.5) * fy - 0.5)
-                    .clamp(cy as f32, (cy + ch - 1) as f32);
-                let x0 = sx.floor() as usize;
-                let y0 = sy.floor() as usize;
-                let x1 = (x0 + 1).min(cx + cw - 1);
-                let y1 = (y0 + 1).min(cy + ch - 1);
-                let tx = sx - x0 as f32;
-                let ty = sy - y0 as f32;
-                for c in 0..4 {
-                    let p = |x: usize, y: usize| src[(y * sw + x) * 4 + c] as f32;
-                    let top = p(x0, y0) * (1.0 - tx) + p(x1, y0) * tx;
-                    let bot = p(x0, y1) * (1.0 - tx) + p(x1, y1) * tx;
-                    out[o + c] = (top * (1.0 - ty) + bot * ty + 0.5) as u8;
-                }
+            }
+            let n = ((x1 - x0) * rows) as u32;
+            for c in 0..4 {
+                let sum = acc[c] + n / 2;
+                px[c] = if n < 4096 {
+                    ((sum as u64 * shares[x1 - x0]) >> 32) as u8
+                } else {
+                    (sum / n) as u8
+                };
             }
         }
     }
-    out
+}
+
+/// Bilinear.
+fn enlarge(
+    src: &[u8],
+    sw: usize,
+    (cx, cy, cw, ch): (usize, usize, usize, usize),
+    dw: usize,
+    dh: usize,
+    out: &mut [u8],
+) {
+    // The two source pixels next to pixel `d` of `n`, along one axis, and how much the
+    // second counts.
+    let between = |d: usize, n: usize, start: usize, len: usize| {
+        let f = len as f32 / n as f32;
+        let at = (start as f32 + (d as f32 + 0.5) * f - 0.5)
+            .clamp(start as f32, (start + len - 1) as f32);
+        let i = at.floor() as usize;
+        (i, (i + 1).min(start + len - 1), at - i as f32)
+    };
+    let cols: Vec<(usize, usize, f32)> = (0..dw).map(|dx| between(dx, dw, cx, cw)).collect();
+    for (dy, line) in out.chunks_exact_mut(dw * 4).enumerate() {
+        let (y0, y1, ty) = between(dy, dh, cy, ch);
+        let upper = src[y0 * sw * 4..][..sw * 4].as_chunks::<4>().0;
+        let lower = src[y1 * sw * 4..][..sw * 4].as_chunks::<4>().0;
+        for (px, &(x0, x1, tx)) in line.as_chunks_mut::<4>().0.iter_mut().zip(&cols) {
+            let (a, b, c, d) = (&upper[x0], &upper[x1], &lower[x0], &lower[x1]);
+            for i in 0..4 {
+                let top = a[i] as f32 * (1.0 - tx) + b[i] as f32 * tx;
+                let bot = c[i] as f32 * (1.0 - tx) + d[i] as f32 * tx;
+                px[i] = (top * (1.0 - ty) + bot * ty + 0.5) as u8;
+            }
+        }
+    }
 }
 
 /// Largest size not exceeding `max_w` x `max_h` (0 = unbounded) that keeps the aspect ratio.
@@ -441,6 +498,66 @@ mod tests {
     /// The converter as it was before the worker pool (Nov 2026): the oracle every new path
     /// must match bit for bit.
     mod reference {
+        /// Scaling as it was before Dec 2026, one pixel at a time.
+        pub fn scale_4ch_crop(
+            src: &[u8],
+            sw: usize,
+            crop: (usize, usize, usize, usize),
+            dw: usize,
+            dh: usize,
+        ) -> Vec<u8> {
+            let (cx, cy, cw, ch) = crop;
+            let mut out = vec![0u8; dw * dh * 4];
+            let fx = cw as f32 / dw as f32;
+            let fy = ch as f32 / dh as f32;
+            for dy in 0..dh {
+                for dx in 0..dw {
+                    let o = (dy * dw + dx) * 4;
+                    if fx > 1.0 || fy > 1.0 {
+                        let x0 = cx + (dx as f32 * fx).floor() as usize;
+                        let x1 =
+                            (cx + ((dx + 1) as f32 * fx).ceil() as usize).clamp(x0 + 1, cx + cw);
+                        let y0 = cy + (dy as f32 * fy).floor() as usize;
+                        let y1 =
+                            (cy + ((dy + 1) as f32 * fy).ceil() as usize).clamp(y0 + 1, cy + ch);
+                        let x0 = x0.min(x1 - 1);
+                        let y0 = y0.min(y1 - 1);
+                        let mut acc = [0u32; 4];
+                        for y in y0..y1 {
+                            for x in x0..x1 {
+                                let i = (y * sw + x) * 4;
+                                for c in 0..4 {
+                                    acc[c] += src[i + c] as u32;
+                                }
+                            }
+                        }
+                        let n = ((x1 - x0) * (y1 - y0)) as u32;
+                        for c in 0..4 {
+                            out[o + c] = ((acc[c] + n / 2) / n) as u8;
+                        }
+                    } else {
+                        let sx = (cx as f32 + (dx as f32 + 0.5) * fx - 0.5)
+                            .clamp(cx as f32, (cx + cw - 1) as f32);
+                        let sy = (cy as f32 + (dy as f32 + 0.5) * fy - 0.5)
+                            .clamp(cy as f32, (cy + ch - 1) as f32);
+                        let x0 = sx.floor() as usize;
+                        let y0 = sy.floor() as usize;
+                        let x1 = (x0 + 1).min(cx + cw - 1);
+                        let y1 = (y0 + 1).min(cy + ch - 1);
+                        let tx = sx - x0 as f32;
+                        let ty = sy - y0 as f32;
+                        for c in 0..4 {
+                            let p = |x: usize, y: usize| src[(y * sw + x) * 4 + c] as f32;
+                            let top = p(x0, y0) * (1.0 - tx) + p(x1, y0) * tx;
+                            let bot = p(x0, y1) * (1.0 - tx) + p(x1, y1) * tx;
+                            out[o + c] = (top * (1.0 - ty) + bot * ty + 0.5) as u8;
+                        }
+                    }
+                }
+            }
+            out
+        }
+
         pub fn bgra_to_nv12(src: &[u8], stride: usize, w: usize, h: usize, dst: &mut [u8]) {
             let (y_plane, uv_plane) = dst.split_at_mut(w * h);
             let uv_plane = &mut uv_plane[..w * h / 2];
@@ -761,6 +878,66 @@ mod tests {
                  new pooled ({} threads) {pooled:.2} ms",
                 pool_threads()
             );
+        }
+    }
+
+    #[test]
+    fn scaling_matches_the_reference() {
+        let (sw, sh) = (97usize, 61usize);
+        let mut s = 5u32;
+        let src: Vec<u8> = (0..sw * sh * 4)
+            .map(|_| {
+                s ^= s << 13;
+                s ^= s >> 17;
+                s ^= s << 5;
+                s as u8
+            })
+            .collect();
+        let crops = [
+            (0, 0, 97, 61),
+            (18, 0, 61, 61),
+            (3, 7, 80, 21),
+            (96, 60, 1, 1),
+        ];
+        let sizes = [
+            (1, 1),
+            (2, 3),
+            (24, 15),
+            (48, 30),
+            (60, 60),
+            (96, 61),
+            (97, 62),
+            (200, 10),
+        ];
+        for crop in crops {
+            for (dw, dh) in sizes.into_iter().chain([(10, 200), (150, 130)]) {
+                let got = scale_4ch_crop(&src, sw, sh, crop, dw, dh);
+                let want = reference::scale_4ch_crop(&src, sw, crop, dw, dh);
+                assert!(got == want, "{crop:?} to {dw}x{dh}");
+            }
+        }
+    }
+
+    /// `cargo test -p stinkshot-record --release --lib bench_scale -- --ignored --nocapture`
+    #[test]
+    #[ignore = "benchmark; prints timings"]
+    fn bench_scale() {
+        for (what, sw, sh, dw, dh) in [
+            ("webcam", 720usize, 720usize, 400usize, 400usize),
+            ("4K to an 800 px GIF", 3840, 2160, 800, 450),
+            ("webcam, larger", 480, 480, 800, 800),
+        ] {
+            let src: Vec<u8> = (0..sw * sh * 4).map(|i| ((i * 7919) >> 3) as u8).collect();
+            let time = |f: &dyn Fn() -> Vec<u8>| {
+                let t = std::time::Instant::now();
+                for _ in 0..10 {
+                    std::hint::black_box(f());
+                }
+                t.elapsed().as_secs_f64() * 100.0
+            };
+            let old = time(&|| reference::scale_4ch_crop(&src, sw, (0, 0, sw, sh), dw, dh));
+            let new = time(&|| scale_4ch(&src, sw, sh, dw, dh));
+            println!("{what}: {old:.1} -> {new:.1} ms");
         }
     }
 

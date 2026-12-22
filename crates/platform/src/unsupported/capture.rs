@@ -62,6 +62,9 @@ pub fn lend_duplication() -> DuplicationLease {
     DuplicationLease(())
 }
 
+/// Does nothing on this OS yet (there is no Windows.Graphics.Capture).
+pub fn probe_wgc() {}
+
 /// Not supported on this OS yet; always an error.
 pub fn capture_window(_hwnd: Hwnd, _opts: &WindowCaptureOpts) -> anyhow::Result<Rgba> {
     Err(crate::unsupported("window capture"))

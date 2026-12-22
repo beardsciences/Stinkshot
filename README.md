@@ -156,7 +156,7 @@ stinkshot --version
 - `update` checks for a newer release and installs it. It needs Check for Updates on in
   Settings > About.
 - `quit` asks the running instance to exit and waits for it. It never starts one.
-- `--tray` starts in the tray only. Start With Windows uses it. Plain `stinkshot` while it is
+- `--tray` starts in the tray only. Start with Windows uses it. Plain `stinkshot` while it is
   already running opens History.
 
 All of these work from scripts, AutoHotkey and Stream Deck.

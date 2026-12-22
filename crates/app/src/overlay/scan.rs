@@ -16,7 +16,7 @@ use super::*;
 use crate::theme::Palette;
 
 pub struct Scan {
-    base: Arc<Rgba>,
+    read: Arc<Rgba>,
     phase: ScanPhase,
     /// Which row's Copy was pressed last and when (for "Copied" feedback).
     copied: Option<(CopyTarget, Instant)>,
@@ -143,10 +143,9 @@ impl Overlay {
         self.popup = None;
         self.smart = None;
         self.beautify_open = false;
-        let base = self.ensure_base();
         let (tx, rx) = channel();
-        // Read what the picture shows, pasted pictures included.
-        let (img, ctx2, engine) = (self.content_image(), ctx.clone(), shared.ocr.clone());
+        let read = self.readable_image();
+        let (img, ctx2, engine) = (read.clone(), ctx.clone(), shared.ocr.clone());
         let spawned = std::thread::Builder::new()
             .name("scan-codes".into())
             .spawn(move || {
@@ -157,7 +156,7 @@ impl Overlay {
         match spawned {
             Ok(_) => {
                 self.scan = Some(Scan {
-                    base,
+                    read,
                     phase: ScanPhase::Scanning(rx),
                     copied: None,
                 })
@@ -170,8 +169,13 @@ impl Overlay {
     }
 
     pub(super) fn poll_scan(&mut self) {
+        let readable = self
+            .scan
+            .as_ref()
+            .is_some_and(|s| self.still_readable(&s.read));
         let Some(s) = self.scan.as_mut() else { return };
-        if !self.base.as_ref().is_some_and(|b| Arc::ptr_eq(b, &s.base)) {
+        // The picture shows something else now.
+        if !readable {
             self.scan = None;
             return;
         }

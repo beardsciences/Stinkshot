@@ -2,6 +2,8 @@
 //! creation, selection (click, Shift+click, marquee), moving and resizing with smart
 //! guides, zoom and pan, the eyedropper, and caret placement while typing on the image.
 
+use stinkshot_core::annotate;
+
 use super::selection::{handle_pos, hit_handle, px_to_f, resize_px_rect};
 use super::shapes::ShapeHandle;
 use super::*;
@@ -17,10 +19,17 @@ fn round_pt(p: (f32, f32)) -> (i32, i32) {
     (p.0.round() as i32, p.1.round() as i32)
 }
 
-/// A gesture is in progress but the button is up and no release was reported: the
-/// button-up went elsewhere (the window lost focus mid-drag).
-fn release_lost(dragging: bool, inp: &Input) -> bool {
-    dragging && !inp.down && !inp.released && !inp.pressed
+/// Frames in a row Windows must say that the button is up before a drag ends without its
+/// release: the release may still be on its way.
+const LOST_AFTER_FRAMES: u8 = 3;
+
+/// What a press outside the selected region does with the current tool.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Outside {
+    NewRegion,
+    /// Draw, from the nearest edge of the picture.
+    Draw,
+    Nothing,
 }
 
 fn handle_cursor(h: Handle8) -> CursorIcon {
@@ -47,6 +56,71 @@ fn shape_handle_cursor(h: ShapeHandle, dragging: bool) -> CursorIcon {
 }
 
 impl Overlay {
+    /// A gesture is in progress, the button is up, and its release never arrived (a UAC
+    /// prompt or the lock screen took the mouse). egui goes on reporting the button as held
+    /// then, so in a real window Windows is asked as well.
+    fn release_lost(&mut self, ctx: &Context, inp: &Input) -> bool {
+        use stinkshot_platform::input;
+        let held = inp.down && !inp.released && !inp.pressed;
+        let up = held
+            && !matches!(self.drag, Drag::None)
+            && self.on_screen
+            && input::SUPPORTED
+            // Touch and pen drags do not hold a mouse button.
+            && !ctx.input(|i| i.any_touches())
+            && !input::primary_button_down();
+        self.up_frames = if up {
+            self.up_frames.saturating_add(1)
+        } else {
+            0
+        };
+        if up {
+            ctx.request_repaint();
+        }
+        self.up_frames >= LOST_AFTER_FRAMES || !(inp.down || inp.released || inp.pressed)
+    }
+
+    /// Where an edge dragged to `p` goes, for a pointer that is `grab` away from the edge.
+    /// The pointer stops at a monitor's first and last pixel, so there it means the monitor's
+    /// edge: the last column and row could not be selected otherwise.
+    pub(super) fn edge_at(&self, p: (f32, f32), grab: (f32, f32)) -> (i32, i32) {
+        let at = round_pt((p.0 + grab.0, p.1 + grab.1));
+        if matches!(self.kind, Kind::Annotate) || !self.view.is_identity() {
+            return at;
+        }
+        let (x, y) = round_pt(p);
+        let (m, _) = self.monitor_at((x, y));
+        let axis = |v: i32, at: i32, first: i32, end: i32| {
+            if v >= end - 1 {
+                end
+            } else if v <= first {
+                first
+            } else {
+                at
+            }
+        };
+        (
+            axis(x, at.0, m.x, m.right()),
+            axis(y, at.1, m.y, m.bottom()),
+        )
+    }
+
+    /// Once something is drawn, a press outside must not pick a new region: that would pull
+    /// the picture out from under the drawing.
+    pub(super) fn press_outside(&self) -> Outside {
+        let drawn = !self.doc.shapes.is_empty() && !self.only_untouched_cursor();
+        if self.can_start_region() && !drawn {
+            return Outside::NewRegion;
+        }
+        match self.tool {
+            Tool::SelectText | Tool::Measure if self.can_start_region() => Outside::Nothing,
+            // These place something where they are clicked.
+            Tool::Text | Tool::Step => Outside::Nothing,
+            Tool::Magnifier if self.magnifier_source.is_some() => Outside::Nothing,
+            _ => Outside::Draw,
+        }
+    }
+
     /// Rect being dragged out (canvas px) for painting, if a region drag is active.
     pub(super) fn preview_rect(&self, shift: bool) -> Option<PxRect> {
         if let Drag::Selecting {
@@ -57,8 +131,8 @@ impl Overlay {
         } = &self.drag
         {
             let r = selection::drag_rect(
-                round_pt(*anchor),
-                round_pt(*cur),
+                self.edge_at(*anchor, (0.0, 0.0)),
+                self.edge_at(*cur, (0.0, 0.0)),
                 self.local_bounds(),
                 self.effective_aspect(shift && !self.adding_region),
             );
@@ -182,8 +256,9 @@ impl Overlay {
             return;
         }
 
+        let lost = self.release_lost(ctx, inp);
         if matches!(self.drag, Drag::Ignore) {
-            if !inp.down || inp.released {
+            if !inp.down || inp.released || lost {
                 self.drag = Drag::None;
                 if std::mem::take(&mut self.tray_double_pending) {
                     self.cancel(shared);
@@ -196,7 +271,7 @@ impl Overlay {
         // A lost button-up ends the gesture like a release, so nothing stays stuck to the
         // pointer.
         let ended;
-        let inp = if release_lost(!matches!(self.drag, Drag::None), inp) {
+        let inp = if lost && !matches!(self.drag, Drag::None) {
             ended = Input {
                 released: true,
                 ..inp.clone()
@@ -288,7 +363,8 @@ impl Overlay {
         if self.add_armed(inp.shift)
             && outside
             && self.region_at(p).is_none()
-            && self.tool == Tool::Select
+            // With something drawn the press only says that regions come first.
+            && (self.doc.shapes.is_empty() || self.only_untouched_cursor())
             && self.handle_under(p, ppp).is_none()
         {
             self.update_snap(ctx, shared, p, inp);
@@ -423,6 +499,7 @@ impl Overlay {
             self.snap_sig = sig;
             self.snap_level = 0;
             self.snap_wheel_used = false;
+            self.snap_wheel = 0.0;
             // Scrolling capture in a browser: start at the page (its document element), so
             // one click picks the web page without the tabs, address bar or window frame.
             // Elsewhere (Electron and WebView2 apps) the innermost element stays first.
@@ -439,9 +516,13 @@ impl Overlay {
             }
         }
         if inp.wheel.y != 0.0 {
-            self.snap_level =
-                hover::cycle_level(self.snap_level, inp.wheel.y, rects.len().saturating_sub(1));
-            self.snap_wheel_used = true;
+            let (steps, rest) = hover::wheel_steps(self.snap_wheel, inp.wheel.y);
+            self.snap_wheel = rest;
+            if steps != 0 {
+                self.snap_level =
+                    hover::cycle_level(self.snap_level, steps, rects.len().saturating_sub(1));
+                self.snap_wheel_used = true;
+            }
         }
         let picked = hover::pick_snap_rect(
             &rects,
@@ -500,19 +581,15 @@ impl Overlay {
                     CursorIcon::Default
                 }
             }
-            Tool::Text if inside => CursorIcon::Text,
-            Tool::SelectText if inside => CursorIcon::Text,
-            _ if inside => CursorIcon::Crosshair,
-            _ if self.can_start_region() => CursorIcon::Crosshair,
+            Tool::Text | Tool::SelectText if inside => CursorIcon::Text,
+            _ if inside || self.press_outside() != Outside::Nothing => CursorIcon::Crosshair,
             _ => CursorIcon::Default,
         }
     }
 
     /// With the Select tool, a drag on empty space inside the region moves the region only
-    /// while there is nothing to select (a fresh capture); once shapes exist it draws a
-    /// selection marquee.
-    /// A Select drag inside the region moves it: nothing drawn yet (the captured pointer,
-    /// untouched, does not count).
+    /// while nothing is drawn (the captured pointer, untouched, does not count); once shapes
+    /// exist it draws a selection marquee.
     fn select_drag_moves_region(&self) -> bool {
         matches!(self.kind, Kind::Capture)
             && (self.doc.shapes.is_empty() || self.only_untouched_cursor())
@@ -675,12 +752,22 @@ impl Overlay {
             };
         };
 
+        if !inside && self.tool != Tool::Select {
+            match self.press_outside() {
+                Outside::NewRegion => return start_region(self),
+                Outside::Nothing => {
+                    self.drag = Drag::Ignore;
+                    return;
+                }
+                Outside::Draw => {}
+            }
+        }
         match self.tool {
-            Tool::SelectText if inside || matches!(self.kind, Kind::Annotate) => {
+            Tool::SelectText => {
                 self.selected.clear();
                 self.select_text_press(p, inp.shift);
             }
-            Tool::Measure if inside || matches!(self.kind, Kind::Annotate) => {
+            Tool::Measure => {
                 self.selected.clear();
                 let a = self.ruler_point(p, inp.alt);
                 self.ruler = Some((a, a));
@@ -739,13 +826,6 @@ impl Overlay {
                     self.drag = Drag::Ignore;
                 }
             }
-            _ if !inside => {
-                if self.can_start_region() {
-                    start_region(self);
-                } else {
-                    self.drag = Drag::Ignore;
-                }
-            }
             Tool::Text => {
                 let hit = shapes::hit_test(&self.doc, img, tol, &measure).filter(|id| {
                     self.doc
@@ -770,6 +850,7 @@ impl Overlay {
                         a,
                         cur: a,
                         points: vec![a],
+                        inside: true,
                     };
                 }
             }
@@ -789,18 +870,13 @@ impl Overlay {
             }
             Tool::Magnifier if self.magnifier_source.is_some() => {
                 if let Some(src) = self.magnifier_source.take() {
-                    let (w, h) = (
-                        (src.w * 2.0).clamp(48.0, 400.0),
-                        (src.h * 2.0).clamp(48.0, 400.0),
-                    );
-                    let c = self.clamp_image(img);
-                    let dest = RectF::new(c.x - w / 2.0, c.y - h / 2.0, w, h);
+                    let (dest, circular) = annotate::magnifier_inset(src, self.clamp_image(img));
                     let style = shapes::style_for_tool(Tool::Magnifier, &self.params().style);
                     self.create_shape(
                         ShapeKind::Magnifier {
                             source: src,
                             dest,
-                            circular: true,
+                            circular,
                         },
                         style,
                     );
@@ -821,6 +897,7 @@ impl Overlay {
                     a,
                     cur: a,
                     points: vec![a],
+                    inside,
                 };
             }
         }
@@ -897,8 +974,8 @@ impl Overlay {
                     let shift = inp.shift && !self.adding_region;
                     if moved {
                         let r = selection::drag_rect(
-                            round_pt(anchor),
-                            round_pt(cur),
+                            self.edge_at(anchor, (0.0, 0.0)),
+                            self.edge_at(cur, (0.0, 0.0)),
                             bounds,
                             self.effective_aspect(shift),
                         );
@@ -938,7 +1015,7 @@ impl Overlay {
                 grab,
                 start_crop,
             } => {
-                let at = round_pt((p.0 + grab.0, p.1 + grab.1));
+                let at = self.edge_at(p, grab);
                 let aspect = self.effective_aspect(inp.shift);
                 // A region snapped to an element grows at most to its root (the window or
                 // the taskbar) and its edges snap to the element chain (Alt: free).
@@ -965,6 +1042,7 @@ impl Overlay {
                 a,
                 cur: _,
                 mut points,
+                inside,
             } => {
                 let mut ip = self.clamp_image(self.to_image(p));
                 let raw = ip;
@@ -989,7 +1067,7 @@ impl Overlay {
                         let boxed = shapes::text_box_from_drag(a, raw, min_w)
                             .and_then(|_| shapes::text_box_from_drag(a, ip, min_w));
                         self.finish_text_draw(a, boxed);
-                    } else {
+                    } else if inside || shapes::dist(a, raw) >= self.pt_to_img(CLICK_SLOP_PT, ppp) {
                         self.finish_draw(tool, a, ip, points, inp.shift);
                     }
                 } else {
@@ -998,6 +1076,7 @@ impl Overlay {
                         a,
                         cur: ip,
                         points,
+                        inside,
                     };
                 }
             }
@@ -1293,33 +1372,4 @@ fn is_on(r: RectF, at: f32, vertical: bool) -> bool {
         [r.y, r.y + r.h / 2.0, r.y + r.h]
     };
     vals.iter().any(|v| (v - at).abs() < 0.01)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_button_up_that_never_arrived_ends_the_drag() {
-        let held = Input {
-            down: true,
-            ..Input::default()
-        };
-        let up = Input::default();
-        let released = Input {
-            released: true,
-            ..Input::default()
-        };
-        let click = Input {
-            pressed: true,
-            released: true,
-            ..Input::default()
-        };
-        assert!(!release_lost(true, &held));
-        assert!(release_lost(true, &up));
-        // The normal release and a click inside one frame are handled as before.
-        assert!(!release_lost(true, &released));
-        assert!(!release_lost(true, &click));
-        assert!(!release_lost(false, &up));
-    }
 }

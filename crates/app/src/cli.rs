@@ -325,7 +325,7 @@ pub fn run_headless(job: HeadlessJob) -> anyhow::Result<()> {
             save_to(&img, &out)
         }
         HeadlessJob::Window { out, cursor } => {
-            let cfg = stinkshot_core::config::Config::load();
+            let (cfg, _) = stinkshot_core::config::Config::load();
             let win = windows_enum::foreground().ok_or_else(|| anyhow!("no foreground window"))?;
             let img = crate::capture_ops::capture_window_image(&cfg, &win, cursor)?;
             save_to(&img, &out)

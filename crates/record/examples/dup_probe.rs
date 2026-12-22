@@ -102,8 +102,7 @@ mod probe {
     }
 
     pub fn main() {
-        if let Some(a) = std::env::args().nth(1).filter(|a| a == "gdi-timing") {
-            let _ = a;
+        if std::env::args().nth(1).is_some_and(|a| a == "gdi-timing") {
             stinkshot_platform::dpi::init();
             let _lease = stinkshot_platform::capture::lend_duplication();
             let r = stinkshot_core::PxRect::new(5680, 80, 640, 400);

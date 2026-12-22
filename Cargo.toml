@@ -44,7 +44,7 @@ egui = "0.37"
 bytemuck = { version = "1", features = ["extern_crate_alloc"] }
 # Same version eframe's accesskit_winit uses; `a11y.rs` adapts each surface window.
 accesskit_windows = "0.35"
-tray-icon = "0.26"
+tray-icon = "0.28"
 global-hotkey = "0.9"
 clap = { version = "4", features = ["derive"] }
 pollster = "1"

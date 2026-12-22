@@ -69,6 +69,87 @@ pub fn diff(a: &Rgba, b: &Rgba, tol: u8) -> Option<Change> {
     Some(c)
 }
 
+/// The parts of a frame that keep changing while the page stands still (a video, an animated
+/// ad): a grid of cells over the whole frame.
+#[derive(Clone, Debug, Default)]
+pub struct Busy {
+    width: usize,
+    /// For every `ROWS` rows, one bit per `COLS`th of the width.
+    cells: Vec<u32>,
+}
+
+impl Busy {
+    const COLS: usize = 32;
+    const ROWS: usize = 8;
+
+    /// The cells in which two frames of the same size differ.
+    pub fn between(a: &Rgba, b: &Rgba, tol: u8) -> Self {
+        let width = a.width as usize;
+        let mut cells = vec![0u32; (a.height as usize).div_ceil(Self::ROWS)];
+        if width == 0 || a.data.len() != b.data.len() {
+            return Self::default();
+        }
+        let rows = a.data.chunks_exact(width * 4);
+        for (y, (a, b)) in rows.zip(b.data.chunks_exact(width * 4)).enumerate() {
+            if a == b {
+                continue;
+            }
+            let cell = &mut cells[y / Self::ROWS];
+            let pixels = a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0);
+            for (x, (a, b)) in pixels.enumerate() {
+                if !near(rgb(a), rgb(b), i16::from(tol)) {
+                    *cell |= 1 << (x * Self::COLS / width);
+                }
+            }
+        }
+        Self { width, cells }
+    }
+
+    /// Adds the cells of `other`, from frames of the same size.
+    pub fn add(&mut self, other: Busy) {
+        if self.cells.len() == other.cells.len() && self.width == other.width {
+            for (cell, more) in self.cells.iter_mut().zip(other.cells) {
+                *cell |= more;
+            }
+        } else {
+            *self = other;
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.cells.iter().all(|c| *c == 0)
+    }
+
+    /// Share of the frame that is busy (0..1).
+    pub fn share(&self) -> f32 {
+        let busy: u32 = self.cells.iter().map(|c| c.count_ones()).sum();
+        busy as f32 / (self.cells.len().max(1) * Self::COLS) as f32
+    }
+
+    /// Whether any of the columns `x0..x1` is busy at row `y`.
+    pub fn touches(&self, x0: usize, x1: usize, y: usize) -> bool {
+        match self.cells.get(y / Self::ROWS) {
+            Some(&cell) if cell != 0 && x0 < x1 => {
+                let col = |x: usize| (x * Self::COLS / self.width).min(Self::COLS - 1);
+                (col(x0)..=col(x1 - 1)).any(|c| cell >> c & 1 != 0)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Whether all of `row` is in one of `colors`.
+pub fn flat_in(row: &[u8], colors: &[[u8; 3]]) -> bool {
+    let px = row.as_chunks::<4>().0;
+    colors.iter().any(|c| px.iter().all(|p| is(p, *c)))
+}
+
+/// Whether a pixel is in `color`, give or take what a run may differ.
+#[inline]
+pub fn is(px: &[u8], color: [u8; 3]) -> bool {
+    near(rgb(px), color, RUN_TOL)
+}
+
 #[inline]
 fn near(a: [u8; 3], b: [u8; 3], tol: i16) -> bool {
     (0..3).all(|i| (i16::from(a[i]) - i16::from(b[i])).abs() <= tol)
@@ -99,16 +180,36 @@ pub fn row_runs(row: &[u8], tol: i16, cap: usize) -> usize {
     runs
 }
 
-/// Most common color of a row (5 bits per channel).
+/// Most common color of a row (5 bits per channel), among the first 64 it has. A wide row is
+/// sampled.
 pub fn dominant_color(row: &[u8]) -> [u8; 3] {
-    let mut counts: Vec<(u16, u32)> = Vec::new();
-    for p in row.as_chunks::<4>().0 {
-        let k = (u16::from(p[0] >> 3) << 10) | (u16::from(p[1] >> 3) << 5) | u16::from(p[2] >> 3);
-        if let Some((_, n)) = counts.iter_mut().find(|(c, _)| *c == k) {
-            *n += 1;
-        } else if counts.len() < 64 {
-            counts.push((k, 1));
+    const SLOTS: usize = 128;
+    const SAMPLES: usize = 512;
+    let key = |p: &[u8; 4]| {
+        (u16::from(p[0] >> 3) << 10) | (u16::from(p[1] >> 3) << 5) | u16::from(p[2] >> 3)
+    };
+    // Colors and how often they occur, each in the first free slot from its own on.
+    let mut counts = [(0u16, 0u32); SLOTS];
+    let mut colors = 0;
+    let (mut slot, mut last) = (0, None);
+    let px = row.as_chunks::<4>().0;
+    for p in px.iter().step_by((px.len() / SAMPLES).max(1)) {
+        let color = key(p);
+        if last != Some(color) {
+            let mut i = usize::from(color.wrapping_mul(40503) >> 9);
+            while counts[i].1 > 0 && counts[i].0 != color {
+                i = (i + 1) % SLOTS;
+            }
+            if counts[i].1 == 0 {
+                if colors == SLOTS / 2 {
+                    continue;
+                }
+                colors += 1;
+                counts[i].0 = color;
+            }
+            (slot, last) = (i, Some(color));
         }
+        counts[slot].1 += 1;
     }
     let k = counts.iter().max_by_key(|(_, n)| *n).map_or(0, |(k, _)| *k);
     [

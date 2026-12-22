@@ -1,4 +1,4 @@
-; Stinkshot per-user installer (Inno Setup 7). Built by scripts/release.ps1, which passes:
+﻿; Stinkshot per-user installer (Inno Setup 7). Built by scripts/release.ps1, which passes:
 ;   /DAppVersion=0.1.0  /DArch=x64|arm64  /DStageDir=<folder with stinkshot.exe, LICENSE.txt>
 ;   /DOutputDir=<dist folder>  [/DIconFile=<stinkshot.ico>]  [/DSignTool=1 with /Ssigntool=...]
 ;
@@ -83,6 +83,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 ; (WDA_EXCLUDEFROMCAPTURE) needs it. Windows 10 is less tested than Windows 11.
 MinVersion=10.0.19041
 WizardStyle=modern
+ShowLanguageDialog=no
 Compression=lzma2/max
 SolidCompression=yes
 ; The tray app holds stinkshot.exe open: PrepareToInstall asks it to quit gracefully first
@@ -101,7 +102,9 @@ SignedUninstaller=yes
 #endif
 
 [Languages]
+; Setup follows the Windows display language, like the app; anything but Spanish gets English.
 Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [CustomMessages]
 en.AutostartTask=Start Stinkshot when I sign in
@@ -113,6 +116,15 @@ en.UpdateButton=&Update
 en.UpdateInstalling=Updating Stinkshot to {#AppVersion}...
 en.UpdateDoneHeading=Stinkshot Is Updated
 en.UpdateDoneText=Stinkshot was updated from %1 to {#AppVersion}. Your settings, hotkeys and History are kept.
+es.AutostartTask=Iniciar Stinkshot al iniciar sesión
+es.LaunchNow=Abrir Stinkshot
+es.UpdateCaption=Actualizar {#AppTitle}
+es.UpdateReadyHeading=Listo para actualizar
+es.UpdateReadyText=Stinkshot %1 se actualizará a {#AppVersion}. Se conservan tu configuración, tus atajos y el historial.
+es.UpdateButton=&Actualizar
+es.UpdateInstalling=Actualizando Stinkshot a {#AppVersion}...
+es.UpdateDoneHeading=Stinkshot está actualizado
+es.UpdateDoneText=Stinkshot se actualizó de %1 a {#AppVersion}. Se conservan tu configuración, tus atajos y el historial.
 
 [Tasks]
 Name: "autostart"; Description: "{cm:AutostartTask}"; Flags: unchecked
@@ -125,8 +137,9 @@ Source: "{#StageDir}\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{autoprograms}\{#AppTitle}"; Filename: "{app}\stinkshot.exe"; Comment: "Screenshots and screen recording"
 
 [Registry]
-; Same value the app's own Start with Windows setting writes, so either one can turn it off.
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{code:RunValueName}"; ValueData: """{app}\stinkshot.exe"" --tray"; Tasks: autostart
+; Same value the app's own Start with Windows setting writes, so either one can turn it off. Not
+; on an update: Setup remembers the task, and the setting may have been turned off since.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{code:RunValueName}"; ValueData: """{app}\stinkshot.exe"" --tray"; Tasks: autostart; Check: not IsUpdate
 ; Same value the app sets at start (WerAddExcludedApplication): no Windows Error Reporting dumps,
 ; which could hold screen pixels. Listed here so uninstalling removes it.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\Windows Error Reporting\ExcludedApplications"; ValueType: dword; ValueName: "stinkshot.exe"; ValueData: 1; Flags: uninsdeletevalue

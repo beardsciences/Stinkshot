@@ -57,6 +57,8 @@ mod shape {
         let _: fn(u32) = warm_up_with;
         let _: fn(Duration) -> Duration = release_idle_shadows;
         let _: fn() = release_cached_capture;
+        let _: fn() = probe_wgc;
+        let _: fn() -> Vec<String> = session_summary;
         let _: fn() -> DuplicationLease = lend_duplication;
         let _: fn(Hwnd, &WindowCaptureOpts) -> anyhow::Result<Rgba> = capture_window;
         let _: fn() -> Option<CursorShot> = cursor_shot;
@@ -72,6 +74,7 @@ mod shape {
         let _: fn(&Rgba, &[u8]) -> anyhow::Result<()> = set_image_with_png;
         let _: fn(&str) -> anyhow::Result<()> = set_text;
         let _: fn(&Path, Option<&Rgba>) -> anyhow::Result<()> = set_file_and_image;
+        let _: fn(&[std::path::PathBuf]) -> anyhow::Result<()> = set_files;
         let _: fn() -> Option<String> = get_text;
         let _: fn() -> u32 = sequence;
         let _: fn() -> Option<Rgba> = get_image;
@@ -109,6 +112,8 @@ mod shape {
         let _: fn(PxPoint, i32) = scroll_at;
         let _: fn(u32, u32, bool) -> String = key_label;
         let _: fn(Sender<(Instant, InputEvent)>) -> anyhow::Result<InputHook> = InputHook::install;
+        let _: fn() -> anyhow::Result<PasswordFocus> = PasswordFocus::start;
+        let _: fn(&PasswordFocus) -> bool = PasswordFocus::is_password;
         let _: bool = SUPPORTED;
     }
 
@@ -148,6 +153,9 @@ mod shape {
         let _: fn(Sender<snip::SnipChord>) -> anyhow::Result<snip::SnipHook> =
             snip::SnipHook::install;
         let _: fn(&snip::SnipHook, bool) = snip::SnipHook::set_pass_through;
+        let _: fn(Sender<u8>, u8) -> anyhow::Result<snip::PrtScHook> = snip::PrtScHook::install;
+        let _: fn(&snip::PrtScHook, u8) = snip::PrtScHook::set_wanted;
+        let _: fn(&snip::PrtScHook, bool) = snip::PrtScHook::set_pass_through;
         let _: [bool; 2] = [quick_overlay::SUPPORTED, snip::SUPPORTED];
     }
 
@@ -159,13 +167,15 @@ mod shape {
         let _: fn() -> bool = launched_at_startup;
         let _: fn(bool, &Path) -> anyhow::Result<()> = set_autostart;
         let _: fn() -> bool = autostart_enabled;
+        let _: fn() -> bool = autostart_blocked;
         let _: fn(bool) -> anyhow::Result<bool> = take_over_printscreen;
         let _: fn(&Path) -> anyhow::Result<()> = reveal_in_explorer;
         let _: fn(&Path) -> anyhow::Result<()> = open_path;
         let _: fn() -> bool = system_dark_mode;
         let _: fn() -> Option<[u8; 4]> = system_accent;
         let _: fn() -> Option<InstanceGuard> = acquire_single_instance;
-        let _: fn(&[String]) -> bool = send_to_running_instance;
+        let _: fn(&[String]) -> Forwarded = send_to_running_instance;
+        let _: fn() = refuse_forwarded;
         let _: fn() -> Option<u32> = running_instance_pid;
         let _: fn(Sender<Vec<String>>) -> anyhow::Result<()> = start_ipc_listener;
         // Generic: checked by compiling a call that never runs.
@@ -174,6 +184,7 @@ mod shape {
         let _: fn(Sender<SessionEvent>) -> anyhow::Result<()> = start_session_watcher;
         let _: fn() = play_capture_sound;
         let _: fn() = trim_working_set;
+        let _: fn() -> std::time::Duration = thread_cpu_time;
         let _: [bool; 5] = [
             AUTOSTART_SUPPORTED,
             PRINTSCREEN_SUPPORTED,
@@ -184,15 +195,27 @@ mod shape {
     }
 
     #[test]
+    fn sysinfo() {
+        use stinkshot_platform::sysinfo::*;
+        let _: fn() -> SystemInfo = collect;
+        let _: fn() -> Option<std::path::PathBuf> = desktop_dir;
+        let _: bool = SUPPORTED;
+    }
+
+    #[test]
     fn window_util() {
         use stinkshot_platform::window_util::*;
         let _: fn(&str) -> Option<Hwnd> = find_own_window;
         let _: fn(Hwnd, PxRect) = set_rect;
+        let _: fn(Hwnd, i32, i32) = move_to;
+        let _: fn(Hwnd, bool) = set_dark_mode;
         let _: fn(Hwnd) -> Option<PxRect> = get_rect;
         let _: fn(Hwnd, bool) = set_topmost;
         let _: fn(Hwnd, bool) = exclude_from_capture;
         let _: fn(Hwnd) = exclude_from_capture_always;
         let _: fn(Hwnd, i32) = set_hollow_region;
+        let _: fn(Hwnd, PxRect, PxRect, i32) = set_shape_region;
+        let _: fn(Hwnd) = set_no_frame;
         let _: fn(Hwnd, bool) = apply_mica;
         let _: fn(Hwnd) = force_foreground;
         let _: fn(Hwnd, bool) = set_tool_window;
@@ -320,6 +343,8 @@ mod stand_ins {
         assert_eq!(img, Rgba::filled(8, 8, [1, 2, 3, 255]));
         capture::warm_up();
         capture::warm_up_with(10);
+        capture::probe_wgc();
+        capture::session_summary();
         capture::release_cached_capture();
         let idle = Duration::from_secs(5);
         assert!(capture::release_idle_shadows(idle) >= idle);
@@ -341,6 +366,10 @@ mod stand_ins {
         assert_unsupported(
             "set_file_and_image",
             clipboard::set_file_and_image(Path::new("x.png"), Some(&img)),
+        );
+        assert_unsupported(
+            "set_files",
+            clipboard::set_files(&[Path::new("x.png").to_path_buf()]),
         );
         clipboard::set_allow_history(false);
         assert!(clipboard::get_text().is_none());
@@ -391,6 +420,7 @@ mod stand_ins {
         assert!(!input::key_label(0x41, 0, false).is_empty());
         let (tx, _rx) = channel();
         assert_unsupported("InputHook::install", input::InputHook::install(tx));
+        assert_unsupported("PasswordFocus::start", input::PasswordFocus::start());
     }
 
     #[test]
@@ -410,10 +440,14 @@ mod stand_ins {
             assert!(window_util::find_own_window("Stinkshot").is_none());
             assert!(window_util::get_rect(1).is_none());
             window_util::set_rect(1, rect());
+            window_util::move_to(1, 2, 3);
+            window_util::set_dark_mode(1, true);
             window_util::set_topmost(1, true);
             window_util::exclude_from_capture(1, true);
             window_util::exclude_from_capture_always(1);
             window_util::set_hollow_region(1, 2);
+            window_util::set_shape_region(1, rect(), rect(), 4);
+            window_util::set_no_frame(1);
             window_util::apply_mica(1, true);
             window_util::force_foreground(1);
             window_util::set_tool_window(1, true);
@@ -441,6 +475,8 @@ mod stand_ins {
         if !snip::SUPPORTED {
             let (tx, _rx) = channel();
             assert_unsupported("SnipHook::install", snip::SnipHook::install(tx));
+            let (tx, _rx) = channel();
+            assert_unsupported("PrtScHook::install", snip::PrtScHook::install(tx, 0));
         }
     }
 
@@ -450,6 +486,7 @@ mod stand_ins {
         if !AUTOSTART_SUPPORTED {
             assert_unsupported("set_autostart", set_autostart(true, Path::new("x")));
             assert!(!autostart_enabled());
+            assert!(!autostart_blocked());
             assert!(!launched_at_startup());
         }
         if !PRINTSCREEN_SUPPORTED {
@@ -463,7 +500,10 @@ mod stand_ins {
         if !SINGLE_INSTANCE_SUPPORTED {
             // Not enforced: every launch runs, and nothing answers.
             assert!(acquire_single_instance().is_some());
-            assert!(!send_to_running_instance(&["quit".to_string()]));
+            assert_eq!(
+                send_to_running_instance(&["quit".to_string()]),
+                Forwarded::NoAnswer
+            );
             assert!(running_instance_pid().is_none());
             let (tx, _rx) = channel();
             assert_unsupported("start_ipc_listener", start_ipc_listener(tx));
@@ -482,6 +522,7 @@ mod stand_ins {
             assert!(system_accent().is_none());
             play_capture_sound();
             trim_working_set();
+            assert!(thread_cpu_time().is_zero());
         }
     }
 

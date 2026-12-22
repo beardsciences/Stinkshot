@@ -262,6 +262,36 @@ pub fn activate_name(act: &IMFActivate, key: &GUID) -> Option<String> {
     }
 }
 
+/// Schedules the calling thread with Windows' audio work, ahead of ordinary threads, while
+/// alive: sound must not break up because something else keeps every core busy.
+pub struct AudioPriority(Option<windows::Win32::Foundation::HANDLE>);
+
+impl AudioPriority {
+    pub fn new() -> Self {
+        let mut task = 0u32;
+        let h = unsafe {
+            windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW(
+                windows::core::w!("Audio"),
+                &mut task,
+            )
+        };
+        if let Err(e) = &h {
+            log::debug!("audio thread priority: {e}");
+        }
+        AudioPriority(h.ok())
+    }
+}
+
+impl Drop for AudioPriority {
+    fn drop(&mut self) {
+        if let Some(h) = self.0 {
+            unsafe {
+                let _ = windows::Win32::System::Threading::AvRevertMmThreadCharacteristics(h);
+            }
+        }
+    }
+}
+
 /// Requests 1 ms system timer resolution while alive.
 pub struct TimerResolution;
 

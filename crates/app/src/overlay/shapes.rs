@@ -1114,11 +1114,16 @@ pub fn is_highlight(kind: &ShapeKind) -> bool {
 
 /// Recolor a shape. Highlighters keep their translucency; callouts recolor their fill too;
 /// text on a pill recolors the pill and picks readable ink; cover text keeps its sampled
-/// box and takes the color as ink.
+/// box and takes the color as ink. Shapes that show no color stay as they are.
 pub fn recolor(shape: &mut Shape, color: [u8; 4]) {
     if matches!(
         shape.kind,
-        ShapeKind::Cursor { .. } | ShapeKind::Image { .. }
+        ShapeKind::Cursor { .. }
+            | ShapeKind::Image { .. }
+            | ShapeKind::Blur { .. }
+            | ShapeKind::Pixelate { .. }
+            | ShapeKind::Spotlight { .. }
+            | ShapeKind::Magnifier { .. }
     ) {
         return;
     }
@@ -1137,7 +1142,8 @@ pub fn recolor(shape: &mut Shape, color: [u8; 4]) {
         return;
     }
     shape.style.color = c;
-    if shape.style.fill.is_some() {
+    // A covering text keeps its sampled ink there (see `set_cover`).
+    if shape.style.fill.is_some() && !matches!(shape.kind, ShapeKind::Text { .. }) {
         shape.style.fill = Some([c[0], c[1], c[2], 255]);
     }
 }
@@ -1159,6 +1165,35 @@ pub fn display_color(shape: &Shape) -> [u8; 4] {
     [c[0], c[1], c[2], 255]
 }
 
+/// Is the shape drawn with the stroke width (a step's circle grows with it)? The others keep
+/// a width they do not show.
+pub fn has_stroke(kind: &ShapeKind) -> bool {
+    matches!(
+        kind,
+        ShapeKind::Arrow { .. }
+            | ShapeKind::Line { .. }
+            | ShapeKind::Rect { .. }
+            | ShapeKind::Ellipse { .. }
+            | ShapeKind::Pen { .. }
+            | ShapeKind::Highlighter { .. }
+            | ShapeKind::Step { .. }
+            | ShapeKind::Magnifier { .. }
+    )
+}
+
+/// Does `adjust_size` change anything on this shape?
+pub fn has_own_size(kind: &ShapeKind) -> bool {
+    has_stroke(kind)
+        || matches!(
+            kind,
+            ShapeKind::Text { .. }
+                | ShapeKind::Callout { .. }
+                | ShapeKind::Blur { .. }
+                | ShapeKind::Pixelate { .. }
+                | ShapeKind::Spotlight { .. }
+        )
+}
+
 /// The stroke width the toolbar shows for a shape (highlighters store 4x the setting).
 pub fn display_width(shape: &Shape) -> f32 {
     match shape.kind {
@@ -1169,9 +1204,24 @@ pub fn display_width(shape: &Shape) -> f32 {
     }
 }
 
+/// Give a shape with a stroke the toolbar's width.
+pub fn set_stroke(shape: &mut Shape, width: f32) {
+    match &mut shape.kind {
+        ShapeKind::Step { radius, .. } => {
+            *radius = step_radius(width);
+            shape.style.width = width;
+        }
+        ShapeKind::Highlighter { .. } => shape.style.width = (width * 4.0).max(14.0),
+        _ => shape.style.width = width,
+    }
+}
+
 /// Change the "size" of a shape by `delta` (stroke width, text size, step radius, blur
-/// strength...).
+/// strength...). Boxes without a stroke and pictures have none.
 pub fn adjust_size(shape: &mut Shape, delta: f32) {
+    if !has_own_size(&shape.kind) {
+        return;
+    }
     match &mut shape.kind {
         ShapeKind::Text { size, .. } | ShapeKind::Callout { size, .. } => {
             *size = (*size + delta * 2.0).clamp(8.0, 400.0);
@@ -1185,7 +1235,9 @@ pub fn adjust_size(shape: &mut Shape, delta: f32) {
             *block = ((*block as f32 + delta * 2.0).round().max(2.0) as u32).min(200);
         }
         ShapeKind::Spotlight { dim, .. } => *dim = (*dim + delta * 0.05).clamp(0.1, 0.95),
-        ShapeKind::Cursor { .. } | ShapeKind::Image { .. } => {}
+        ShapeKind::Highlighter { .. } => {
+            shape.style.width = (shape.style.width + delta * 4.0).clamp(4.0, 256.0);
+        }
         _ => shape.style.width = (shape.style.width + delta).clamp(1.0, 64.0),
     }
 }
@@ -1330,8 +1382,10 @@ pub fn cover_probe(shape: &Shape, measure: Measure) -> Option<RectF> {
     ))
 }
 
-/// Cover on: the background and ink from `cover_colors`. Off: no background, the ink stays.
+/// Cover on: the background and ink from `cover_colors`; sampled again after a move, a color
+/// picked since stays. Off: no background, the ink stays.
 pub fn set_cover(shape: &mut Shape, colors: Option<([u8; 4], [u8; 4])>) {
+    let style = &mut shape.style;
     if let ShapeKind::Text {
         background, cover, ..
     } = &mut shape.kind
@@ -1339,11 +1393,18 @@ pub fn set_cover(shape: &mut Shape, colors: Option<([u8; 4], [u8; 4])>) {
         match colors {
             Some((bg, ink)) => {
                 *background = Some(bg);
+                // `fill`, which text does not draw, remembers the sampled ink: another color
+                // than that one was picked.
+                let picked = *cover && style.fill.is_some_and(|f| f != style.color);
+                if !picked {
+                    style.color = ink;
+                }
+                style.fill = Some(ink);
                 *cover = true;
-                shape.style.color = ink;
             }
             None if *cover => {
                 *background = None;
+                style.fill = None;
                 *cover = false;
             }
             None => {}
@@ -1419,9 +1480,11 @@ pub fn doc_without(doc: &Doc, skip: &[ShapeId]) -> Doc {
     d
 }
 
-/// Translate every shape (selection origin changed while annotations exist).
+/// Translate every shape (selection origin changed while annotations exist), and the record
+/// of those already in the base pixels, or they would be applied a second time.
 pub fn translate_all(doc: &mut Doc, dx: f32, dy: f32) {
     translate_shapes(&mut doc.shapes, dx, dy);
+    translate_shapes(&mut doc.baked, dx, dy);
 }
 
 /// Move shapes with the whole picture (the region or crop origin moved): the magnifier's
@@ -2650,6 +2713,13 @@ mod tests {
             }
         ));
         assert_eq!(s.style.color, [9, 9, 9, 255]);
+        // Moved: the colors are sampled again, but one that was picked since stays.
+        set_cover(&mut s, Some(([3, 3, 3, 255], [8, 8, 8, 255])));
+        assert_eq!(s.style.color, [8, 8, 8, 255]);
+        s.style.color = [0, 200, 0, 255];
+        set_cover(&mut s, Some(([5, 5, 5, 255], [7, 7, 7, 255])));
+        assert_eq!(s.style.color, [0, 200, 0, 255]);
+        s.style.color = [9, 9, 9, 255];
         // The pill drops the cover and takes the ink's color.
         set_pill(&mut s, true);
         assert!(matches!(
@@ -2669,6 +2739,18 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// Moved apart, a blur would count as new and be applied to its own result.
+    #[test]
+    fn what_is_in_the_pixels_moves_with_the_picture() {
+        let mut doc = Doc::new(100, 100);
+        let rect = RectF::new(10.0, 10.0, 20.0, 20.0);
+        doc.add(ShapeKind::Blur { rect, radius: 8.0 }, Style::default());
+        doc.baked = doc.shapes.clone();
+        translate_all(&mut doc, -4.0, 3.0);
+        assert_eq!(main_of(&doc.shapes[0]), RectF::new(6.0, 13.0, 20.0, 20.0));
+        assert_eq!(doc.baked, doc.shapes);
     }
 
     fn main_of(s: &Shape) -> RectF {

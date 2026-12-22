@@ -171,6 +171,23 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.record.finish_failed" => "No se pudo terminar la grabación",
         "shell.record.recovered" => "Grabación recuperada",
         "shell.record.recovered.body" => "Se agregó al historial una grabación sin guardar.",
+        "shell.record.not_saved" => "La grabación aún no está en el historial",
+        "shell.record.not_saved.body" => "No se pudo guardar una grabación de la última vez.",
+        "shell.record.not_saved.tail" => {
+            "Stinkshot lo intentará de nuevo la próxima vez que se inicie."
+        }
+        "shell.record.unreadable" => "La grabación quedó interrumpida",
+        "shell.record.unreadable.body" => {
+            "Stinkshot se cerró antes de terminarla y el archivo no se reproduce. Se conserva una semana."
+        }
+        "shell.edits.kept" => "Tus cambios están en el historial",
+        "shell.edits.kept.body" => {
+            "Stinkshot tuvo que cerrarse. Tus cambios se guardaron como una captura nueva."
+        }
+        "shell.saved.unlisted" => "Grabación guardada, pero no en el historial",
+        "shell.saved.unlisted.body" => {
+            "El archivo está en la carpeta del historial. Stinkshot intentará agregarlo de nuevo."
+        }
         "shell.record.at_60" => "Grabando a 60 FPS",
         "shell.record.mic_failed" => "No se agregó el micrófono",
         "shell.record.mic_failed.body" => "No se pudo abrir. La grabación sigue sin él.",
@@ -215,6 +232,8 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.update.available.install" => "Se reinicia al terminar.",
         "shell.update.downloading" => "Descargando Stinkshot {tag}",
         "shell.update.downloading.body" => "Se reinicia al terminar.",
+        "shell.update.ready" => "Actualización lista",
+        "shell.update.ready.body" => "Se instala cuando termines tu captura, grabación o edición.",
         "shell.update.install_failed" => "No se pudo actualizar",
         "shell.update.install_stopped" => "El instalador se cerró antes de terminar.",
         "shell.update.install_failed.body" => "La descarga no terminó.",
@@ -235,6 +254,15 @@ pub fn get(key: &str) -> Option<&'static str> {
             "Tus cambios se aplican hasta que Stinkshot se reinicie."
         }
         "shell.config.save_failed" => "No se pudo guardar la configuración",
+        "shell.config.reset" => "Algunos ajustes se restablecieron",
+        "shell.config.reset_all" => "La configuración se restableció",
+        "shell.config.reset.body" => {
+            "El archivo de configuración estaba dañado. Se conserva el archivo anterior."
+        }
+        "shell.config.unread" => "No se pudo leer la configuración",
+        "shell.config.unread.body" => {
+            "Puede que otro programa esté usando el archivo. Hasta que se pueda leer, Stinkshot usa los valores predeterminados y no guarda los cambios."
+        }
         "shell.diagnostics.saved" => "Diagnóstico guardado",
         "shell.diagnostics.saved.body" => "Guardado como {name}. Adjúntalo a tu reporte.",
         "shell.diagnostics.failed" => "No se pudo guardar el diagnóstico",
@@ -254,7 +282,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.tray.update_available" => "Actualización disponible: {tag}",
         "shell.pin.opacity" => "Opacidad {pct}%",
         "shell.error.log_hint" => {
-            "Los detalles están en el registro (Configuración > Acerca de > Mostrar registro)."
+            "Los detalles están en el registro (Configuración > Ayuda > Ubicación de los archivos)."
         }
         "shell.countdown.cancel" => "Esc para cancelar",
         "shell.hud.stop_trim" => "Detener y recortar",
@@ -270,8 +298,7 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.trim.save_prompt" => "¿Guardar esta grabación?",
         "shell.trim.title" => "Recortar la grabación",
         "shell.trim.loading" => "Cargando la vista previa",
-        "shell.trim.play" => "Reproducir (Espacio)",
-        "shell.trim.pause" => "Pausar (Espacio)",
+        "shell.trim.no_preview" => "Sin vista previa",
         "shell.trim.reading" => "Leyendo fotogramas",
         "shell.trim.hint.in" => "Entrada",
         "shell.trim.hint.out" => "Salida",
@@ -296,6 +323,8 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.hud.stop_trim_key" => "Detener y recortar ({key})",
         "shell.hud.dropped" => "{summary} \u{b7} {n} fotogramas omitidos",
         "shell.hud.dropped_one" => "{summary} \u{b7} 1 fotograma omitido",
+        "shell.hud.mic_lost" => "Micrófono desconectado",
+        "shell.hud.system_lost" => "No hay dispositivo de reproducción",
         "shell.trim.save_prompt.body" => {
             "Aún no se ha guardado. Guardar sin recortar conserva la grabación entera como {fmt}."
         }
@@ -321,6 +350,10 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.save.history_failed.elsewhere" => "Se guardó en {dir} en su lugar.",
         "shell.save.history_failed.clipboard" => "Se copió al portapapeles en su lugar.",
         "shell.save.history_failed.lost" => "La captura no se conservó.",
+        "shell.save.flattened" => "Las anotaciones no son editables",
+        "shell.save.flattened.body" => {
+            "La imagen se guardó, pero ya no se pueden cambiar sus anotaciones."
+        }
         "shell.saved.default_folder" => "Guardada en la carpeta predeterminada",
         "shell.history_dir.changed" => "Carpeta del historial cambiada",
         "shell.history_dir.changed.body" => {
@@ -330,15 +363,12 @@ pub fn get(key: &str) -> Option<&'static str> {
         "shell.history_dir.back.body" => {
             "{dir} vuelve a estar conectada. Las capturas van allí de nuevo."
         }
-        "shell.end_session.reason" => "Guardando la grabación",
+        "shell.end_session.reason" => "Guardando tu trabajo",
         "shell.crash.body" => {
             "Stinkshot sufrió un error interno y se cerró. Los detalles están en el registro: {log}"
         }
         "shell.discard.quit" => {
             "Una ventana del editor tiene cambios sin guardar. ¿Salir y descartarlos?"
-        }
-        "shell.discard.update" => {
-            "Una ventana del editor tiene cambios sin guardar. ¿Actualizar ahora y descartarlos?"
         }
         "shell.clipboard.failed" => "No se pudo copiar al portapapeles",
         "shell.save_as.failed" => "No se pudo guardar el archivo",
@@ -399,6 +429,9 @@ pub fn get(key: &str) -> Option<&'static str> {
         }
         "shell.item.recycle_failed" => {
             "Windows no pudo moverlo a la Papelera de reciclaje, así que se conservó. {why}"
+        }
+        "shell.item.recycle_failed_many" => {
+            "Windows no pudo mover {n} a la Papelera de reciclaje, así que se conservaron. {why}"
         }
         "shell.hotkey.row.invalid" => "No es una combinación de teclas válida. Vuelve a grabarla.",
         "shell.hotkey.row.duplicate" => {

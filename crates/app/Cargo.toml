@@ -77,6 +77,8 @@ stinkshot-logo.workspace = true
 
 [dev-dependencies]
 gif.workspace = true
+# Small recordings to play in tests.
+stinkshot-record = { workspace = true, features = ["testing"] }
 # UI tests: drives surfaces headless and finds widgets through AccessKit (src/ui_tests.rs).
 egui_kittest = "0.37"
 

@@ -78,8 +78,9 @@ app surface (overlay, history, settings, recording HUDs): prefer additive change
   snapping. Shift+drag outside the selection (or the Add Regions toggle) adds a region; the
   regions combine into one picture before annotating or finishing (`overlay/multi.rs`). F1 or ? toggles the shortcut cheat sheet. Key table: `overlay/keys.rs`
   (handling, hints and the cheat sheet all read it).
-- Re-edit: `OverlayMode::Annotate` with the stored base and doc; finishing overwrites the
-  history item (`CaptureOutput.editing`).
+- Re-edit: `OverlayMode::Annotate` with the stored base and doc (`CaptureOutput.editing`). Save
+  overwrites the history item, and so do Copy and Pin when annotations changed; Save As and Save
+  as Copy make a new one (`edit_save.rs`, module docs).
 
 ## Testing
 

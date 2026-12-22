@@ -2,21 +2,28 @@
 
 ## What was built
 
-`crates/stitch/src/lib.rs`: full `Stitcher` (push / height / frames / finish).
+`crates/stitch/src/lib.rs`: `Stitcher` (push / assess / height / frames / finish), and what a
+matched frame adds to and corrects in the result (`append`). `rows.rs`: comparing the rows of two
+frames (`Geom`, `Pair`). `matching.rs`: how far the page moved when whole rows match.
+`parts.rs`: the same when something on the page does not scroll with it. `settle.rs`,
+`drive.rs`: see below.
 
 - Matching uses the middle 90% of width only (5% ignored per side) so scrollbars do not matter.
   The output keeps the pixels of whichever frame contributed the row, so scrollbar columns in
   the result are whatever the contributing frame showed.
 - First frame is stored whole. On the first frame pair that differs, fixed header/footer are
   detected as the leading/trailing rows identical (within tolerance) at the same position
-  (each capped at 1/3 of the height). If matching fails with that layout, one retry is made
-  with no header/footer. The layout is then frozen for the session.
+  (each capped at 1/3 of the height); rows that are only blank in a page color are no bar. If
+  matching fails with that layout, others are tried (`Stitcher::match_rows`). Rows next to a bar
+  that also stood still although the page moved are added to it (`Pair::whole_bars`).
 - Offset search: exact RGB row hashes of distinctive rows near the top of the new band give
   candidate offsets; each candidate is verified over the whole overlap with per-channel
   tolerance (a row may differ in up to 1% of pixels; up to 3% of overlap rows may mismatch,
-  to survive caret blink). Lowest mismatch wins; ties go to the offset closest to the previous
-  step (or the largest on the first step). If no candidate verifies (noisy frames, blank-heavy
-  content) every offset is scanned.
+  to survive caret blink). An offset with 8 or more matching rows that show something beats one
+  where only blank rows meet; then the lowest mismatch wins; ties go to the offset closest to the
+  previous step (or the largest on the first step). When the rows near the top are blank, those
+  further down give the candidates. If none verifies (noisy frames) every offset is scanned for
+  the two likeliest layouts.
 - Minimum overlap between consecutive frames is 10% of the band height (min 4 rows).
 - Header stays once at the top (it is part of the first frame); footer is held separately,
   refreshed from the newest appended frame, and added once at `finish`.
@@ -32,8 +39,8 @@
 
 ## Performance
 
-1920x1080 push with a 300 px scroll: about 8 ms in release (the test asserts < 30 ms in
-release builds only).
+1920x1080 push with a 300 px scroll: about 5.5 ms in release (the test asserts < 30 ms in
+release builds only). 2560x1400, a frame that does not overlap, assess + push: about 90 ms.
 
 ## Driver loop (Nov 7 2026)
 
@@ -89,8 +96,16 @@ Delay Between Scrolls" (default 120 ms, unchanged); anything longer happens on i
   of the capture, so such a page costs two 2.5 s waits, not one per step.
 - **Retry on mismatch**: a push that finds no overlap is captured again after 160 ms and 320 ms
   (`retries`, 2) before the capture ends with what it has.
-- **End grace**: after a step that did not move, the next capture waits at least 700 ms, so an
-  infinite-scroll page that appends content at the bottom continues instead of ending.
+- **End grace**: after a step that did not move, the page is watched for 700 ms before it is
+  scrolled again. An infinite-scroll page that appends content at the bottom continues instead of
+  ending, and a slow page is not sent a second step on top of one it has yet to make.
+- **Going back** (Dec 21): when the retries fail too, the page is scrolled back half the notches
+  it is ahead, down to one, and goes on from there with that many (a wheel set to many lines or
+  a screen per notch jumps over the overlap).
+- **Playing** (Dec 21): 600 ms after a step, polls in which only the same parts of the frame change
+  (`settle::Busy`, 32 columns x 8 px rows) count; after 8 of them the frame is taken as it is when
+  those parts are 3 to 60 % of it. They are left out of the match when it needs that. A video no
+  longer costs 2.5 s per step.
 - `DriveParams::new(logical_height, delay)` holds the defaults (`max_steps` 800, `settle_max`
   2.5 s, `retries` 2). `DriveOutcome` now reports settle times, timeouts, placeholder waits,
   retries and captures (the harness prints them).
@@ -109,19 +124,22 @@ Delay Between Scrolls" (default 120 ms, unchanged); anything longer happens on i
   times out while still seeing them, their block colors are accepted as page colors
   (`accept_colors`): a gray sidebar or a colored banner costs one 2.5 s wait, not one per step.
 
-### Stitcher repairs (`lib.rs`)
+### Repairs (`matching.rs`)
 
-When the normal match fails after the first step (`repair`):
+When the normal match fails:
 
 1. Fixed rows are detected again between the two frames at the same screen position, and the
    offset is searched with that layout (a sticky header that collapsed or a bar that appeared).
 2. Otherwise a relaxed search (`find_offset_relaxed`) accepts an offset when at least a third of
-   the overlap matches (and >= min overlap) with >= 8 distinctive matching rows. A run of
-   mismatching rows at the top of the overlap is a sticky bar that grew when the previous frame
-   had detailed content there, or when those rows have the color of the bar above them (a header
-   that changed height); otherwise mismatching rows are **stale**: rows of the previous frame that
-   changed in place after it was captured (lazy content that finished loading). Stale rows are
-   overwritten in the stitched body with this frame's version.
+   the overlap matches (and >= min overlap) with >= 8 distinctive matching rows. The rows at the
+   top of the overlap that differ before the page shows again are a sticky bar that grew (or came
+   to stick) when the previous frame had loaded content there, or when they have the color of the
+   bar above them (a header that changed height); otherwise mismatching rows are **stale**: rows
+   of the previous frame that changed in place after it was captured (lazy content that finished
+   loading). Stale rows are overwritten in the stitched body with this frame's version. When the
+   next frame shows that they were a bar over blank rows, the old ones are put back
+   (`Overwritten`). A row that shows the same in front of another color (lit up under the
+   pointer, `Geom::tinted`) counts as a match.
    A mismatching row counts as stale only when its previous version looked unloaded: blank,
    nearly flat (fewer than 4 color runs) or a placeholder (`settle::placeholder_row`). More
    than 3 % of the overlap in mismatching detailed rows rejects the offset, and only
@@ -132,17 +150,38 @@ When the normal match fails after the first step (`repair`):
    rows wrong in the reviewer's bench); regression test
    `periodic_page_never_matches_a_frame_without_overlap`.
    Offsets tried: only those suggested by exact matches of distinctive rows (unique in the new
-   band, at most 8 times in the previous one, not blank; up to 48 anchors spread over the band)
-   plus the last step +/- 8, instead of every offset. `assess` skips the relaxed search for a
-   frame equal to the previous one. The full scan took 0.3-0.6 s per call at 1700-2500 px
-   wide and 2.1 s at 3840x2000 (and ran in every settle poll at the end of a page); now
-   2560x1400: unchanged frame 12 ms, no-overlap assess + push 49 ms
-   (`relaxed_search_is_cheap_on_large_frames`, release). A lazy step whose matching rows only
-   match within tolerance (no exact row) is no longer repaired: it fails and is retried.
+   band, at most 8 times in the previous one, not blank; up to 48 anchors spread over the band;
+   the 24 offsets most of them agree on) plus the last step +/- 8, instead of every offset.
+   `assess` answers at once for a frame equal to the previous one. A lazy step whose matching
+   rows only match within tolerance (no exact row) is not repaired: it fails and is retried.
 3. The first scroll (layout not known yet) tries the same relaxed search after the two plain ones.
 
 New content of a step now starts right under the previous frame's band and ends at this frame's
 footer, so a footer that grows or shrinks mid-capture neither duplicates nor drops rows.
+
+### Parts that do not scroll with the page (`parts.rs`, Dec 21 2026)
+
+When whole rows do not match, the compared width is cut into up to 16 tiles, and the rows that
+occur once in both frames vote per tile for how far it moved (`find_step`). The step that most
+tiles put first is the page's, as long as the tiles that follow it outnumber those that do
+nothing of their own; the columns of that run of tiles are remembered (`Stitcher::cols`), and the
+row match goes on in them.
+
+- **Sidebars** (`clear_sidebars`): columns beside the page whose rows stayed put, or made a smaller
+  step of their own (a sidebar that scrolls until its end shows). In the rows a step adds they
+  show what came into view of them, and the sidebar's background after that, so a sidebar is
+  there once, at the top. It must start in the upper half; a highlight moving through a table of
+  contents is no evidence of anything.
+- **Floating things** (`uncover`): a chat button or a cookie box was stitched in with the rows it
+  covered. The next frame shows those rows free of it, so every group of 16 x 8 px cells that
+  differs between the two, and stood still on screen in at least a quarter of its cells, is
+  copied from the new frame. The thing itself stays once, at the end. When a step is larger than
+  the region less the thing, part of what it hid never shows and it stays in.
+- **Bar at the bottom** that appears later: the rows it covered in the frame before are cut off the
+  body and come from the frame that shows them.
+
+The tests in `tests.rs` (`mod sites`) draw such pages and compare the result with the page pixel by
+pixel, at steps of 170 to 520 rows of a 600 px region.
 
 ### Scrollbar crop (`settle::scrollbar_width`, `StitchOptions::trim_scrollbar`, default on)
 
@@ -160,17 +199,15 @@ the page and click. In a browser (process chrome, msedge, firefox, brave, opera,
 the cursor (`hover::scroll_target_level`), which is the page without the tab strip, address bar
 and window frame; the wheel walks out to the window. In other apps it starts on the innermost
 element as before (review fix: in Electron and WebView2 apps such as VS Code, Slack, Discord
-and Teams the outermost Document is the whole app, sidebars included, which then fail to
-stitch); wheel up walks outward to the scrolling list, wheel down back inward. Sticky headers (also
+and Teams the outermost Document is the whole app, sidebars included); wheel up walks outward to the scrolling list, wheel down back inward. Sticky headers (also
 ones that collapse once scrolled), smooth scrolling, lazy images and skeleton screens, and the
 scrollbar are handled as above. No browser extension, no DevTools protocol, no network: only
 wheel input to the page and screen capture, like any other window.
 
 Not handled: overlay scrollbars that stay visible while still (they are captured as content at
-the right edge), pages that scroll only inside an inner element smaller than the selection
-(select that element instead), and content that keeps changing everywhere (a full-page video
-background; each step then waits 2.5 s). Not verified on a real browser: this session sent no
-input to other apps.
+the right edge), and content that keeps changing everywhere (a full-page video background; each
+step then waits 2.5 s). Not verified on a real browser: these sessions sent no input to other
+apps.
 
 ### Shakedown (Nov 8 2026)
 
@@ -201,6 +238,11 @@ still matched in every mode; they only took longer (up to 42 s for `lazy`).
 Before (Nov 7): `slow` at 120 ms failed (placeholder stripes stitched in, then no overlap) and
 needed 500 ms.
 
+## Contract changes (Dec 21 2026)
+
+- New: `Stitcher::push_busy`, `settle::Busy`, `DriveOutcome::{stepped_back, busy_settles}`. No
+  existing signature changed.
+
 ## Contract changes (Nov 8 2026)
 
 - `DriveParams` gained `settle_max` and `retries` (struct literals must add them; use
@@ -223,10 +265,12 @@ None.
 
 - Vertical scroll down only. Scrolling up or horizontal scrolling is not handled (Failed).
 - A sticky header/footer that keeps changing between frames (clock, animation) is not detected
-  as fixed; the relaxed search then needs a third of the overlap to match elsewhere. One that
-  changes height once (collapsing header, appearing bar) is handled (`repair`).
-- A bar that appears at the bottom between two frames is first taken as stale rows (written into
-  the body once), then detected as a footer on the next step (by design; not in the harness).
+  as fixed; the relaxed search then needs a third of the overlap to match elsewhere.
+- A page between two columns that both scroll with steps of their own, wider than itself, is
+  mistaken for one of them (the step most tiles agree on wins).
+- A sidebar that changes while the page scrolls (more than a moving highlight) is shown as it was
+  in the first frames, and columns that changed in more than a tenth of their rows are left as
+  they are.
 - Placeholders are recognised by shape (few runs, block in a new color). A placeholder that looks
   like content (a blurred low-res image that sharpens later) is not; it is fixed only when it
   sharpens while still inside the next frame's overlap (stale-row repair).
@@ -239,11 +283,14 @@ None.
 
 1. Scrolling capture of a long web page with a sticky nav bar: header once at top, no
    duplicate bars mid-image.
-2. Page with a sticky footer/cookie bar: footer once at the bottom.
-3. Page with a blinking caret or video thumbnail inside the region: still stitches.
+2. Page with a sticky footer/cookie bar: footer once at the bottom. The same with a floating
+   chat button.
+3. Page with a blinking caret or a playing video inside the region: still stitches, without a
+   long wait per step.
 4. Reaching the end of a page: final partial scroll lines up, capture ends via End.
 5. Window with smooth-scroll animation at the default delay: stitches (settle waits).
 6. Long web page in Chrome or Edge: Ctrl+Alt+S, hover the page (the highlight is the page, not
    the tab strip), click. Sticky nav once at the top, lazy images loaded, no scrollbar stripe at
    the right edge, no browser chrome.
 7. Infinite-scroll page: continues past the first bottom, ends at Maximum Height or Stop.
+8. Documentation page with a sidebar on one or both sides: the sidebar once, its background below.

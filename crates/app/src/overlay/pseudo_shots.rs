@@ -86,6 +86,7 @@ fn scenes() -> Vec<(&'static str, Vec2, Scene)> {
                     tool: Tool::Arrow,
                     color: [230, 60, 60, 255],
                     width: 4.0,
+                    has_stroke: true,
                     picking: false,
                     highlight_box: None,
                 };
@@ -218,6 +219,7 @@ fn scenes() -> Vec<(&'static str, Vec2, Scene)> {
                 };
                 super::beautify_panel::panel(
                     ctx,
+                    ctx.content_rect(),
                     at,
                     Align2::LEFT_TOP,
                     &b,

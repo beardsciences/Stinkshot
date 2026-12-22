@@ -53,8 +53,11 @@ Screen readers (Narrator, NVDA), keyboard-only use, contrast themes and text siz
 - Kept at a fixed size on purpose (fixed-size surfaces that would clip): toast, recording
   bar, countdown, pinned image (`semibold_exact`, `font_exact`), and the overlay's toolbar
   and hint bar (`overlay/ui.rs`, still plain `FontId`s). The overlay's side panels scale.
-- Check with `STINKSHOT_TEXT_SCALE=1.5` on the `surface_shots` render (test builds only).
-  At 1.0 the renders are pixel-identical to before the change.
+- Text alone does not fit in a window that stays the same: the tour and Trim open larger
+  (`tour_size`, `TrimWindow::open_size`), the sidebars of History and Settings get wider
+  (`ui_common::sidebar_width`, up to a third of the window), and Trim's text rows get taller.
+- Check with `STINKSHOT_TEXT_SCALE=1.75` on the `surface_shots` render (test builds only), in
+  Spanish too: its labels are longer. At 1.0 nothing changes size.
 
 ## Verification
 

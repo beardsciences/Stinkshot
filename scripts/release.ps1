@@ -52,7 +52,8 @@ param(
     [string]$Iscc,
     [string]$Minisign,
     [string]$Cyclonedx,
-    [string]$SigningKey = (Join-Path $env:USERPROFILE '.stinkshot-release\stinkshot-release.key'),
+    # Default: the key in %USERPROFILE%\.stinkshot-release (see Find-SigningKey).
+    [string]$SigningKey,
     [ValidateSet('none', 'signtool', 'signpath')]
     [string]$Sign = 'none',
     [string]$CertThumbprint,
@@ -102,6 +103,22 @@ function Get-NativeOutput {
     $out = @(& $Exe @Arguments)
     if ($LASTEXITCODE -ne 0) { Fail "$Exe $($Arguments -join ' ') exited with $LASTEXITCODE" }
     return $out
+}
+
+# The minisign secret key: the one given, or the only one in the key folder. During a key
+# rotation there are two and the wrong one would only fail at the end of the build.
+function Find-SigningKey([string]$Given) {
+    if ($Given) {
+        if (Test-Path -LiteralPath $Given -PathType Leaf) { return $Given }
+        Fail "signing key $Given not found."
+    }
+    $folder = Join-Path $env:USERPROFILE '.stinkshot-release'
+    $found = @('stinkshot-release.key', 'stinkshot-release-next.key' |
+            ForEach-Object { Join-Path $folder $_ } |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+    if ($found.Count -eq 1) { return $found[0] }
+    if ($found.Count -eq 0) { Fail "no signing key in $folder. Pass -SigningKey, or -AllowDirty for an unsigned dry run." }
+    Fail "two signing keys in $folder. Pass the one that belongs to $PublicKeyFile with -SigningKey."
 }
 
 function Find-Tool {
@@ -236,12 +253,12 @@ try {
     $isccExe = Find-Tool $Iscc 'STINKSHOT_ISCC' 'ISCC.exe' @("$BenchTools\innosetup\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe", "$env:ProgramFiles\Inno Setup 7\ISCC.exe")
     $minisignExe = Find-Tool $Minisign 'STINKSHOT_MINISIGN' 'minisign.exe' @("$BenchTools\minisign\minisign-win64\x86_64\minisign.exe")
     $cyclonedxExe = Find-Tool $Cyclonedx 'STINKSHOT_CYCLONEDX' 'cargo-cyclonedx.exe' @("$BenchTools\cargo\bin\cargo-cyclonedx.exe", "$env:USERPROFILE\.cargo\bin\cargo-cyclonedx.exe")
-    $haveKey = Test-Path -LiteralPath $SigningKey
+    # Settled before the long build: a release nothing can sign is not worth building.
+    $haveKey = -not $AllowDirty
     if ($AllowDirty) {
-        $haveKey = $false
         Write-Warning "-AllowDirty: dry run. Output goes to $OutDir and nothing is signed. Never publish it."
-    } elseif (-not $haveKey) {
-        Write-Warning "signing key $SigningKey not found: the update manifest and SHA256SUMS stay unsigned (the app will ignore this release)."
+    } else {
+        $SigningKey = Find-SigningKey $SigningKey
     }
 
     New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
@@ -492,8 +509,6 @@ try {
     if ($Sign -eq 'none') { Write-Host 'Artifacts are not Authenticode-signed (-Sign none).' }
     if ($AllowDirty) {
         Write-Host "Dry run (-AllowDirty): nothing in $OutDir is signed. Do not publish it." -ForegroundColor Yellow
-    } elseif (-not $haveKey) {
-        Write-Host 'Not signed with minisign (no signing key): installed copies will reject this release. Do not publish it.' -ForegroundColor Yellow
     } else {
         Write-Host 'Next steps (docs/RELEASING.md):'
         Write-Host "  1. Smoke test:  powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1 -DistDir `"$OutDir`" -TargetDir `"$TargetDir`""

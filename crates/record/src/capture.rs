@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use stinkshot_core::PxRect;
+use stinkshot_platform::display_power::{self, DisplayPower};
 use stinkshot_platform::hang::{Hang, HangGate};
 use stinkshot_platform::{capture, dpi, hdr};
 use windows::Foundation::TimeSpan;
@@ -45,6 +46,7 @@ use windows::Win32::System::WinRT::Direct3D11::{
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::core::{BOOL, Interface};
 
+use crate::compose::{Area, area};
 use crate::mf::{ComGuard, SendCom};
 pub use crate::portable::capture::*;
 
@@ -63,76 +65,13 @@ static WGC_GATE: HangGate = HangGate::new(Duration::from_secs(300));
 /// A recording skipped WGC because its remembered hang is due for a retry; the retry runs
 /// in the background after the recording (`run_wgc_probe_if_due`), never on a start path.
 static WGC_PROBE_WANTED: AtomicBool = AtomicBool::new(false);
-/// The background probe ran (or is running) in this process.
-static WGC_PROBE_STARTED: AtomicBool = AtomicBool::new(false);
 
-/// If a recording skipped WGC because a remembered hang was due for a retry, probe WGC once
-/// on a background thread and update the memo for the next recording. Never waits.
+/// If a recording skipped WGC because a remembered hang was due for a retry, try it on a
+/// background thread, for the next recording. Never waits.
 pub fn run_wgc_probe_if_due() {
-    if !WGC_PROBE_WANTED.load(Ordering::Relaxed) || WGC_PROBE_STARTED.swap(true, Ordering::AcqRel) {
-        return;
+    if WGC_PROBE_WANTED.swap(false, Ordering::Relaxed) {
+        stinkshot_platform::capture::probe_wgc();
     }
-    let spawned = std::thread::Builder::new()
-        .name("record-wgc-probe".into())
-        .spawn(|| {
-            let r = WGC_GATE.run("record-wgc-probe-session", WGC_INIT_TIMEOUT, || {
-                let _com = ComGuard::new();
-                probe_wgc_session().map_err(|e| format!("{e:#}"))
-            });
-            match r {
-                Ok(Ok(())) => {
-                    log::info!("WGC probe: session creation works again; next recording uses WGC");
-                    stinkshot_platform::wgc_memo::note_ok();
-                }
-                Ok(Err(e)) => log::info!("WGC probe failed (not a hang): {e}"),
-                Err(Hang::TimedOut) => {
-                    log::info!("WGC probe: session creation still hangs");
-                    stinkshot_platform::wgc_memo::remember_hang();
-                }
-                Err(e) => log::info!("WGC probe not run: {e}"),
-            }
-        });
-    if let Err(e) = spawned {
-        log::warn!("WGC probe thread: {e}");
-    }
-}
-
-/// Create (and close) a WGC capture session for the primary monitor: the call that hangs.
-fn probe_wgc_session() -> Result<()> {
-    let primary = enumerate_monitors()
-        .into_iter()
-        .find(|m| m.rect.x == 0 && m.rect.y == 0)
-        .context("no primary monitor")?;
-    unsafe {
-        let mut device: Option<ID3D11Device> = None;
-        D3D11CreateDevice(
-            None,
-            D3D_DRIVER_TYPE_HARDWARE,
-            HMODULE::default(),
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            None,
-            D3D11_SDK_VERSION,
-            Some(&mut device),
-            None,
-            None,
-        )
-        .context("D3D11CreateDevice")?;
-        let dxgi: IDXGIDevice = device.context("no D3D11 device")?.cast()?;
-        let winrt_device: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&dxgi)?.cast()?;
-        let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
-        let item: GraphicsCaptureItem =
-            interop.CreateForMonitor(HMONITOR(primary.handle as *mut _))?;
-        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
-            &winrt_device,
-            DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            1,
-            item.Size()?,
-        )?;
-        let session = pool.CreateCaptureSession(&item)?;
-        let _ = session.Close();
-        let _ = pool.Close();
-    }
-    Ok(())
 }
 
 /// Consecutive duplicated frames in an unsupported pixel format before giving up.
@@ -143,8 +82,12 @@ const MAX_BAD_FORMAT_FRAMES: u32 = 30;
 const GDI_SEED_AFTER: Duration = Duration::from_millis(150);
 /// Duplication silent this long: start checking with GDI whether the screen really is static.
 const DUP_SILENT_AFTER: Duration = Duration::from_secs(1);
-/// How often a silent duplication is cross-checked with a GDI grab.
+/// How often a silent duplication is cross-checked with a GDI grab while the displays are
+/// off (or nobody knows).
 const GDI_PROBE_EVERY: Duration = Duration::from_millis(500);
+/// The same with the displays on, where silence means a still screen: seldom, because a grab
+/// of a large screen takes as long as a few frames and the webcam or pointer would stutter.
+const GDI_PROBE_EVERY_ON: Duration = Duration::from_secs(5);
 
 /// How often a recording re-reads each display's HDR state and SDR white level, so turning
 /// HDR on or off or moving the SDR brightness slider mid-recording keeps the colors right.
@@ -270,6 +213,8 @@ struct HdrStage {
     conv: Arc<hdr::ScrgbToSrgb>,
     /// A new frame was copied into `tex` and not yet converted.
     pending: bool,
+    /// That frame is from before `restart_frames`.
+    stale: bool,
 }
 
 impl HdrStage {
@@ -301,6 +246,7 @@ impl HdrStage {
             tex: tex.context("no HDR staging texture")?,
             conv: hdr::ScrgbToSrgb::shared(color.sdr_white_nits),
             pending: false,
+            stale: false,
         })
     }
 
@@ -838,6 +784,9 @@ impl Capturer {
     pub fn restart_frames(&mut self) {
         for m in &mut self.mons {
             m.fresh = false;
+            if let Some(h) = &mut m.hdr {
+                h.stale = true;
+            }
         }
     }
 
@@ -866,8 +815,10 @@ impl Capturer {
         self.mons.iter().any(|m| m.got_frame)
     }
 
-    /// Drain every source; the newest picture of each monitor ends up in the staging texture.
-    pub fn poll(&mut self) -> Result<PollStats> {
+    /// Drain every source; the newest picture of each monitor ends up in the canvas. HDR
+    /// pictures take the CPU a few milliseconds: they wait until `convert`, which the caller
+    /// sets once per video frame.
+    pub fn poll(&mut self, convert: bool) -> Result<PollStats> {
         // A removed device fails quietly: WGC just stops delivering and a lost duplication
         // never comes back, which would hold the last picture for the rest of the recording.
         if let Err(why) = unsafe { self.device.GetDeviceRemovedReason() } {
@@ -878,15 +829,15 @@ impl Capturer {
         let mut stats = PollStats::default();
         let mut hdr_copied = false;
         for m in &mut self.mons {
-            // An HDR frame copied by the previous poll: convert it now (the copy is done by
-            // now, so the map does not wait), before a new frame overwrites it.
-            if m.hdr.as_ref().is_some_and(|h| h.pending) {
+            // An HDR frame copied by an earlier poll (the copy is done by now, so the map does
+            // not wait), before a new frame overwrites it.
+            if (convert || !m.fresh) && m.hdr.as_ref().is_some_and(|h| h.pending) {
                 let upload = upload_of(&self.device, m)?.clone();
                 if let Some(h) = &mut m.hdr
                     && h.resolve(&self.ctx, &upload, &self.canvas, m.src, m.dst)?
                 {
                     m.got_frame = true;
-                    m.fresh = true;
+                    m.fresh |= !h.stale;
                     self.canvas_gen += 1;
                 }
             }
@@ -929,6 +880,7 @@ impl Capturer {
                     dup,
                     bad_format,
                     loss,
+                    &mut m.gdi.last_dup,
                     m.src,
                     &mut stats,
                 )?,
@@ -945,9 +897,10 @@ impl Capturer {
             }
             if got {
                 match &mut m.hdr {
-                    // Converted by the next poll (it then counts as this monitor's picture).
+                    // Converted by a later poll (it then counts as this monitor's picture).
                     Some(h) => {
                         h.pending = true;
+                        h.stale = false;
                         hdr_copied = true;
                     }
                     None => {
@@ -1163,7 +1116,7 @@ pub struct CursorDraw {
     origin: (i32, i32),
     /// The part of the frame the pointer covers, widened to even coordinates (x, y, w, h;
     /// empty when the pointer is outside the region).
-    pub rect: (usize, usize, usize, usize),
+    pub rect: Area,
 }
 
 impl CursorTracker {
@@ -1215,7 +1168,7 @@ impl CursorTracker {
         let rect = c
             .bbox
             .and_then(|(x0, y0, x1, y1)| {
-                even_rect(
+                area(
                     origin.0 + x0,
                     origin.1 + y0,
                     origin.0 + x1,
@@ -1232,47 +1185,18 @@ impl CursorTracker {
         })
     }
 
-    /// The pixels of `d.rect` from the clean frame `src` (`stride` bytes per row, frame
-    /// coordinates) with the pointer blended in, into `out` (tightly packed BGRA).
-    pub fn render_rect(&self, d: &CursorDraw, src: &[u8], stride: usize, out: &mut Vec<u8>) {
-        let (rx, ry, rw, rh) = d.rect;
-        out.clear();
-        for y in ry..ry + rh {
-            out.extend_from_slice(&src[y * stride + rx * 4..y * stride + (rx + rw) * 4]);
-        }
-        self.blend(d, out, rw * 4, (rx, ry, rw, rh));
-    }
-
-    /// Blend the pointer into a whole `w` x `h` BGRA frame (tightly packed).
-    pub fn blend_full(&self, d: &CursorDraw, bgra: &mut [u8], w: usize) {
-        let (rx, ry, rw, rh) = d.rect;
-        if rw == 0 || rh == 0 {
-            return;
-        }
-        let start = ry * w * 4 + rx * 4;
-        self.blend(d, &mut bgra[start..], w * 4, d.rect);
-    }
-
-    /// Blend into `buf`, which starts at frame pixel (`rect.0`, `rect.1`) with `stride`
-    /// bytes per row and covers `rect`.
-    fn blend(
-        &self,
-        d: &CursorDraw,
-        buf: &mut [u8],
-        stride: usize,
-        rect: (usize, usize, usize, usize),
-    ) {
+    /// Blend the pointer into a whole frame `w` px wide (BGRA, tightly packed).
+    pub fn draw(&self, d: &CursorDraw, bgra: &mut [u8], w: usize) {
         let Some(c) = &self.cache else { return };
-        let (rx, ry, rw, rh) = rect;
-        let pw = c.patch.width as i32;
-        let ph = c.patch.height as i32;
-        for y in 0..rh {
-            let py = (ry + y) as i32 - d.origin.1;
+        let (rx, ry, rw, rh) = d.rect;
+        let (pw, ph) = (c.patch.width as i32, c.patch.height as i32);
+        for y in ry..ry + rh {
+            let py = y as i32 - d.origin.1;
             if py < 0 || py >= ph {
                 continue;
             }
-            for x in 0..rw {
-                let px = (rx + x) as i32 - d.origin.0;
+            for x in rx..rx + rw {
+                let px = x as i32 - d.origin.0;
                 if px < 0 || px >= pw {
                     continue;
                 }
@@ -1281,7 +1205,7 @@ impl CursorTracker {
                 if a == 0 {
                     continue;
                 }
-                let o = &mut buf[y * stride + x * 4..][..4];
+                let o = &mut bgra[(y * w + x) * 4..][..4];
                 // s is RGBA, o is BGRA.
                 for (di, si) in [(0usize, 2usize), (1, 1), (2, 0)] {
                     o[di] = ((s[si] as u32 * a + o[di] as u32 * (255 - a)) / 255) as u8;
@@ -1307,30 +1231,6 @@ fn alpha_bbox(img: &stinkshot_core::Rgba) -> Option<(i32, i32, i32, i32)> {
         }
     }
     b
-}
-
-/// The rect (x0, y0)-(x1, y1) clipped to a `w` x `h` frame and widened to even coordinates
-/// (`w` and `h` are even); None when nothing is left.
-fn even_rect(
-    x0: i32,
-    y0: i32,
-    x1: i32,
-    y1: i32,
-    w: usize,
-    h: usize,
-) -> Option<(usize, usize, usize, usize)> {
-    let x0 = x0.max(0) & !1;
-    let y0 = y0.max(0) & !1;
-    let x1 = (x1.min(w as i32) + 1) & !1;
-    let y1 = (y1.min(h as i32) + 1) & !1;
-    (x1 > x0 && y1 > y0).then(|| {
-        (
-            x0 as usize,
-            y0 as usize,
-            (x1 - x0) as usize,
-            (y1 - y0) as usize,
-        )
-    })
 }
 
 /// Where a monitor's frames are copied: the shared BGRA stage, or an HDR monitor's FP16
@@ -1428,6 +1328,7 @@ fn poll_dup(
     dup: &mut Option<IDXGIOutputDuplication>,
     bad_format: &mut u32,
     loss: &mut DupLoss,
+    alive: &mut Instant,
     src: PxRect,
     stats: &mut PollStats,
 ) -> Result<bool> {
@@ -1471,6 +1372,7 @@ fn poll_dup(
         let r = unsafe { d.AcquireNextFrame(0, &mut info, &mut res) };
         match r {
             Ok(()) => {
+                *alive = Instant::now();
                 // LastPresentTime 0: only the pointer changed, the desktop image did not (and
                 // a new duplication's very first surface can be an uninitialized
                 // placeholder), so there is nothing to copy.
@@ -1643,12 +1545,13 @@ fn duplicate_output(
 /// - Fallback: a duplication can also stay silent while the screen does change (measured
 ///   Nov 7 2026 with the displays idle-off: DWM stops feeding duplications, GDI still sees
 ///   windows repaint). After `DUP_SILENT_AFTER` of silence a GDI grab is taken every
-///   `GDI_PROBE_EVERY`. The first grab of a silent period is written to the stage (the
+///   `GDI_PROBE_EVERY` (`GDI_PROBE_EVERY_ON` with the displays on). The first grab of a silent period is written to the stage (the
 ///   screen may have changed after the duplication's last frame), and later grabs are
 ///   compared in full with the previous one; when they differ the monitor is captured with
 ///   GDI at the frame rate, every grab written, until the duplication delivers again.
 struct GdiWatch {
     created: Instant,
+    /// When the duplication last delivered anything, a moved pointer included.
     last_dup: Instant,
     next_probe: Instant,
     /// The last GDI grab, which is also what the stage shows for this monitor (every grab
@@ -1697,7 +1600,6 @@ fn gdi_fallback(
     let g = &mut m.gdi;
     if got {
         g.dup_frames += 1;
-        g.last_dup = now;
         g.prev = None;
         if g.active {
             g.active = false;
@@ -1717,7 +1619,7 @@ fn gdi_fallback(
         // every other one to timer jitter.
         now.duration_since(g.last_grab) >= interval / 2
     } else {
-        now.duration_since(g.last_dup) >= DUP_SILENT_AFTER && now >= g.next_probe
+        now.saturating_duration_since(g.last_dup) >= DUP_SILENT_AFTER && now >= g.next_probe
     };
     if !grab_now {
         return false;
@@ -1729,7 +1631,11 @@ fn gdi_fallback(
         m.src.h,
     );
     g.last_grab = now;
-    g.next_probe = now + GDI_PROBE_EVERY;
+    g.next_probe = now
+        + match display_power::state() {
+            DisplayPower::On | DisplayPower::Dimmed if m.got_frame => GDI_PROBE_EVERY_ON,
+            _ => GDI_PROBE_EVERY,
+        };
     let failure = match capture::capture_rect(rect, false) {
         Ok(i) if i.width == rect.w as u32 && i.height == rect.h as u32 => Ok(i),
         Ok(i) => Err(format!("got {}x{}", i.width, i.height)),

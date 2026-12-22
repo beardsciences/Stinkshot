@@ -175,7 +175,6 @@ fn locations(cfg: &Config) -> [(&'static str, PathBuf, bool); 3] {
 
 /// The Help page body (Settings draws the page title).
 pub fn page(ui: &mut Ui, shared: &mut Shared) {
-    let p = uc::pal(shared);
     let mut show_tour = false;
     widgets::setting_row(ui, crate::l10n::tr!("settings.help.tour"), "", |ui| {
         if widgets::button(ui, crate::l10n::tr!("settings.help.show_tour")).clicked() {
@@ -185,11 +184,18 @@ pub fn page(ui: &mut Ui, shared: &mut Shared) {
     if show_tour {
         shared.outbox.push(Command::OpenTour);
     }
-    // Settings search only finds the Tour row here; the reference cards below are not rows.
-    if crate::settings_search::searching() {
-        return;
+    // Settings search finds the Tour and File Locations rows; the reference cards between
+    // them are not rows.
+    if !crate::settings_search::searching() {
+        reference(ui, shared);
+        group_title(ui, shared, lookup(text::FILES), "");
     }
+    file_locations(ui, shared);
+}
 
+/// The hotkeys, tray clicks and editor keys, as cards.
+fn reference(ui: &mut Ui, shared: &mut Shared) {
+    let p = uc::pal(shared);
     group_title(ui, shared, lookup(text::HOTKEYS), "");
     rows_card(ui, shared, &hotkey_rows(&shared.config.hotkeys));
     ui.add_space(4.0);
@@ -216,8 +222,9 @@ pub fn page(ui: &mut Ui, shared: &mut Shared) {
         );
         rows_card(ui, shared, &g.rows);
     }
+}
 
-    group_title(ui, shared, lookup(text::FILES), "");
+fn file_locations(ui: &mut Ui, shared: &mut Shared) {
     let mut clicked: Option<(PathBuf, bool)> = None;
     for (label, path, reveal) in locations(&shared.config) {
         let shown = path.display().to_string();

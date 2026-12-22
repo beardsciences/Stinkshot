@@ -117,15 +117,24 @@ pub fn is_browser(process: &str) -> bool {
     BROWSERS.iter().any(|b| process.eq_ignore_ascii_case(b))
 }
 
-/// Next wheel level: scroll up (positive delta) goes outward (parent), down goes inward.
-pub fn cycle_level(level: usize, wheel_delta_y: f32, max_level: usize) -> usize {
-    if wheel_delta_y > 0.0 {
-        (level + 1).min(max_level)
-    } else if wheel_delta_y < 0.0 {
-        level.saturating_sub(1)
+/// Wheel movement (points) that changes the level by one: one notch of a mouse wheel.
+const WHEEL_STEP: f32 = 40.0;
+
+/// Whole levels in `delta` plus the `rest` of earlier frames, and the new rest: a touchpad
+/// sends many small steps. Turning the other way starts over.
+pub fn wheel_steps(rest: f32, delta: f32) -> (i32, f32) {
+    let sum = if rest * delta < 0.0 {
+        delta
     } else {
-        level
-    }
+        rest + delta
+    };
+    let steps = (sum / WHEEL_STEP).trunc();
+    (steps as i32, sum - steps * WHEEL_STEP)
+}
+
+/// The level `steps` wheel steps away: up (positive) goes outward (parent), down inward.
+pub fn cycle_level(level: usize, steps: i32, max_level: usize) -> usize {
+    level.saturating_add_signed(steps as isize).min(max_level)
 }
 
 pub fn purpose_label(p: RegionPurpose) -> &'static str {
@@ -310,11 +319,17 @@ mod tests {
 
     #[test]
     fn wheel_cycles_and_clamps() {
-        assert_eq!(cycle_level(0, 1.0, 3), 1);
-        assert_eq!(cycle_level(3, 1.0, 3), 3);
-        assert_eq!(cycle_level(2, -1.0, 3), 1);
-        assert_eq!(cycle_level(0, -5.0, 3), 0);
-        assert_eq!(cycle_level(1, 0.0, 3), 1);
+        assert_eq!(cycle_level(0, 1, 3), 1);
+        assert_eq!(cycle_level(3, 1, 3), 3);
+        assert_eq!(cycle_level(2, -1, 3), 1);
+        assert_eq!(cycle_level(0, -5, 3), 0);
+        assert_eq!(cycle_level(1, 0, 3), 1);
+        // One notch is one level; a touchpad needs as much movement, and keeps the rest.
+        assert_eq!(wheel_steps(0.0, 40.0), (1, 0.0));
+        assert_eq!(wheel_steps(0.0, -80.0), (-2, 0.0));
+        assert_eq!(wheel_steps(0.0, 15.0), (0, 15.0));
+        assert_eq!(wheel_steps(30.0, 15.0), (1, 5.0));
+        assert_eq!(wheel_steps(30.0, -15.0), (0, -15.0));
     }
 
     #[test]

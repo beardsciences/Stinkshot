@@ -363,6 +363,23 @@ mod tests {
         assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
 
+    /// An escape written twice shows up as text.
+    #[test]
+    fn no_string_shows_an_escape() {
+        for keys in [
+            en::settings::KEYS,
+            en::history::KEYS,
+            en::overlay::KEYS,
+            en::shell::KEYS,
+        ] {
+            for k in keys {
+                for s in [english(k), spanish(k)].into_iter().flatten() {
+                    assert!(!s.contains('\\'), "{k}: {s}");
+                }
+            }
+        }
+    }
+
     /// Spanish covers every English string except ones that read the same (units, names).
     #[test]
     fn spanish_is_complete() {

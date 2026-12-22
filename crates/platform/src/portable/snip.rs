@@ -272,12 +272,15 @@ pub fn prtsc_combo(shift: bool, ctrl: bool, alt: bool) -> u8 {
 /// - Only PrtSc events are judged; everything else passes.
 /// - A down is swallowed when its modifier combo is in `wanted` (a bit per `prtsc_combo`
 ///   value), Win is not held (Win+PrtSc stays Windows' save-a-screenshot) and pass-through
-///   is off. Its auto-repeats and its up are swallowed with it; only the first down fires.
+///   is off. Its auto-repeats (within `REPEAT_WINDOW_MS`) and its up are swallowed with it;
+///   only the first down fires.
 /// - An up whose down passed through passes too, so no key is left half-delivered.
 #[derive(Clone, Debug, Default)]
 pub struct PrtScFilter {
     /// The current press was swallowed (its up must be too).
     held: bool,
+    /// When its last event came.
+    last: u32,
 }
 
 /// What to do with one PrtSc event.
@@ -311,8 +314,12 @@ impl PrtScFilter {
                 fire: None,
             };
         }
-        if self.held {
-            // Auto-repeat of a press already taken.
+        // A repeat only soon after the last event: the up of a press can go to the lock screen
+        // or a UAC prompt, and the next press must still count.
+        let repeat = self.held && ev.time.wrapping_sub(self.last) <= REPEAT_WINDOW_MS;
+        self.last = ev.time;
+        self.held = repeat;
+        if repeat {
             return PrtScVerdict {
                 swallow: true,
                 fire: None,
@@ -775,5 +782,28 @@ mod tests {
         // Alt+PrtSc bound reports combo 4.
         let v = f.on_key(K::down(VK_SNAPSHOT), alt, 1 << 4, false);
         assert_eq!(v.fire, Some(4));
+    }
+
+    #[test]
+    fn printscreen_counts_again_after_a_lost_up() {
+        let (none, plain) = (Mods::default(), 1 << prtsc_combo(false, false, false));
+        let mut f = PrtScFilter::new();
+        assert_eq!(
+            f.on_key(K::down(VK_SNAPSHOT).at(1_000), none, plain, false)
+                .fire,
+            Some(0)
+        );
+        // Held: repeats fire nothing, however long.
+        for i in 1..=5 {
+            let v = f.on_key(K::down(VK_SNAPSHOT).at(1_000 + i * 900), none, plain, false);
+            assert!(v.swallow && v.fire.is_none());
+        }
+        // Its up went to the lock screen; the next press is a new one.
+        let v = f.on_key(K::down(VK_SNAPSHOT).at(60_000), none, plain, false);
+        assert_eq!(v.fire, Some(0));
+        assert!(
+            f.on_key(K::up(VK_SNAPSHOT).at(60_050), none, plain, false)
+                .swallow
+        );
     }
 }

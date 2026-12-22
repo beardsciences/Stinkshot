@@ -153,15 +153,10 @@ impl Overlay {
         }
         let pre = self.doc.clone();
         for id in self.selected.clone() {
-            if let Some(s) = self.doc.get_mut(id) {
-                match &mut s.kind {
-                    ShapeKind::Cursor { .. } => {}
-                    ShapeKind::Step { radius, .. } => *radius = shapes::step_radius(self.width),
-                    ShapeKind::Highlighter { .. } | ShapeKind::HighlightBox { .. } => {
-                        s.style.width = (self.width * 4.0).max(14.0)
-                    }
-                    _ => s.style.width = self.width,
-                }
+            if let Some(s) = self.doc.get_mut(id)
+                && shapes::has_stroke(&s.kind)
+            {
+                shapes::set_stroke(s, self.width);
             }
         }
         if self.edit.is_none() && self.doc != pre {
@@ -171,27 +166,27 @@ impl Overlay {
 
     /// `[` / `]`: grow or shrink the selected shapes, or the default stroke width.
     pub(super) fn bump_size(&mut self, delta: f32) {
-        // The pointer has no stroke: with only pointers selected, the keys size the pen.
-        let only_cursors = self.selected.iter().all(|id| {
+        // With nothing selected that has a size of its own, the keys size the pen.
+        let sized = |id: &ShapeId| {
             self.doc
                 .get(*id)
-                .is_none_or(|s| matches!(s.kind, ShapeKind::Cursor { .. }))
-        });
-        if only_cursors {
+                .is_some_and(|s| shapes::has_own_size(&s.kind))
+        };
+        if !self.selected.iter().any(sized) {
             self.width = (self.width + delta).clamp(1.0, 64.0);
             self.remember_tool_style();
         } else {
             let pre = self.doc.clone();
             for id in self.selected.clone() {
-                if let Some(s) = self.doc.get_mut(id)
-                    && !matches!(s.kind, ShapeKind::Cursor { .. })
-                {
+                if let Some(s) = self.doc.get_mut(id) {
                     shapes::adjust_size(s, delta);
-                    self.width = s.style.width.clamp(1.0, 64.0);
+                    if shapes::has_stroke(&s.kind) {
+                        self.width = shapes::display_width(s);
+                    }
                 }
             }
             if self.doc != pre {
-                self.undo.push(&pre);
+                self.push_run(RunKind::Size, &pre);
             }
         }
         self.prefs_dirty = true;
@@ -725,8 +720,10 @@ impl Overlay {
             return;
         }
         self.commit_text();
-        self.combine_regions();
         let Some(sel) = self.sel else { return };
+        if !self.discard_confirmed(Discard::Region(purpose)) {
+            return;
+        }
         self.persist_prefs(shared);
         self.persist_beautify(shared);
         self.finish_region(shared, purpose, sel);
@@ -833,19 +830,56 @@ impl Overlay {
         self.closed = true;
     }
 
-    pub(super) fn finish(&mut self, ctx: &Context, shared: &mut Shared, action: FinishAction) {
-        if self.finishing.is_some() || self.closed {
-            return;
-        }
+    /// Everything drawn so far, ready to leave this editor: the selected area, its picture
+    /// and the annotations on it.
+    fn take_output(&mut self) -> Option<(PxRect, Arc<Rgba>, Doc)> {
         self.commit_text();
         self.place_pending_cursor();
         self.combine_regions();
-        let Some(sel) = self.sel else { return };
+        let sel = self.sel?;
         let base = self.ensure_base();
         let mut doc = self.doc.clone();
         doc.base_width = base.width;
         doc.base_height = base.height;
         Self::drop_offscreen_cursors(&mut doc);
+        Some((sel, base, doc))
+    }
+
+    /// The unsaved annotations of this editor as a capture of their own, for an exit that
+    /// cannot ask (the Windows session ends, a restart after a failure). None when there are
+    /// none, or when they were handed out already and nothing changed since. The editor stays
+    /// open: Windows may still call its shutdown off.
+    pub fn keep_unsaved(&mut self) -> Option<Unsaved> {
+        self.commit_text();
+        if self.closed || !self.has_unsaved_edits() {
+            return None;
+        }
+        let same = |(doc, crop): &(Doc, PxRect)| *doc == self.doc && *crop == self.crop;
+        if self.kept.as_ref().is_some_and(same) {
+            return None;
+        }
+        let (sel, base, doc) = self.take_output()?;
+        let (mode, source) = match &self.annotate_meta {
+            Some((mode, _, source)) => (*mode, source.clone()),
+            None => ("region", self.source_info(sel)),
+        };
+        self.kept = Some((self.doc.clone(), self.crop));
+        Some(Unsaved {
+            base,
+            doc,
+            fonts: self.fonts.clone(),
+            mode,
+            source,
+        })
+    }
+
+    pub(super) fn finish(&mut self, ctx: &Context, shared: &mut Shared, action: FinishAction) {
+        if self.finishing.is_some() || self.closed {
+            return;
+        }
+        let Some((sel, base, doc)) = self.take_output() else {
+            return;
+        };
         let rect = self.output_rect(sel);
 
         // Beautify frames image exports (never Copy Text), on the worker below.
@@ -930,15 +964,9 @@ impl Overlay {
         if self.finishing.is_some() || self.closed || self.windowed {
             return;
         }
-        self.commit_text();
-        self.place_pending_cursor();
-        self.combine_regions();
-        let Some(sel) = self.sel else { return };
-        let base = self.ensure_base();
-        let mut doc = self.doc.clone();
-        doc.base_width = base.width;
-        doc.base_height = base.height;
-        Self::drop_offscreen_cursors(&mut doc);
+        let Some((sel, base, doc)) = self.take_output() else {
+            return;
+        };
         let (mode, editing, source, rect) = match &self.annotate_meta {
             Some((m, e, s)) => (*m, *e, s.clone(), None),
             None => {
@@ -963,6 +991,7 @@ impl Overlay {
                 source,
                 name: None,
                 rect,
+                undo: std::mem::take(&mut self.undo),
             })));
         self.closed = true;
     }
@@ -998,6 +1027,7 @@ impl Overlay {
     ) {
         self.persist_prefs(shared);
         self.persist_beautify(shared);
+        let changed = self.changed();
         let sel = self.sel.unwrap_or_default();
         let (mode, editing, source) = match &self.annotate_meta {
             Some((m, e, s)) => (*m, *e, s.clone()),
@@ -1018,12 +1048,13 @@ impl Overlay {
                 source,
                 mode,
                 editing,
+                changed,
             })));
-        if super::window_host::stays_open(self.windowed, action, editing) {
-            // Saved back to its history item: the Editor Window keeps editing it.
-            self.mark_clean();
-        } else {
+        if !super::window_host::stays_open(self.windowed, action, editing, changed) {
             self.closed = true;
+        } else if action == FinishAction::Save {
+            // Counts as saved from here on; `save_failed` takes that back.
+            self.mark_clean();
         }
     }
 

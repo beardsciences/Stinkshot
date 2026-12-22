@@ -73,8 +73,12 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.history.stats" => "{count} captures, {size} used.",
         "settings.history.stats_one" => "1 capture, {size} used.",
         "settings.open_history" => "Open History",
-        "settings.general.start_with_windows" => "Start With Windows",
+        "settings.general.start_with_windows" => "Start with Windows",
         "settings.general.start_with_windows.desc" => "Starts in the tray.",
+        "settings.general.start_with_windows.blocked" => {
+            "Turned off in the Startup Apps list of Windows."
+        }
+        "settings.general.start_with_windows.open" => "Open Startup Apps",
         "settings.theme.dark" => "Dark",
         "settings.theme.light" => "Light",
         "settings.theme.system" => "System Default",
@@ -162,7 +166,9 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.editor.pixelate" => "Pixelate Block",
         "settings.editor.palette" => "Palette",
         "settings.editor.palette_colors" => "Palette Colors",
-        "settings.editor.palette_colors.desc" => "Right-click a color to remove it.",
+        "settings.editor.palette_colors.desc" => {
+            "Right-click a color, or press Delete on it, to remove it."
+        }
         "settings.editor.add" => "Add Color",
         "settings.editor.reset" => "Reset",
         "settings.recording.video" => "Video",
@@ -248,11 +254,15 @@ pub fn get(key: &str) -> Option<&'static str> {
         "settings.about.update.check_now" => "Check Now",
         "settings.about.update.ready" => "Stinkshot {tag} Is Available",
         "settings.about.update.ready.desc" => "Installs and restarts Stinkshot.",
+        "settings.about.update.waits.desc" => {
+            "Installs when your capture, recording or edits are done."
+        }
         "settings.about.update.page.desc" => "Portable copy: download it from the website.",
         "settings.about.update.whats_new" => "What's New",
         "settings.about.update.update_now" => "Update Now",
         "settings.about.update.download" => "Download",
         "settings.about.update.downloading" => "Downloading\u{2026} {pct}%",
+        "settings.about.update.waits" => "Waiting\u{2026}",
         "settings.about.update.installing" => "Installing\u{2026}",
         "settings.about.project" => "Project",
         "settings.about.troubleshooting" => "Troubleshooting",
@@ -362,6 +372,8 @@ pub const KEYS: &[&str] = &[
     "settings.open_history",
     "settings.general.start_with_windows",
     "settings.general.start_with_windows.desc",
+    "settings.general.start_with_windows.blocked",
+    "settings.general.start_with_windows.open",
     "settings.theme.dark",
     "settings.theme.light",
     "settings.theme.system",
@@ -509,11 +521,13 @@ pub const KEYS: &[&str] = &[
     "settings.about.update.check_now",
     "settings.about.update.ready",
     "settings.about.update.ready.desc",
+    "settings.about.update.waits.desc",
     "settings.about.update.page.desc",
     "settings.about.update.whats_new",
     "settings.about.update.update_now",
     "settings.about.update.download",
     "settings.about.update.downloading",
+    "settings.about.update.waits",
     "settings.about.update.installing",
     "settings.about.project",
     "settings.about.troubleshooting",

@@ -91,8 +91,12 @@ impl Overlay {
         self.smart = None;
         self.scan = None;
         self.beautify_open = true;
-        // Opening the panel means framing: Apply on Export turns on (its toggle turns it off).
-        self.beautify.enabled = true;
+        // Opening the panel means framing: Apply on Export turns on for this capture (its
+        // toggle turns it off).
+        if !self.beautify.enabled {
+            self.beautify.enabled = true;
+            self.beautify_auto_on = true;
+        }
     }
 
     pub(super) fn close_beautify(&mut self, shared: &mut Shared) {
@@ -101,16 +105,23 @@ impl Overlay {
         self.persist_beautify(shared);
     }
 
+    /// Remember the choices for later captures. A frame that is only on because the panel was
+    /// opened is for this capture alone.
     pub(super) fn persist_beautify(&self, shared: &mut Shared) {
-        if shared.config.editor.beautify != self.beautify {
-            shared.config.editor.beautify = self.beautify.clone();
+        let mut b = self.beautify.clone();
+        b.enabled &= !self.beautify_auto_on;
+        if shared.config.editor.beautify != b {
+            shared.config.editor.beautify = b;
             shared.config_dirty = true;
         }
     }
 
     pub(super) fn apply_beautify_action(&mut self, shared: &mut Shared, a: BeautifyAction) {
         match a {
-            BeautifyAction::Set(b) => self.beautify = b,
+            BeautifyAction::Set(b) => {
+                self.beautify = b;
+                self.beautify_auto_on = false;
+            }
             BeautifyAction::Close => self.close_beautify(shared),
         }
     }
@@ -194,8 +205,15 @@ impl Overlay {
     }
 }
 
-pub fn panel_height() -> f32 {
-    430.0
+fn panel_id() -> egui::Id {
+    egui::Id::unique("stinkshot-ov-beautify")
+}
+
+/// The panel's height as last drawn: it depends on the background kind, the language and the
+/// Text size setting.
+pub fn panel_height(ctx: &Context) -> f32 {
+    ctx.memory(|m| m.area_rect(panel_id()))
+        .map_or(560.0, |r| r.height())
 }
 
 fn swatch(ui: &mut egui::Ui, a: [u8; 4], b: [u8; 4], selected: bool, tip: &str) -> bool {
@@ -236,6 +254,7 @@ fn hex4(s: &str) -> [u8; 4] {
 #[allow(clippy::too_many_arguments)]
 pub fn panel(
     ctx: &Context,
+    screen: egui::Rect,
     pos: Pos2,
     pivot: Align2,
     b: &Beautify,
@@ -245,161 +264,184 @@ pub fn panel(
     out: &mut Vec<BeautifyAction>,
 ) {
     let mut v = b.clone();
-    Area::new(egui::Id::unique("stinkshot-ov-beautify"))
+    Area::new(panel_id())
         .order(Order::Foreground)
         .fixed_pos(pos)
         .pivot(pivot)
+        .constrain_to(screen)
         .show(ctx, |ui| {
-            panels::panel_frame(pal).show(ui, |ui| {
+            let frame = panels::panel_frame(pal);
+            let margins = frame.total_margin().sum().y;
+            frame.show(ui, |ui| {
                 ui.set_width(PANEL_W);
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 7.0);
                 if panels::header(ui, tr!("overlay.beautify.title"), pal) {
                     out.push(BeautifyAction::Close);
                 }
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(tr!("overlay.beautify.apply"))
-                            .size(crate::theme::pt(ui.ctx(), 13.0))
-                            .color(pal.text),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        theme::widgets::toggle_named(
-                            ui,
-                            &mut v.enabled,
-                            tr!("overlay.beautify.apply"),
-                        );
-                    });
-                });
-                {
-                    // Preview.
-                    let box_size = Vec2::new(PANEL_W, PREVIEW_H as f32);
-                    let (r, _) = ui.allocate_exact_size(box_size, egui::Sense::hover());
-                    ui.painter()
-                        .rect_filled(r, 6.0, theme::subtle_fill(theme::current(ctx).0, 1));
-                    if let Some(t) = preview {
-                        let s = t.size_vec2();
-                        let fit = (box_size.x / s.x).min(box_size.y / s.y).min(1.0);
-                        let img = egui::Rect::from_center_size(r.center(), s * fit);
-                        let tint = if v.enabled {
-                            Color32::WHITE
-                        } else {
-                            Color32::from_white_alpha(110)
-                        };
-                        ui.painter().image(
-                            t.id(),
-                            img,
-                            egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                            tint,
-                        );
-                    }
-
-                    panels::caption(ui, tr!("overlay.beautify.background"), pal);
-                    ui.horizontal(|ui| {
-                        for (kind, label) in [
-                            (BackgroundKind::Gradient, tr!("overlay.beautify.gradient")),
-                            (BackgroundKind::Solid, tr!("overlay.beautify.solid")),
-                            (BackgroundKind::Blurred, tr!("overlay.beautify.blurred")),
-                        ] {
-                            if panels::chip(ui, label, v.background == kind).clicked() {
-                                v.background = kind;
-                            }
-                        }
-                    });
-                    match v.background {
-                        BackgroundKind::Gradient => {
-                            ui.horizontal(|ui| {
-                                for (a, bb) in beautify::GRADIENTS {
-                                    let sel = v.gradient_from.eq_ignore_ascii_case(a)
-                                        && v.gradient_to.eq_ignore_ascii_case(bb);
-                                    let tip =
-                                        tr!("overlay.beautify.gradient_tip", from = a, to = bb);
-                                    if swatch(ui, hex4(a), hex4(bb), sel, &tip) {
-                                        v.gradient_from = a.into();
-                                        v.gradient_to = bb.into();
-                                    }
-                                }
-                            });
-                        }
-                        BackgroundKind::Solid => {
-                            ui.horizontal(|ui| {
-                                for c in beautify::SOLIDS {
-                                    let sel = v.color.eq_ignore_ascii_case(c);
-                                    if swatch(ui, hex4(c), hex4(c), sel, c) {
-                                        v.color = c.into();
-                                    }
-                                }
-                            });
-                        }
-                        BackgroundKind::Blurred => {}
-                    }
-
-                    // A grid so both sliders and their value boxes line up whatever the
-                    // label widths (they differ by language).
-                    egui::Grid::new("beautify_sliders")
-                        .num_columns(2)
-                        .spacing(ui.spacing().item_spacing)
-                        .show(ui, |ui| {
+                // Scrolls on a screen (or in an Editor Window) shorter than the panel. The
+                // minimum says so too: an `Area` offers only the height it had last time.
+                let room = (screen.height() - margins - ui.min_rect().height() - 7.0).max(80.0);
+                egui::ScrollArea::vertical()
+                    .max_height(room)
+                    .min_scrolled_height(room)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new(tr!("overlay.beautify.padding"))
+                                RichText::new(tr!("overlay.beautify.apply"))
                                     .size(crate::theme::pt(ui.ctx(), 13.0))
                                     .color(pal.text),
                             );
-                            theme::widgets::slider(
-                                ui,
-                                &mut v.padding,
-                                0..=256,
-                                |s| s,
-                                |b| b.suffix(tr!("overlay.px_suffix")),
-                                tr!("overlay.beautify.padding"),
-                                0.0,
-                            );
-                            ui.end_row();
-                            ui.label(
-                                RichText::new(tr!("overlay.beautify.corners"))
-                                    .size(crate::theme::pt(ui.ctx(), 13.0))
-                                    .color(pal.text),
-                            );
-                            theme::widgets::slider(
-                                ui,
-                                &mut v.corner_radius,
-                                0.0..=48.0,
-                                |s| s.step_by(1.0),
-                                |b| b.fixed_decimals(0).suffix(tr!("overlay.px_suffix")),
-                                tr!("overlay.beautify.corners"),
-                                1.0,
-                            );
-                            ui.end_row();
-                        });
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(tr!("overlay.beautify.shadow"))
-                                .size(crate::theme::pt(ui.ctx(), 13.0))
-                                .color(pal.text),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            theme::widgets::toggle_named(
-                                ui,
-                                &mut v.shadow,
-                                tr!("overlay.beautify.shadow"),
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    theme::widgets::toggle_named(
+                                        ui,
+                                        &mut v.enabled,
+                                        tr!("overlay.beautify.apply"),
+                                    );
+                                },
                             );
                         });
-                    });
-                    panels::caption(ui, tr!("overlay.beautify.aspect"), pal);
-                    ui.horizontal(|ui| {
-                        for a in Aspect::ALL {
-                            if panels::chip(ui, aspect_label(a), v.aspect == a).clicked() {
-                                v.aspect = a;
+                        {
+                            // Preview.
+                            let box_size = Vec2::new(PANEL_W, PREVIEW_H as f32);
+                            let (r, _) = ui.allocate_exact_size(box_size, egui::Sense::hover());
+                            ui.painter().rect_filled(
+                                r,
+                                6.0,
+                                theme::subtle_fill(theme::current(ctx).0, 1),
+                            );
+                            if let Some(t) = preview {
+                                let s = t.size_vec2();
+                                let fit = (box_size.x / s.x).min(box_size.y / s.y).min(1.0);
+                                let img = egui::Rect::from_center_size(r.center(), s * fit);
+                                let tint = if v.enabled {
+                                    Color32::WHITE
+                                } else {
+                                    Color32::from_white_alpha(110)
+                                };
+                                ui.painter().image(
+                                    t.id(),
+                                    img,
+                                    egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                    tint,
+                                );
+                            }
+
+                            panels::caption(ui, tr!("overlay.beautify.background"), pal);
+                            ui.horizontal(|ui| {
+                                for (kind, label) in [
+                                    (BackgroundKind::Gradient, tr!("overlay.beautify.gradient")),
+                                    (BackgroundKind::Solid, tr!("overlay.beautify.solid")),
+                                    (BackgroundKind::Blurred, tr!("overlay.beautify.blurred")),
+                                ] {
+                                    if panels::chip(ui, label, v.background == kind).clicked() {
+                                        v.background = kind;
+                                    }
+                                }
+                            });
+                            match v.background {
+                                BackgroundKind::Gradient => {
+                                    ui.horizontal(|ui| {
+                                        for (a, bb) in beautify::GRADIENTS {
+                                            let sel = v.gradient_from.eq_ignore_ascii_case(a)
+                                                && v.gradient_to.eq_ignore_ascii_case(bb);
+                                            let tip = tr!(
+                                                "overlay.beautify.gradient_tip",
+                                                from = a,
+                                                to = bb
+                                            );
+                                            if swatch(ui, hex4(a), hex4(bb), sel, &tip) {
+                                                v.gradient_from = a.into();
+                                                v.gradient_to = bb.into();
+                                            }
+                                        }
+                                    });
+                                }
+                                BackgroundKind::Solid => {
+                                    ui.horizontal(|ui| {
+                                        for c in beautify::SOLIDS {
+                                            let sel = v.color.eq_ignore_ascii_case(c);
+                                            if swatch(ui, hex4(c), hex4(c), sel, c) {
+                                                v.color = c.into();
+                                            }
+                                        }
+                                    });
+                                }
+                                BackgroundKind::Blurred => {}
+                            }
+
+                            // A grid so both sliders and their value boxes line up whatever the
+                            // label widths (they differ by language).
+                            egui::Grid::new("beautify_sliders")
+                                .num_columns(2)
+                                .spacing(ui.spacing().item_spacing)
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(tr!("overlay.beautify.padding"))
+                                            .size(crate::theme::pt(ui.ctx(), 13.0))
+                                            .color(pal.text),
+                                    );
+                                    theme::widgets::slider(
+                                        ui,
+                                        &mut v.padding,
+                                        0..=256,
+                                        |s| s,
+                                        |b| b.suffix(tr!("overlay.px_suffix")),
+                                        tr!("overlay.beautify.padding"),
+                                        0.0,
+                                    );
+                                    ui.end_row();
+                                    ui.label(
+                                        RichText::new(tr!("overlay.beautify.corners"))
+                                            .size(crate::theme::pt(ui.ctx(), 13.0))
+                                            .color(pal.text),
+                                    );
+                                    theme::widgets::slider(
+                                        ui,
+                                        &mut v.corner_radius,
+                                        0.0..=48.0,
+                                        |s| s.step_by(1.0),
+                                        |b| b.fixed_decimals(0).suffix(tr!("overlay.px_suffix")),
+                                        tr!("overlay.beautify.corners"),
+                                        1.0,
+                                    );
+                                    ui.end_row();
+                                });
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(tr!("overlay.beautify.shadow"))
+                                        .size(crate::theme::pt(ui.ctx(), 13.0))
+                                        .color(pal.text),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        theme::widgets::toggle_named(
+                                            ui,
+                                            &mut v.shadow,
+                                            tr!("overlay.beautify.shadow"),
+                                        );
+                                    },
+                                );
+                            });
+                            panels::caption(ui, tr!("overlay.beautify.aspect"), pal);
+                            ui.horizontal(|ui| {
+                                for a in Aspect::ALL {
+                                    if panels::chip(ui, aspect_label(a), v.aspect == a).clicked() {
+                                        v.aspect = a;
+                                    }
+                                }
+                            });
+                            if let Some(n) = note {
+                                ui.label(
+                                    RichText::new(n)
+                                        .size(crate::theme::pt(ui.ctx(), 12.0))
+                                        .color(pal.text_secondary),
+                                );
                             }
                         }
                     });
-                    if let Some(n) = note {
-                        ui.label(
-                            RichText::new(n)
-                                .size(crate::theme::pt(ui.ctx(), 12.0))
-                                .color(pal.text_secondary),
-                        );
-                    }
-                }
             });
         });
     let v = auto_apply(b, v);
@@ -435,6 +477,44 @@ mod tests {
             ..off.clone()
         };
         assert!(!auto_apply(&on, off).enabled);
+    }
+
+    #[test]
+    fn the_panel_is_as_tall_as_its_controls_or_the_screen() {
+        let ctx = Context::default();
+        crate::theme::install(
+            &ctx,
+            &stinkshot_core::fonts::Fonts::load_system().unwrap(),
+            true,
+            Color32::GREEN,
+        );
+        let height = |screen_h: f32, background: BackgroundKind| {
+            let b = Beautify {
+                background,
+                ..Default::default()
+            };
+            let screen = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, screen_h));
+            for _ in 0..4 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let mut frame = ctx.run_ui(raw, |ui| {
+                    let (at, pal) = (Pos2::new(16.0, 16.0), theme::palette(true));
+                    let out = &mut Vec::new();
+                    let top = Align2::LEFT_TOP;
+                    panel(ui.ctx(), screen, at, top, &b, None, None, pal, out);
+                });
+                frame.textures_delta.clear();
+            }
+            panel_height(&ctx)
+        };
+        // Without a row of swatches first: the area must grow again for one.
+        let short = height(1000.0, BackgroundKind::Blurred);
+        let full = height(1000.0, BackgroundKind::Gradient);
+        assert!(short > 450.0 && full > short + 20.0, "{short} {full}");
+        assert!(height(360.0, BackgroundKind::Gradient) <= 360.0);
+        assert_eq!(height(1000.0, BackgroundKind::Gradient), full);
     }
 
     #[test]

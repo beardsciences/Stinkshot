@@ -2,12 +2,13 @@
 //! `stinkshot_core::annotate`, and tiled GPU textures so that images wider than the GPU's
 //! maximum texture size (multi-monitor desktops) still draw 1:1.
 //!
-//! The worker keeps the base with the destructive shapes (blur, pixelate) baked in and the
-//! last full result. While only vector shapes change (the usual edit: draw, move, recolor,
+//! The worker keeps the ground (`annotate::render_ground`: the base with the destructive
+//! shapes, and pasted pictures under a magnifier or spotlight, drawn in) and the last full
+//! result. While only vector shapes change (the usual edit: draw, move, recolor,
 //! type), it re-renders just the rectangle the edit touched (`annotate::render_region`) and
 //! sends that patch, already converted to texture pixels, so the UI thread only uploads the
-//! changed texels with `TextureHandle::set_partial`. A new base, a changed blur, pixelate or
-//! redact box, a spotlight change or a large edit falls back to a full render.
+//! changed texels with `TextureHandle::set_partial`. A new base, a changed ground, a
+//! spotlight change or a large edit falls back to a full render.
 
 use std::panic::AssertUnwindSafe;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -59,25 +60,12 @@ pub struct Renderer {
 
 struct WorkerState {
     base: Option<Arc<Rgba>>,
-    /// Destructive shapes `work` was baked with, in z-order.
-    destructive: Vec<Shape>,
-    work: Option<Rgba>,
+    /// The shapes drawn into `ground`, in z-order.
+    in_ground: Vec<Shape>,
+    /// `annotate::render_ground` of `base` with them.
+    ground: Option<Rgba>,
     /// Doc of the image in `latest`.
     doc: Option<Doc>,
-}
-
-fn destructive_of(doc: &Doc) -> Vec<Shape> {
-    doc.shapes
-        .iter()
-        // Redact boxes too: magnifiers sample `work`, and must never show what a box hides.
-        .filter(|s| {
-            matches!(
-                s.kind,
-                ShapeKind::Blur { .. } | ShapeKind::Pixelate { .. } | ShapeKind::Redact { .. }
-            )
-        })
-        .cloned()
-        .collect()
 }
 
 impl Renderer {
@@ -92,8 +80,8 @@ impl Renderer {
             .spawn(move || {
                 let mut st = WorkerState {
                     base: None,
-                    destructive: Vec::new(),
-                    work: None,
+                    in_ground: Vec::new(),
+                    ground: None,
                     doc: None,
                 };
                 while let Ok(mut job) = job_rx.recv() {
@@ -169,19 +157,15 @@ impl Renderer {
 impl WorkerState {
     fn run(&mut self, job: &RenderJob, latest: &Latest) -> Option<RenderOut> {
         let base = &job.base;
-        let destructive = destructive_of(&job.doc);
+        let in_ground = annotate::ground_shapes(&job.doc, &job.fonts);
         let same_base = self.base.as_ref().is_some_and(|b| Arc::ptr_eq(b, base));
-        if !same_base || self.work.is_none() || destructive != self.destructive {
-            let only: Doc = Doc {
-                shapes: destructive.clone(),
-                ..job.doc.clone()
-            };
-            self.work = Some(annotate::bake_destructive(base, &only));
-            self.destructive = destructive;
+        if !same_base || self.ground.is_none() || in_ground != self.in_ground {
+            self.ground = Some(annotate::render_ground(base, &job.doc, &job.fonts));
+            self.in_ground = in_ground;
             self.base = Some(base.clone());
             self.doc = None;
         }
-        let work = self.work.as_ref()?;
+        let ground = self.ground.as_ref()?;
         let full_rect = PxRect::new(0, 0, base.width as i32, base.height as i32);
         let dirty = match (&self.doc, job.need_full) {
             (Some(old), false) => dirty_rect(old, &job.doc, &job.fonts),
@@ -200,7 +184,7 @@ impl WorkerState {
                     }
                     return Some(RenderOut::Patch(Vec::new()));
                 }
-                let patch = annotate::render_region(work, &job.doc, &job.fonts, r);
+                let patch = annotate::render_region(ground, &job.doc, &job.fonts, r);
                 let mut g = latest.lock().ok()?;
                 let (d, img) = g.as_mut()?;
                 blit(img, &patch, r.x, r.y);
@@ -215,7 +199,7 @@ impl WorkerState {
                 )))
             }
             _ => {
-                let img = annotate::render_region(work, &job.doc, &job.fonts, full_rect);
+                let img = annotate::render_region(ground, &job.doc, &job.fonts, full_rect);
                 let tiles = tile_images(&img);
                 if let Ok(mut g) = latest.lock() {
                     *g = Some((job.doc.clone(), img));
@@ -249,17 +233,8 @@ fn grow_over_blurs(mut r: PxRect, doc: &Doc, fonts: &Fonts) -> PxRect {
     }
 }
 
-/// Room around a shape's bounds for its drop shadow, anti-aliasing and glyph overhang.
-fn margin(s: &Shape) -> f32 {
-    let size = match &s.kind {
-        ShapeKind::Text { size, .. } | ShapeKind::Callout { size, .. } => *size,
-        _ => 0.0,
-    };
-    8.0 + s.style.width + size * 0.3
-}
-
-/// The image area that differs between renders of `old` and `new` (destructive shapes are
-/// the same in both). None when the whole image must be redrawn (a spotlight changed: it
+/// The image area that differs between renders of `old` and `new` (the shapes in the ground
+/// are the same in both). None when the whole image must be redrawn (a spotlight changed: it
 /// dims everything). An empty rect means nothing visible changed.
 pub fn dirty_rect(old: &Doc, new: &Doc, fonts: &Fonts) -> Option<PxRect> {
     let spot = |d: &Doc| -> Vec<Shape> {
@@ -273,10 +248,7 @@ pub fn dirty_rect(old: &Doc, new: &Doc, fonts: &Fonts) -> Option<PxRect> {
         return None;
     }
     let mut r = PxRect::default();
-    let mut add = |s: &Shape| {
-        let b = annotate::shape_bounds(s, fonts).expand(margin(s)).to_px();
-        r = r.union(&b);
-    };
+    let mut add = |s: &Shape| r = r.union(&annotate::shape_reach(s, fonts));
     for s in &old.shapes {
         if new.get(s.id) != Some(s) {
             add(s);
@@ -801,7 +773,7 @@ mod tests {
         let mut moved = doc.clone();
         let id = moved.shapes[4].id;
         annotate::translate_shape(&mut moved.get_mut(id).unwrap().kind, 40.0, 25.0);
-        let work = annotate::bake_destructive(&base, &doc);
+        let work = annotate::render_ground(&base, &doc, &fonts);
         let r = dirty_rect(&st_doc, &moved, &fonts).unwrap();
         let patch_ms = time(&mut || {
             let p = annotate::render_region(&work, &moved, &fonts, r);

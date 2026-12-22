@@ -9,16 +9,16 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use stinkshot_platform::input::{InputEvent, InputHook, MouseButton, PasswordFocus};
-use tiny_skia::Pixmap;
 
 use crate::audio::{self, Source};
 use crate::capture::{Capturer, CursorDraw, CursorTracker, DisplayLost};
-use crate::convert::{bgra_to_nv12, bgra_to_nv12_rect};
+use crate::compose::{Area, Composer};
 use crate::dsp::{OUT_RATE, SourceQueue, mix, to_pcm16};
 use crate::encoder::{Encoder, VideoParams};
-use crate::mf::{MfGuard, MfSession, TimerResolution, sleep_until};
+use crate::mf::{AudioPriority, MfGuard, MfSession, TimerResolution, sleep_until};
 use crate::overlay::{
-    Button, OverlayFonts, OverlayState, WebcamFrame, draw_webcam_bubble, ui_scale, webcam_origin,
+    Button, OverlayFonts, OverlayState, WebcamFrame, draw_webcam_bubble, ui_scale, webcam_area,
+    webcam_origin,
 };
 use crate::portable::recorder::{bubble_diameter, panic_text};
 use crate::timeline::{FrameScheduler, Timeline, pts_hns};
@@ -57,7 +57,12 @@ struct Shared {
     stop: AtomicBool,
     /// `Recorder::begin` was called: the recording clock runs.
     begun: AtomicBool,
-    audio_stop: AtomicBool,
+    /// Ends the audio capture threads, after the mixer has taken their last sound.
+    audio_stop: Arc<AtomicBool>,
+    /// The microphone, or the device that system audio plays on, is gone: silence is
+    /// recorded for it until it is back.
+    mic_lost: Arc<AtomicBool>,
+    sys_lost: Arc<AtomicBool>,
     paused: AtomicBool,
     mic_muted: AtomicBool,
     sys_muted: AtomicBool,
@@ -75,6 +80,16 @@ struct Shared {
 }
 
 impl Shared {
+    /// Start capturing `source` into a queue of its own.
+    fn open_audio(&self, source: Source) -> Result<(JoinHandle<()>, Arc<Mutex<SourceQueue>>)> {
+        let lost = match source {
+            Source::Loopback => &self.sys_lost,
+            Source::Microphone(_) => &self.mic_lost,
+        };
+        let q = Arc::new(Mutex::new(SourceQueue::default()));
+        audio::spawn(source, q.clone(), self.audio_stop.clone(), lost.clone()).map(|h| (h, q))
+    }
+
     fn set_error(&self, msg: String) {
         log::error!("recording error: {msg}");
         // A panicking worker may have poisoned the lock; the message still has to land.
@@ -184,7 +199,9 @@ impl Recorder {
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             begun: AtomicBool::new(false),
-            audio_stop: AtomicBool::new(false),
+            audio_stop: Arc::default(),
+            mic_lost: Arc::default(),
+            sys_lost: Arc::default(),
             paused: AtomicBool::new(false),
             mic_muted: AtomicBool::new(false),
             sys_muted: AtomicBool::new(false),
@@ -244,18 +261,14 @@ impl Recorder {
 
         // Audio sources and the webcam, each on its own thread (each waits for its device
         // to open). A requested device that cannot be opened fails the recording.
-        let open_audio = |source: Source| -> Result<(JoinHandle<()>, Arc<Mutex<SourceQueue>>)> {
-            let q = Arc::new(Mutex::new(SourceQueue::default()));
-            spawn_audio(source, &q, &shared).map(|h| (h, q))
-        };
-        let open_audio = &open_audio;
+        let audio = &shared;
         let (sys, mic, cam) = std::thread::scope(|s| {
             let sys = opts
                 .system_audio
-                .then(|| s.spawn(move || open_audio(Source::Loopback)));
+                .then(|| s.spawn(move || audio.open_audio(Source::Loopback)));
             let mic = opts.microphone.then(|| {
                 let device = opts.mic_device.clone();
-                s.spawn(move || open_audio(Source::Microphone(device)))
+                s.spawn(move || audio.open_audio(Source::Microphone(device)))
             });
             let cam = opts.webcam.as_ref().map(|w| {
                 let latest = webcam_latest.clone();
@@ -405,6 +418,8 @@ impl Recorder {
             paused: self.shared.paused.load(Ordering::Relaxed),
             frames: self.shared.frames.load(Ordering::Relaxed),
             dropped: self.shared.dropped.load(Ordering::Relaxed),
+            mic_lost: self.shared.mic_lost.load(Ordering::Relaxed),
+            system_audio_lost: self.shared.sys_lost.load(Ordering::Relaxed),
             error: self.shared.error.lock().ok().and_then(|e| e.clone()),
         }
     }
@@ -429,8 +444,9 @@ impl Recorder {
         if self.mixer.is_none() || self.finished {
             bail!("this recording has no audio track");
         }
-        let q = Arc::new(Mutex::new(SourceQueue::default()));
-        let h = spawn_audio(Source::Microphone(device), &q, &self.shared)
+        let (h, q) = self
+            .shared
+            .open_audio(Source::Microphone(device))
             .context("microphone capture")?;
         self.captures.push(h);
         if let Ok(mut slot) = self.shared.late_mic.lock() {
@@ -573,42 +589,6 @@ impl Drop for Recorder {
             self.abort();
         }
     }
-}
-
-fn spawn_audio(
-    source: Source,
-    queue: &Arc<Mutex<SourceQueue>>,
-    shared: &Arc<Shared>,
-) -> Result<JoinHandle<()>> {
-    // `audio::spawn` takes an Arc<AtomicBool>; bridge from Shared's flag with a tiny watcher.
-    let stop = Arc::new(AtomicBool::new(false));
-    let fatal = Arc::new(Mutex::new(None::<String>));
-    let handle = audio::spawn(source, queue.clone(), stop.clone(), fatal.clone())?;
-    let shared = shared.clone();
-    let stop_on_failure = stop.clone();
-    // Watcher thread: forwards the shared stop flag and surfaces runtime errors. It is the
-    // handle the recorder joins, and it joins the capture thread itself.
-    std::thread::Builder::new()
-        .name("record-audio-watch".into())
-        .spawn(move || {
-            while !shared.audio_stop.load(Ordering::Relaxed) {
-                if let Ok(f) = fatal.lock()
-                    && let Some(msg) = f.clone()
-                {
-                    shared.set_error(msg);
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            stop.store(true, Ordering::Relaxed);
-            let _ = handle.join();
-        })
-        .map_err(|e| {
-            // The capture thread is already running; with no watcher to forward the stop
-            // flag it would run until the process exits.
-            stop_on_failure.store(true, Ordering::Relaxed);
-            anyhow::Error::from(e).context("spawn audio watcher")
-        })
 }
 
 /// Joins a thread that may be stuck in an OS call; false when it did not finish in time.
@@ -822,7 +802,8 @@ fn video_loop(
     if fonts.is_none() {
         log::warn!("no UI font found; key chips will not be drawn");
     }
-    let mut pixmap = Pixmap::new(w as u32, h as u32).context("overlay pixmap")?;
+    let mut composer = Composer::new(w, h)?;
+    let mut areas: Vec<Area> = Vec::new();
     // A frame was written (so `repeat_video` has something to repeat).
     let mut have_picture = false;
     // What the last written frame shows: the canvas generation it was converted from (None:
@@ -833,10 +814,11 @@ fn video_loop(
     // deadline, so a single screen update (one typed character) is never lost and a resume
     // never shows the picture from before the pause.
     let mut shown_gen: Option<u64> = None;
-    let mut shown_overlay = false;
+    let mut shown_live = false;
     let mut shown_cursor: Option<CursorDraw> = None;
     let mut cursor = CursorTracker::new();
-    let mut cursor_pixels: Vec<u8> = Vec::new();
+    // The frame deadline that HDR pictures were last converted for.
+    let mut converted_for: Option<Duration> = None;
     let (ev_tx, ev_rx) = mpsc::channel();
     let mut hook: Option<InputHook> = None;
     let mut hook_failed = false;
@@ -954,7 +936,11 @@ fn video_loop(
         }
         overlay.prune(elapsed);
 
-        let stats = match cap.poll() {
+        let next = sched.next_deadline();
+        let convert = !paused
+            && next.saturating_sub(elapsed) <= PRECOPY_LEAD
+            && converted_for.replace(next) != Some(next);
+        let stats = match cap.poll(convert) {
             Ok(s) => s,
             // The display changed under the capture (resolution, arrangement, a monitor
             // going to sleep). Hold the last picture and capture the same region again.
@@ -997,140 +983,66 @@ fn video_loop(
         if ready && !paused {
             let due = sched.due(elapsed);
             if !due.is_empty() {
-                let overlay_live = overlay.is_active(elapsed, clicks, keys);
-                let webcam_live =
-                    show_webcam && webcam_latest.lock().map(|g| g.is_some()).unwrap_or(false);
                 let pointer = if cap.needs_cursor_overlay() {
                     cursor.current(cap.region(), w, h)
                 } else {
                     None
                 };
+                let bubble = match (&webcam_enabled, webcam_latest.lock()) {
+                    (Some(wc), Ok(cam)) if show_webcam && cam.is_some() => {
+                        let d = bubble_diameter(wc.diameter, w, h);
+                        let margin = (24.0 * ui_scale(h as u32)) as i32;
+                        let (x, y) = webcam_origin(wc.corner, d as i32, w as i32, h as i32, margin);
+                        Some((cam, x, y, d))
+                    }
+                    _ => None,
+                };
+                let live = bubble.is_some() || overlay.is_active(elapsed, clicks, keys);
                 let fresh = shown_gen != Some(cap.latest_gen());
                 let pts = pts_hns(due.start, fps);
                 let dur = pts_hns(due.start + 1, fps) - pts;
                 let mut wrote = false;
-                if overlay_live || webcam_live {
-                    // Click/key overlays and the webcam are drawn on a full copy of the frame.
-                    let mapped = match cap.read(PRECOPY_MAX_AGE) {
+                if fresh || live || shown_live || pointer != shown_cursor {
+                    // The picture on the screen, or the last one again with new drawings.
+                    let picture = if fresh {
+                        cap.read(PRECOPY_MAX_AGE)
+                    } else {
+                        cap.read_shown()
+                    };
+                    let mapped = match picture {
                         Ok(m) => m,
                         // The capture device is gone: the next poll reports it too and
                         // takes the restart path above. These frames are skipped.
                         Err(e) if e.is::<DisplayLost>() => continue,
                         Err(e) => return Err(e),
                     };
-                    let dst = pixmap.data_mut();
-                    let src = mapped.bytes(h);
-                    for y in 0..h {
-                        dst[y * w * 4..(y + 1) * w * 4]
-                            .copy_from_slice(&src[y * mapped.stride..y * mapped.stride + w * 4]);
-                    }
-                    shown_gen = Some(mapped.generation);
-                    drop(mapped);
-                    if let Some(p) = &pointer {
-                        cursor.blend_full(p, pixmap.data_mut(), w);
-                    }
-                    overlay.render(&mut pixmap, elapsed, accent, clicks, keys, fonts.as_ref());
-                    if webcam_live
-                        && let Some(wc) = &webcam_enabled
-                        && let Ok(g) = webcam_latest.lock()
-                        && let Some(frame) = g.as_ref()
-                    {
-                        let s = ui_scale(h as u32);
-                        let d = bubble_diameter(wc.diameter, w, h);
-                        let (x, y) = webcam_origin(
-                            wc.corner,
-                            d as i32,
-                            w as i32,
-                            h as i32,
-                            (24.0 * s) as i32,
-                        );
-                        draw_webcam_bubble(&mut pixmap, frame, x, y, d, s);
-                    }
-                    let picture = pixmap.data();
-                    enc.lock()
-                        .map_err(|_| anyhow!("encoder lock poisoned"))?
-                        .write_video_with(pts, dur, |dst, _| {
-                            bgra_to_nv12(picture, w * 4, w, h, dst);
-                            Ok(())
-                        })?;
-                    shown_overlay = true;
-                    shown_cursor = None;
-                    wrote = true;
-                } else if fresh || shown_overlay || !have_picture {
-                    // A new picture: convert it straight into the encoder's buffer and draw
-                    // the pointer over its own small area.
-                    let mapped = match cap.read(PRECOPY_MAX_AGE) {
-                        Ok(m) => m,
-                        Err(e) if e.is::<DisplayLost>() => continue,
-                        Err(e) => return Err(e),
-                    };
                     let (src, stride) = (mapped.bytes(h), mapped.stride);
-                    enc.lock()
-                        .map_err(|_| anyhow!("encoder lock poisoned"))?
-                        .write_video_with(pts, dur, |dst, _| {
-                            bgra_to_nv12(src, stride, w, h, dst);
-                            if let Some(p) = &pointer {
-                                draw_pointer(
-                                    &cursor,
-                                    p,
-                                    src,
-                                    stride,
-                                    &mut cursor_pixels,
-                                    dst,
-                                    w,
-                                    h,
-                                );
-                            }
-                            Ok(())
-                        })?;
-                    shown_gen = Some(mapped.generation);
-                    shown_overlay = false;
-                    shown_cursor = pointer;
-                    wrote = true;
-                } else if pointer != shown_cursor {
-                    // Only the pointer moved or changed: the last frame with the pointer's
-                    // old and new areas redrawn from the same picture.
-                    let mapped = match cap.read_shown() {
-                        Ok(m) => m,
-                        Err(e) if e.is::<DisplayLost>() => continue,
-                        Err(e) => return Err(e),
-                    };
-                    let (src, stride) = (mapped.bytes(h), mapped.stride);
-                    let old = shown_cursor;
+                    areas.clear();
+                    areas.extend(pointer.map(|p| p.rect).filter(|r| r.2 > 0 && r.3 > 0));
+                    overlay.areas(&mut areas, elapsed, clicks, keys, fonts.as_ref(), w, h);
+                    if let Some((_, x, y, d)) = &bubble {
+                        areas.extend(webcam_area(*x, *y, *d, w, h));
+                    }
+                    composer.draw(src, stride, &areas, |canvas| {
+                        if let Some(p) = &pointer {
+                            cursor.draw(p, canvas.data_mut(), w);
+                        }
+                        overlay.render(canvas, elapsed, accent, clicks, keys, fonts.as_ref());
+                        if let Some((cam, x, y, d)) = &bubble
+                            && let Some(cam) = cam.as_ref()
+                        {
+                            draw_webcam_bubble(canvas, cam, *x, *y, *d, ui_scale(h as u32));
+                        }
+                    });
+                    drop(bubble);
                     enc.lock()
                         .map_err(|_| anyhow!("encoder lock poisoned"))?
                         .write_video_with(pts, dur, |dst, prev| {
-                            match prev {
-                                Some(p) => dst.copy_from_slice(p),
-                                None => bgra_to_nv12(src, stride, w, h, dst),
-                            }
-                            if let Some(o) = &old {
-                                let (x, y, rw, rh) = o.rect;
-                                if rw > 0 && rh > 0 {
-                                    bgra_to_nv12_rect(
-                                        &src[y * stride + x * 4..],
-                                        stride,
-                                        o.rect,
-                                        dst,
-                                        w,
-                                        h,
-                                    );
-                                }
-                            }
-                            if let Some(p) = &pointer {
-                                draw_pointer(
-                                    &cursor,
-                                    p,
-                                    src,
-                                    stride,
-                                    &mut cursor_pixels,
-                                    dst,
-                                    w,
-                                    h,
-                                );
-                            }
+                            composer.write(src, stride, prev.filter(|_| !fresh), dst);
                             Ok(())
                         })?;
+                    shown_gen = Some(mapped.generation);
+                    shown_live = live;
                     shown_cursor = pointer;
                     wrote = true;
                 }
@@ -1181,26 +1093,6 @@ fn video_loop(
     Ok(())
 }
 
-/// Draw the pointer `p` over the clean picture `src` into its area of the NV12 frame `dst`.
-#[allow(clippy::too_many_arguments)]
-fn draw_pointer(
-    cursor: &CursorTracker,
-    p: &CursorDraw,
-    src: &[u8],
-    stride: usize,
-    scratch: &mut Vec<u8>,
-    dst: &mut [u8],
-    w: usize,
-    h: usize,
-) {
-    let (_, _, rw, rh) = p.rect;
-    if rw == 0 || rh == 0 {
-        return;
-    }
-    cursor.render_rect(p, src, stride, scratch);
-    bgra_to_nv12_rect(scratch, rw * 4, p.rect, dst, w, h);
-}
-
 /// Build a new capturer for `region` after the display changed, trying for a short while:
 /// right after a mode change the outputs are often not ready yet.
 fn reopen_capturer(
@@ -1239,6 +1131,7 @@ fn mixer_thread(
     mic_q: Option<Arc<Mutex<SourceQueue>>>,
 ) {
     let _timer = TimerResolution::new();
+    let _priority = AudioPriority::new();
     for q in [&sys_q, &mic_q].into_iter().flatten() {
         if let Ok(mut q) = q.lock() {
             q.clear();

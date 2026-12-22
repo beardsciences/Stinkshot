@@ -108,18 +108,13 @@ mod example {
     fn read_beeps(path: &Path) -> anyhow::Result<(Vec<i64>, usize)> {
         let mut mono: Vec<f32> = Vec::new();
         let mut first: Option<i64> = None;
-        let mut expect: i64 = 0;
         let mut gaps = 0;
         let mut on_audio = |pts: i64, pcm: &[i16]| {
             let start = *first.get_or_insert(pts);
             let at = start + mono.len() as i64 * 10_000_000 / 48_000;
-            if mono.is_empty() {
-                expect = at;
-            }
             if (pts - at).abs() > 10_000 {
                 gaps += 1;
             }
-            let _ = expect;
             mono.extend(pcm.as_chunks::<2>().0.iter().map(|s| s[0] as f32 / 32768.0));
         };
         decode_all(path, None, Some(&mut on_audio))?;
