@@ -463,9 +463,12 @@ Additive: new public module only. Core gained `Hotkeys::selected_text` and
   `OleInitialize` for its drop targets); the drag adds and removes its own reference, so it
   does not depend on that. `keep_mta_alive` holds a process-wide MTA reference and does
   not change the UI thread's apartment.
-- OLE takes the mouse capture, so the window never gets the button release. The drag
-  posts `WM_LBUTTONUP` to `hwnd` afterwards, and `WM_MOUSELEAVE` when the pointer ended up
-  outside it; without that egui believes the button is still down and loses the next click.
+- OLE takes the mouse capture, so the window hears the pointer leave and never gets the
+  button release. The drag posts it to `hwnd` afterwards: two `WM_MOUSEMOVE` (winit drops one
+  that goes nowhere), `WM_LBUTTONUP`, and `WM_MOUSELEAVE` when the pointer ended up outside.
+  The moves matter: egui-winit ignores a button event while the pointer is away, and egui
+  would go on believing that the button is down, so nothing reacts to hovering until the next
+  click.
 - `DoDragDrop` runs its own message loop until the button goes up, and it must not start
   inside winit's event handler (a frame). winit cannot re-enter its handler: it buffers
   other events, and for WM_PAINT it re-requests the paint it could not deliver
@@ -477,8 +480,11 @@ Additive: new public module only. Core gained `Hotkeys::selected_text` and
   card) are scheduled by winit's outer loop, so they may pause until the drop; not yet seen.
 - If no mouse button is physically down when the drag is about to start (a flick), it is
   dropped: `DoDragDrop` would otherwise end at once and drop on whatever is under the
-  pointer. Tests must never run a real `DoDragDrop` for the same reason.
-- Not verified on a real desktop by any test: the drag needs a real pointer. To check by
-  hand: drag a card onto the desktop (a copy appears), into a chat, press Esc mid-drag,
-  then click a card once (it must select on the first click). Drag a playing card and see
-  whether it keeps playing.
+  pointer. For the same reason a test may run a real `DoDragDrop` only on a Windows desktop
+  of its own. `a_real_drop` (ignored) checks that and drops two files on a window of another
+  process, which gets both and is offered a copy only (passed Dec 21 2026). Run it with
+  stinkshot-bench `events\hidden.ps1 events\drop.ps1 -Secs 60 TEST_EXE`: `hidden.ps1` runs any
+  script on a desktop nobody sees, the app included (clicks can be posted and UI Automation
+  works, but every posted move is followed by a `WM_MOUSELEAVE`, so egui starts no drag).
+- Still to be tried with a real mouse: a card onto the desktop and into a chat, Esc mid-drag,
+  and whether a playing card keeps playing.

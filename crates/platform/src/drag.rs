@@ -8,8 +8,8 @@
 //! `DoDragDrop` runs its own message loop until the button goes up. [`start_drag`] queues
 //! the drag so that loop starts between window messages, not inside a frame, and the app's
 //! windows keep drawing during the drag. OLE takes the mouse capture and the button release
-//! with it, so the window never hears that the button went up: the release is posted to it
-//! afterwards.
+//! with it, so the window never hears that the button went up: it is told afterwards
+//! ([`release_button`]).
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -40,7 +40,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, GetCursorPos, HWND_MESSAGE, PostMessageW,
-    RegisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_LBUTTONUP, WNDCLASSW,
+    RegisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_LBUTTONUP, WM_MOUSEMOVE, WNDCLASSW,
 };
 use windows::core::{BOOL, HRESULT, PCWSTR};
 
@@ -210,8 +210,10 @@ fn set_drag_image(data: &IDataObject, img: &Rgba) {
     }
 }
 
-/// OLE swallowed the button release: tell the window, or it believes the drag is still on
-/// and the next click is lost. If the pointer ended up outside the window it also left.
+/// OLE swallowed the button release: tell the window, or it believes the button is still down
+/// and nothing in it reacts to the pointer until the next click. The window heard the pointer
+/// leave when OLE took the mouse, and egui ignores a release while the pointer is away, so the
+/// pointer comes back first. If it ended up outside the window it leaves again.
 fn release_button(hwnd: Hwnd) {
     if hwnd == 0 {
         return;
@@ -227,8 +229,14 @@ fn release_button(hwnd: Hwnd) {
         {
             pt = POINT { x: -1, y: -1 };
         }
-        let lparam = ((pt.y as u16 as u32) << 16) | (pt.x as u16 as u32);
-        let _ = PostMessageW(Some(h), WM_LBUTTONUP, WPARAM(0), LPARAM(lparam as isize));
+        let post = |msg: u32, x: i32| {
+            let at = ((pt.y as u16 as u32) << 16) | (x as u16 as u32);
+            let _ = PostMessageW(Some(h), msg, WPARAM(0), LPARAM(at as isize));
+        };
+        // Two moves: winit passes one on only when the position changed.
+        post(WM_MOUSEMOVE, pt.x - 1);
+        post(WM_MOUSEMOVE, pt.x);
+        post(WM_LBUTTONUP, pt.x);
         let inside = pt.x >= client.left
             && pt.x < client.right
             && pt.y >= client.top
@@ -242,6 +250,10 @@ fn release_button(hwnd: Hwnd) {
 /// Whether a mouse button is physically down. Both are checked, so swapped buttons need no
 /// special case.
 fn button_down() -> bool {
+    #[cfg(test)]
+    if tests::PRETEND_BUTTON.get() {
+        return true;
+    }
     // SAFETY: plain key-state reads.
     unsafe {
         GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0
@@ -427,6 +439,11 @@ pub fn dragged_paths_for_test(paths: &[PathBuf]) -> anyhow::Result<Vec<PathBuf>>
 mod tests {
     use super::*;
 
+    thread_local! {
+        /// The button counts as held when a drag is about to start on this thread.
+        pub(super) static PRETEND_BUTTON: Cell<bool> = const { Cell::new(false) };
+    }
+
     #[test]
     fn premultiplies_and_swaps_channels() {
         let img = Rgba {
@@ -525,6 +542,156 @@ mod tests {
     fn nothing_to_drag_is_an_error() {
         assert!(drag_files(0, &[], None).is_err());
         assert!(start_drag(0, Vec::new(), None).is_err());
+    }
+
+    /// A window out of the pointer's reach hears: here is the pointer, the button went up, the
+    /// pointer left. A release alone is ignored while the pointer is away.
+    #[test]
+    fn the_release_comes_with_the_pointer() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DestroyWindow, MSG, PM_REMOVE, PeekMessageW, WS_POPUP,
+        };
+        let heard = std::thread::spawn(|| {
+            // SAFETY: a hidden, empty window of this thread, gone at the end; the messages read
+            // from its queue are not dispatched.
+            unsafe {
+                let hwnd = CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    windows::core::w!("STATIC"),
+                    PCWSTR::null(),
+                    WS_POPUP,
+                    -32000,
+                    -32000,
+                    10,
+                    10,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+                release_button(hwnd.0 as isize);
+                let mut heard = Vec::new();
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_REMOVE).as_bool() {
+                    if [WM_MOUSEMOVE, WM_LBUTTONUP, WM_MOUSELEAVE].contains(&msg.message) {
+                        heard.push((msg.message, msg.lParam.0));
+                    }
+                }
+                let _ = DestroyWindow(hwnd);
+                heard
+            }
+        })
+        .join()
+        .unwrap();
+        let kinds: Vec<u32> = heard.iter().map(|(m, _)| *m).collect();
+        assert_eq!(
+            kinds,
+            [WM_MOUSEMOVE, WM_MOUSEMOVE, WM_LBUTTONUP, WM_MOUSELEAVE]
+        );
+        assert_ne!(heard[0].1, heard[1].1, "the second move goes nowhere");
+        assert_eq!(heard[1].1, heard[2].1, "released where the pointer is");
+    }
+
+    /// The real thing: Windows' own drag, let go at once. It drops on whatever is under the
+    /// pointer, so it runs only on a desktop that holds nothing but a test window waiting for
+    /// the files (stinkshot-bench `events/drop.ps1`), and refuses the one people use.
+    #[test]
+    #[ignore = "drops two files: needs a desktop of its own"]
+    fn a_real_drop() {
+        use windows::Win32::System::StationsAndDesktops::{
+            GetThreadDesktop, GetUserObjectInformationW, UOI_NAME,
+        };
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, GUITHREADINFO, GetGUIThreadInfo, MSG, PM_REMOVE, PeekMessageW,
+            WS_POPUP,
+        };
+
+        let dir = std::env::temp_dir().join(format!("stinkshot-drop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files = [dir.join("one.png"), dir.join("two words.gif")];
+        for f in &files {
+            std::fs::write(f, b"x").unwrap();
+        }
+        let sent = files.to_vec();
+        let (outcome, heard) = std::thread::spawn(move || {
+            // SAFETY: names this thread's desktop, then runs a drag and a message loop for a
+            // window made here.
+            unsafe {
+                let mut name = [0u16; 64];
+                let desk = GetThreadDesktop(GetCurrentThreadId()).unwrap();
+                GetUserObjectInformationW(
+                    windows::Win32::Foundation::HANDLE(desk.0),
+                    UOI_NAME,
+                    Some(name.as_mut_ptr().cast()),
+                    std::mem::size_of_val(&name) as u32,
+                    None,
+                )
+                .unwrap();
+                let end = name.iter().position(|c| *c == 0).unwrap();
+                let name = String::from_utf16_lossy(&name[..end]);
+                assert_eq!(name, "stinkshot-test", "not on the desktop people use");
+
+                let hwnd = CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    windows::core::w!("STATIC"),
+                    PCWSTR::null(),
+                    WS_POPUP,
+                    0,
+                    0,
+                    10,
+                    10,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+                PRETEND_BUTTON.set(true);
+                // No mouse here: what it would say goes to the window OLE takes it with.
+                let me = GetCurrentThreadId();
+                std::thread::spawn(move || {
+                    let mut gui = GUITHREADINFO {
+                        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                        ..Default::default()
+                    };
+                    for step in 0..100 {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        if GetGUIThreadInfo(me, &mut gui).is_err() || gui.hwndCapture.0.is_null() {
+                            continue;
+                        }
+                        let at = LPARAM(((60 + step) << 16) | (60 + step));
+                        let msg = if step < 5 { WM_MOUSEMOVE } else { WM_LBUTTONUP };
+                        println!("mouse: {msg:#x} to {:?}", gui.hwndCapture);
+                        let _ = PostMessageW(Some(gui.hwndCapture), msg, WPARAM(0), at);
+                    }
+                });
+                let image = Rgba {
+                    width: 64,
+                    height: 40,
+                    data: vec![180; 64 * 40 * 4],
+                };
+                let outcome = drag_files(hwnd.0 as isize, &sent, Some(&image)).unwrap();
+                let mut heard = Vec::new();
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    if [WM_MOUSEMOVE, WM_LBUTTONUP].contains(&msg.message) && msg.hwnd == hwnd {
+                        heard.push(msg.message);
+                    }
+                    DispatchMessageW(&msg);
+                }
+                (outcome, heard)
+            }
+        })
+        .join()
+        .unwrap();
+        println!("sent {files:?}: {outcome:?}");
+        assert_eq!(outcome, DragOutcome::Dropped);
+        assert_eq!(heard, [WM_MOUSEMOVE, WM_MOUSEMOVE, WM_LBUTTONUP]);
+        // The receiver is given time to look at the files.
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

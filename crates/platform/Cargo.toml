@@ -67,3 +67,7 @@ windows = { workspace = true, features = [
     "ApplicationModel",
     "ApplicationModel_Activation",
 ] }
+
+# The real-drag test checks that it runs on a desktop of its own.
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = ["Win32_System_StationsAndDesktops"] }
