@@ -2735,7 +2735,7 @@ impl SettingsWindow {
             shared.outbox.push(Command::InstallUpdate);
         }
         if whats_new {
-            shared.outbox.push(Command::OpenReleasePage);
+            shared.outbox.push(Command::OpenReleaseNotes);
         }
     }
 

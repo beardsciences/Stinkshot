@@ -35,6 +35,8 @@ pub const RELEASE_BASE: &str = "https://stinkshot.com/release";
 /// A manifest's `page` must start with this, or `DEFAULT_PAGE` is used instead.
 pub const PROJECT_URL: &str = "https://stinkshot.com/";
 pub const DEFAULT_PAGE: &str = "https://stinkshot.com/download";
+/// Every version's release notes; `notes_url` adds the version.
+const NOTES_PAGE: &str = "https://stinkshot.com/releases/";
 /// `<base>/<setup file name>` is where the installer the manifest lists is downloaded from.
 pub const DOWNLOAD_BASE: &str = "https://stinkshot.com/download";
 pub const MANIFEST_NAME: &str = "stinkshot-release.json";
@@ -496,6 +498,19 @@ pub fn release_if_newer(m: &Manifest, current: &str) -> Option<Release> {
     })
 }
 
+/// Where What's New goes: the release notes of `version` ("v0.2.0" or "0.2.0").
+pub fn notes_url(version: &str) -> String {
+    let v = version.trim_start_matches('v');
+    if v.is_empty()
+        || !v
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-".contains(c))
+    {
+        return NOTES_PAGE.to_string();
+    }
+    format!("{NOTES_PAGE}#v{v}")
+}
+
 /// Semver-ish compare of "v0.2.0" vs "0.1.3"; true if `remote` is newer.
 pub fn is_newer(remote: &str, current: &str) -> bool {
     let (r, r_pre) = parse_version(remote);
@@ -731,6 +746,15 @@ mod tests {
         m.expires = "next year".into();
         let e = check_fresh(&m, day("2026-11-26")).unwrap_err().to_string();
         assert!(e.starts_with(UNTRUSTED), "{e}");
+    }
+
+    #[test]
+    fn whats_new_opens_that_versions_notes() {
+        let page = "https://stinkshot.com/releases/";
+        assert_eq!(notes_url("v0.2.0"), format!("{page}#v0.2.0"));
+        assert_eq!(notes_url("0.2.0-rc.1"), format!("{page}#v0.2.0-rc.1"));
+        assert_eq!(notes_url(""), page);
+        assert_eq!(notes_url("v1 /../x"), page);
     }
 
     #[test]

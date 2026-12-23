@@ -162,7 +162,7 @@ impl ToastAction {
             ToastAction::Delete => Command::DeleteItems(vec![item?]),
             ToastAction::Play => Command::PlayItem(item?),
             ToastAction::UpdateNow | ToastAction::Download => Command::InstallUpdate,
-            ToastAction::WhatsNew => Command::OpenReleasePage,
+            ToastAction::WhatsNew => Command::OpenReleaseNotes,
         })
     }
 

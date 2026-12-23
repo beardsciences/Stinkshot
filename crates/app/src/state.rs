@@ -173,8 +173,8 @@ pub enum Command {
     InstallUpdate,
     /// `stinkshot update`: check now, then install a newer release if there is one.
     UpdateNow,
-    /// Open the newer release's page (What's New).
-    OpenReleasePage,
+    /// Open the release notes: the newer release's, else this version's (What's New).
+    OpenReleaseNotes,
     Quit,
     /// Open a web page (the update release page) in the default browser.
     OpenUrl(String),

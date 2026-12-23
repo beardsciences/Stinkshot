@@ -9,6 +9,10 @@ write entries for people who use Stinkshot, not for people who read the diff.
 
 ## [Unreleased]
 
+### Fixed
+
+- What's New opens the release notes of that version, not the download section.
+
 ## [0.2.0] - 2026-12-22
 
 ### Added

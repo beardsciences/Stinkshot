@@ -1787,12 +1787,10 @@ impl Shell {
                     self.maybe_check_updates(true);
                 }
             }
-            Command::OpenReleasePage => {
-                let url = self
-                    .update_release
-                    .as_ref()
-                    .map(|r| r.url.clone())
-                    .unwrap_or_else(|| crate::update::DEFAULT_PAGE.to_string());
+            Command::OpenReleaseNotes => {
+                // The version on offer, or this one (the notification after an update).
+                let tag = self.update_release.as_ref().map(|r| r.tag.as_str());
+                let url = crate::update::notes_url(tag.unwrap_or(env!("CARGO_PKG_VERSION")));
                 self.pending.push_back(Command::OpenUrl(url));
             }
             Command::TrayClick

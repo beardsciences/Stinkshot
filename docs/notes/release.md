@@ -107,8 +107,10 @@ Now (`update.rs`):
    minisign 0.10+ default) is accepted; legacy `Ed` is rejected. The trusted comment is covered
    by the global signature as minisign defines it.
 3. The verified manifest must have `schema` 1, `product` "stinkshot" and a version equal to its
-   tag. Its `page` is used for the tray link only if it starts with `https://stinkshot.com/`,
-   otherwise `https://stinkshot.com/download`.
+   tag. Its `page` is used for Download and the tray link only if it starts with
+   `https://stinkshot.com/`, otherwise `https://stinkshot.com/download`. What's New opens
+   `https://stinkshot.com/releases/#v<version>` (`notes_url`). Up to 0.2.0 it opened `page` too,
+   so the site sends `/download` to the releases page, newest version on top with open notes.
 4. If the manifest has `expires` (`yyyy-mm-dd`, written a year out by `release.ps1` from
    0.1.7 on), a date in the past is refused (`check_fresh`). Clients up to 0.1.6 ignore the
    field: `Manifest` has no `deny_unknown_fields`, so serde skips it.
