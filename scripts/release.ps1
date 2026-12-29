@@ -285,8 +285,10 @@ try {
     $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
     $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE '.rustup' }
     $remap = @("--remap-path-prefix=$cargoHome=cargo", "--remap-path-prefix=$rustupHome=rustup", "--remap-path-prefix=$Repo=stinkshot", "--remap-path-prefix=$TargetDir=target")
+    # This variable replaces the flags in .cargo\config.toml, so repeat the one from there.
+    $flags = @('-Ctarget-feature=+crt-static') + $remap
     $sep = [string][char]0x1f
-    $env:CARGO_ENCODED_RUSTFLAGS = (@(@($env:CARGO_ENCODED_RUSTFLAGS -split $sep | Where-Object { $_ }) + $remap) -join $sep)
+    $env:CARGO_ENCODED_RUSTFLAGS = (@(@($env:CARGO_ENCODED_RUSTFLAGS -split $sep | Where-Object { $_ }) + $flags) -join $sep)
 
     $artifacts = @()
     foreach ($a in $Arch) {
@@ -309,6 +311,8 @@ try {
         foreach ($leak in @($env:USERPROFILE, $env:USERPROFILE.Replace('\', '/'), $Repo, $TargetDir) | Select-Object -Unique) {
             if ($leak -and $exeText.IndexOf($leak, [StringComparison]::OrdinalIgnoreCase) -ge 0) { Fail "the exe contains the local path '$leak' (--remap-path-prefix did not apply)" }
         }
+        # A clean Windows has no Visual C++ runtime, so the exe must not import it.
+        if ($exeText -match '(?i)(vcruntime|msvcp)\d+\w*\.dll') { Fail "the exe needs $($Matches[0]), which a clean Windows does not have (crt-static did not apply)" }
         $exeText = $null
 
         $stage = Join-Path $OutDir "stage-$a"

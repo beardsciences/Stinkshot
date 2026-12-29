@@ -1,0 +1,6 @@
+# Link the Visual C++ runtime into the exe. Without this it needs VCRUNTIME140.dll, which a
+# clean Windows does not have. RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS replace these flags
+# instead of adding to them, so anything that sets one passes this flag too
+# (crates/app/build.rs checks).
+[target.'cfg(target_env = "msvc")']
+rustflags = ["-Ctarget-feature=+crt-static"]

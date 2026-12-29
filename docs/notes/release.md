@@ -162,6 +162,20 @@ VERSIONINFO now also has CompanyName "Stinkshot contributors", InternalName, Com
 URL), a full LegalCopyright, and VS_FF_PRERELEASE for versions with a `-` suffix. Checked on the
 built exe: ProductName Stinkshot, ProductVersion/FileVersion 0.1.0, IsPreRelease False.
 
+## Visual C++ runtime
+
+Up to 0.2.0 the exe imported `VCRUNTIME140.dll` (and the `api-ms-win-crt-*` set). Windows does
+not ship that DLL, other installers do, so a clean PC failed with 0xC0000135 before `main`. The
+winget validator reported it on the 0.2.0 pull request (microsoft/winget-pkgs 515400), where the
+manifest got a `Microsoft.VCRedist.2015+.x64` dependency because that installer was already out.
+
+Since then the runtime is linked in with `-Ctarget-feature=+crt-static`, so the winget template
+needs no dependency. The flag is in `.cargo/config.toml` and again in `release.ps1`,
+`store-package.ps1` and `release-build.yml`: they set `CARGO_ENCODED_RUSTFLAGS`, which replaces
+the config file's flags. `crates/app/build.rs` stops a release build without the flag, and
+`release.ps1` also fails if the exe still names a runtime DLL. To look by hand:
+`llvm-readobj --coff-imports stinkshot.exe`.
+
 ## ARM64
 
 Rust target `aarch64-pc-windows-msvc` installed (rustup, per user). The Build Tools here have

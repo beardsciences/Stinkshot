@@ -42,6 +42,16 @@ fn main() {
     // same for DLLs loaded at runtime.
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+
+        // The C runtime must be linked in: a clean Windows has no VCRUNTIME140.dll, and the
+        // exe would not start there. `.cargo/config.toml` asks for that, but a RUSTFLAGS
+        // variable replaces the flags in that file.
+        let features = std::env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default();
+        if std::env::var("PROFILE").as_deref() == Ok("release")
+            && !features.split(',').any(|f| f == "crt-static")
+        {
+            panic!("release builds need -Ctarget-feature=+crt-static in RUSTFLAGS");
+        }
     }
 
     let ico_path = out_dir.join("stinkshot.ico");

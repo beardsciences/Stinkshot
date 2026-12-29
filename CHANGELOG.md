@@ -11,6 +11,8 @@ write entries for people who use Stinkshot, not for people who read the diff.
 
 ### Fixed
 
+- Stinkshot starts on PCs without the Visual C++ Redistributable. Before, Windows said
+  VCRUNTIME140.dll was missing.
 - What's New opens the release notes of that version, not the download section.
 
 ## [0.2.0] - 2026-12-22

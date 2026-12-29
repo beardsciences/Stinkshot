@@ -66,7 +66,9 @@ try {
     # Keep this PC's paths out of the exe, as scripts\release.ps1 does.
     $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
     $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE '.rustup' }
+    # This variable replaces the flags in .cargo\config.toml, so repeat the one from there.
     $env:CARGO_ENCODED_RUSTFLAGS = @(
+        '-Ctarget-feature=+crt-static',
         "--remap-path-prefix=$cargoHome=cargo",
         "--remap-path-prefix=$rustupHome=rustup",
         "--remap-path-prefix=$repo=stinkshot",
