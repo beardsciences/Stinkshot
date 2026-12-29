@@ -9,6 +9,8 @@ write entries for people who use Stinkshot, not for people who read the diff.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-29
+
 ### Fixed
 
 - Stinkshot starts on PCs without the Visual C++ Redistributable. Before, Windows said
@@ -494,7 +496,8 @@ Tagged in the repository; no downloads were published.
 - No upload targets, accounts or telemetry. The update check is the only network request and
   is off by default.
 
-[Unreleased]: https://code.mccullough.dev/christian/stinkshot/compare/v0.2.0...main
+[Unreleased]: https://code.mccullough.dev/christian/stinkshot/compare/v0.2.1...main
+[0.2.1]: https://code.mccullough.dev/christian/stinkshot/compare/v0.2.0...v0.2.1
 [0.2.0]: https://code.mccullough.dev/christian/stinkshot/compare/v0.1.9...v0.2.0
 [0.1.9]: https://code.mccullough.dev/christian/stinkshot/compare/v0.1.8...v0.1.9
 [0.1.8]: https://code.mccullough.dev/christian/stinkshot/compare/v0.1.7...v0.1.8
