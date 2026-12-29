@@ -9,6 +9,11 @@ write entries for people who use Stinkshot, not for people who read the diff.
 
 ## [Unreleased]
 
+### Fixed
+
+- Replaying a recording or jumping back from near its end, in History and in the Trim window, no
+  longer freezes the player now and then.
+
 ## [0.2.1] - 2026-12-29
 
 ### Fixed

@@ -322,12 +322,36 @@ revisiting only if 4K at 120 FPS still drops frames.
   A seek past the last picture (sound can be longer) shows that picture. The decoder can
   answer before `seek` returns (a busy PC), so emptying the queue keeps frames of the new
   epoch; thrown away until Dec 21 2026, that showed the next frame or left the old one.
-- **A seek away from the end can hang Windows' reader** (measured Dec 21 2026): when
-  `SetCurrentPosition` overtakes the end of the stream, the next `ReadSample` never returns.
-  About 1 in 200 seeks from the last two frames, 1 in 12 from the last sound but one, on a busy
-  PC at normal priority; 0.1.9 has it. `Flush` first does not help. `Reader::seek` drains first
-  (`MF_SOURCE_READER_CONTROLF_DRAIN` until no sample comes): 0 in 8300 seeks, at no measurable
-  cost. Opening the file again also works and takes five times as long.
+- **A seek away from the end can hang Windows' reader** (measured Dec 21 to 29 2026): the source
+  tells the end of a stream on its own, a little after the last sample. When
+  `SetCurrentPosition` overtakes that, the next `ReadSample` never returns. 0.1.9 has it.
+  - Where it happens: the reader is ahead of what it gave by a packet or two of sound, and by 12
+    pictures with one processor, 15 with two, 18 with four, 30 with twelve (the same from 160x96
+    to 2560x1440). The bad places are the last sound but one (1 in 12 seeks on a busy PC) and
+    that many pictures before the last (1 in 20), not only the very end.
+  - Draining first (`MF_SOURCE_READER_CONTROLF_DRAIN` until no sample comes, 0.2.0) is not
+    enough. A drain does not wait, so it can come back empty with the end still on its way (2 to
+    9 % of the seeks from the last sound but one; the end came up to 80 ms later). All 13 hangs
+    that were traced came after such a drain, none in the 95 000 seeks where it returned the end
+    flag. The 0 hangs in 8300 seeks noted here before were luck: it is 1 in 1500 to 1 in 9000 for
+    sound and 1 in 2000 to 1 in 6000 for pictures, by load.
+  - `Flush`, seeking twice (1 in 9600) and deselecting the stream do not help. Opening the file
+    again does and takes five times as long.
+  - `Reader::seek` therefore reads on until the end flag, which waits for it, when the reader can
+    be at the end of a stream (`Stream::near_end`), and drains elsewhere. Where a stream ends is
+    known once it was read to its end; until then it counts as up to 1 s before the end of the
+    file. A sound track that ends earlier than that and was not yet played to its end still only
+    gets the drain. Recordings have sound to the end.
+  - Checked with `a_seek_from_the_end_always_goes_on` (60 seeks a run, up to 10 runs at a time,
+    PC at 100 %), old and new side by side: 39 of 1000 runs hung with the drain alone, 0 of 1000
+    reading on. Again at low priority: 5 of 122 and 0 of 1000.
+    `a_seek_from_the_last_pictures_always_goes_on`: 3 of 300 and 0 of 500. Their time limit is
+    120 s: with no processor time to spare a single round took up to 21 s and then went on, which
+    looks like a hang to a shorter limit.
+  - Speed (2560x1440 at 60 fps, `bench_scrub` and seeks from 1 to 400 pictures before the end,
+    old and new side by side on a busy PC): no difference, but for the first seek from the last
+    0.7 to 1.7 s of a file, 0.13 to 0.3 s longer, and for later ones from 31 to 40 pictures before
+    the end, 0.05 s.
 - **Small steps forward** (Dec 21 2026): recordings have a key frame every 2 s, so a seek decodes
   about a second to get to its place. A place up to 1 s further on is read on to instead, and a
   still picture has one frame decoded after it, not a full queue. CPU time per picture on a
